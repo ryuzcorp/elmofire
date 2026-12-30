@@ -20,7 +20,7 @@ echo "Checking OAuth2 metadata at $URL/.well-known/oauth-authorization-server...
 curl -fsS "$URL/.well-known/oauth-authorization-server" | grep -q '"token_endpoint"'
 
 echo "Checking discovery authentication methods at $URL/.well-known/void-platform..."
-curl -fsS "$URL/.well-known/void-platform" | grep -q '"passkey-otp"'
+curl -fsS "$URL/.well-known/void-platform" | grep -q '"id":"oidc"'
 curl -fsS "$URL/.well-known/void-platform" | grep -q '"setupPending"'
 
 echo "Checking Inertia login shell at $URL/auth/login..."

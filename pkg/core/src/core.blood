@@ -222,7 +222,7 @@ pub fn DiscoveryDocument.from_config(cfg: PlatformConfig) -> DiscoveryDocument {
         authenticationProviders: ["oidc", "github"].to_vec(),
         authentication: AuthenticationDiscovery {
             methods: [
-                LoginMethodDescriptor { id: "passkey-otp", kind: "oidc", label: "Passkey + Email OTP" },
+                LoginMethodDescriptor { id: "oidc", kind: "oidc", label: "Passkey + Email OTP" },
                 LoginMethodDescriptor { id: "github", kind: "github", label: "GitHub" },
             ].to_vec(),
             protectedByAccess: false,
