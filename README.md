@@ -1,6 +1,6 @@
 # elmofire
 
-Headless-first neocloud written in [Blood](https://blood-lang.org/), powered by [BLADE](https://github.com/ryuzcorp/blade) (`blade.worker`, `blade.artifact`, `blade.oidc`) and [bxum](https://github.com/ryuzcorp/bxum) (`bxum`, `bxum.inertia`), exposing an HTTP API compatible with the [`void`](https://void.cloud/reference/api) CLI (`VOID_API_URL`).
+Headless-first PaaS written in [Blood](https://blood-lang.org/), powered by [BLADE](https://github.com/ryuzcorp/blade) (`blade.worker`, `blade.artifact`, `blade.oidc`) and [bxum](https://github.com/ryuzcorp/bxum) (`bxum`, `bxum.inertia`), exposing an HTTP API compatible with the [`void`](https://void.cloud/reference/api) CLI (`VOID_API_URL`).
 
 Minimal browser auth & CLI approval pages are built with [Ilha](https://ilha.build) (`@ilha/inertia`), [`coatx`](https://ryuzcorp.com/coatx), and [`@ilha/ui-sdk`](https://github.com/ilhajs/ilha/tree/main/packages/ui-sdk) — implementing **Passkey (1st factor) + Email OTP (2nd factor)** authentication.
 
@@ -29,7 +29,7 @@ See [SPEC.md](./SPEC.md) for the full architecture and API specification.
 
 ```sh
 # 1. Build the minimal Inertia UI (@ilha/inertia + coatx + @ilha/ui-sdk)
-(cd ui && bun install && bun run build)
+(cd ui && nub install && nub run build)
 
 # 2. Check & test all Blood packages
 blood pkg lock

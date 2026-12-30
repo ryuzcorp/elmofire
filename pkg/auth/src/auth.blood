@@ -1,4 +1,4 @@
-/// Neocloud 2-factor authentication (Passkey + Email OTP), OAuth2 discovery, and workload OIDC identity.
+/// PaaS 2-factor authentication (Passkey + Email OTP), OAuth2 discovery, and workload OIDC identity.
 namespace elmo.auth
 
 pub const OTP_TTL_MS: u64 = 600_000
@@ -699,7 +699,7 @@ pub struct CliAuthCode {
     pub used: bool = false,
 }
 
-/// In-process neocloud auth state. Sessions, OTPs, challenges, and codes are
+/// In-process PaaS auth state. Sessions, OTPs, challenges, and codes are
 /// short-lived by design; long-term identity lives in SQLite (`elmo.db`), and
 /// the `AuthChallengeStore` Durable Object mirrors these semantics for fleet.
 pub struct AuthStore {

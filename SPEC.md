@@ -11,7 +11,7 @@
 
 ## 1. Overview & Goals
 
-**elmofire** is a self-hostable, headless-first neocloud written in **Blood** that implements the **Void Platform HTTP API** (`voidzero-dev/void/platform` & `@void/platform`) on top of **BLADE** instead of Cloudflare Workers for Platforms.
+**elmofire** is a self-hostable, headless-first PaaS written in **Blood** that implements the **Void Platform HTTP API** (`voidzero-dev/void/platform` & `@void/platform`) on top of **BLADE** instead of Cloudflare Workers for Platforms.
 
 Developers point the unmodified `void` CLI at an elmofire instance:
 
@@ -35,7 +35,7 @@ VOID_API_URL=https://api.elmo.example.com VOID_TOKEN=ef_... VOID_PROJECT=my-app 
    - The **Tenant Edge & Compute Runtime (`elmofire-edge`)** runs BLADE's jailed multi-process architecture (`keeper`, `front`, `cell`, `egress`, and optional `fleet`) to execute tenant JavaScript/TypeScript Workers (via Bless) and Blood Workers (via BLADE's WASM interpreter).
 3. **Artifact-Backed Code & Bundle Storage**: All Worker module bundles, deployment asset segments, and tenant Git repositories are stored using **`blade.artifact`** (`artifacts/<namespace>` `$D1` system objects with atomic single-transaction CAS across `artifact_repos`, `artifact_refs`, and `artifact_blobs`).
 4. **OIDC-Native Workload Identity**: Uses **`blade.oidc`** (P-256 ECDSA, node OIDC issuer, `DeployIdentity`, and federated credential exchange for AWS/GCP/OpenAI/Anthropic) for both tenant workload federation and platform OIDC/GitHub Actions authentication.
-5. **Neocloud Authentication (Headless-First, Minimal UI)**:
+5. **PaaS Authentication (Headless-First, Minimal UI)**:
    - **1st Factor:** WebAuthn **Passkey** (FIDO2 / ES256).
    - **2nd Factor:** **Email OTP** (6-digit time-limited code).
    - Optional GitHub OAuth & external OIDC connections.
@@ -170,11 +170,11 @@ elmofire incorporates BLADE's **`oidc`** package (`pkg/oidc`) for cryptographic 
 
 ---
 
-## 5. Authentication & Neocloud Identity Model
+## 5. Authentication & PaaS Identity Model
 
 ### 5.1 Two-Factor Human Authentication
 
-elmofire is designed as a modern neocloud with phishing-resistant, passwordless-by-default authentication:
+elmofire is designed as a modern PaaS with phishing-resistant, passwordless-by-default authentication:
 
 | Factor | Mechanism | Details |
 |---|---|---|
@@ -214,7 +214,7 @@ elmofire intentionally avoids shipping a full web dashboard in v1. All project m
 | Route | Inertia Component | Purpose |
 |---|---|---|
 | `/setup` | `Auth/Bootstrap` | First-run platform initialization (bootstrap secret -> owner email -> OTP -> Passkey enrollment). |
-| `/auth/login` | `Auth/Login` | 2-step neocloud sign-in: Passkey assertion (1st factor) -> Email OTP verification (2nd factor), plus optional GitHub OAuth button. |
+| `/auth/login` | `Auth/Login` | 2-step PaaS sign-in: Passkey assertion (1st factor) -> Email OTP verification (2nd factor), plus optional GitHub OAuth button. |
 | `/auth/register` | `Auth/Register` | Invite-gated or allowlisted signup: Email -> Email OTP -> Passkey registration. |
 | `/auth/link` & `/oauth/authorize` | `Auth/CliApprove` | Displays requesting CLI/OAuth client, requested scopes, and Approve/Deny actions (`POST /auth/link/confirm`, `POST /oauth/approve`). |
 | `/invite` | `Auth/InviteAccept` | Displays project/org invitation details and accepts/declines after authentication. |
@@ -540,7 +540,7 @@ v1 runs on a single node (SQLite + local disk), but every boundary is designed s
 | Milestone | Scope | Exit Criteria |
 |---|---|---|
 | **M0 — Skeleton & Stack Wiring** | Initialize `~/Developer/elmo` Blood workspace (`blade`, `bxum`, `bsqlite`), `elmofire-api` Blood Worker entrypoint, `migrations/`, `pkg/inertia`, and `ui/` (`@ilha/` + `coatx` + `@ilha/ui-sdk`). | `blood test` passes; `GET /health` & `GET /.well-known/void-platform` respond; Inertia shell renders `Auth/Bootstrap` with `coatx` styling. |
-| **M1 — Neocloud Auth & CLI Login** | Implement Passkey (1st factor via `blade.oidc` P-256) + Email OTP (2nd factor), `/setup` bootstrap, `/auth/*`, `/oauth/*`, `/me`, `project_tokens`, and `POST /auth/github-oidc`. | `VOID_API_URL=... npx void connect <url>` and `npx void auth login` succeed end-to-end in a browser with Passkey + Email OTP; `VOID_TOKEN` works headlessly. |
+| **M1 — PaaS Auth & CLI Login** | Implement Passkey (1st factor via `blade.oidc` P-256) + Email OTP (2nd factor), `/setup` bootstrap, `/auth/*`, `/oauth/*`, `/me`, `project_tokens`, and `POST /auth/github-oidc`. | `VOID_API_URL=... npx void connect <url>` and `npx void auth login` succeed end-to-end in a browser with Passkey + Email OTP; `VOID_TOKEN` works headlessly. |
 | **M2 — Core Deploy Loop & `blade.artifact`** | Implement `/projects/*`, `blade.artifact` worker module store & asset segment ingest, preflight, `POST /projects/:id/deploy`, SSE deployment events, rollback, and `elmofire-edge` subdomain routing. | `npx void deploy` builds and deploys a full-stack Void app (Worker + static assets) to elmofire; `<slug>.<app-domain>` serves live traffic; `npx void rollback` restores prior release. |
 | **M3 — Full BLADE Bindings & Observability** | Wire D1 + migrations, KV, R2, Durable Objects, Queues, Cron (`CronScheduler`), Workflows, Service bindings, Secrets (`ProjectSecret`), Custom Domains (DCV), and `elmofire-tail` logs/requests/analytics. | Deployed Void apps using D1, KV, R2, DOs, Queues, Cron, Workflows, and Secrets pass E2E tests; `npx void logs` streams live runtime logs. |
 | **M4 — GitHub Builds, AI Proxy, OIDC Federation & Email** | Implement GitHub OAuth + `/webhooks/github` + jailed `elmofire-builder`, `elmofire-proxy` (`env.AI.run()` + ISR revalidate), `blade.oidc` federated credentials, and `elmofire-email` gateway. | Git push triggers jailed remote build & auto-deploy; tenant Worker calls `env.AI.run()`, OIDC-federated cloud APIs, and inbound/outbound email. |

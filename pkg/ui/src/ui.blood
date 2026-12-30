@@ -43,7 +43,7 @@ pub fn worker_config(vite_origin: str) -> bxum.inertia.Config {
     c
 }
 
-/// Mounts only the minimal browser-mandatory neocloud auth & approval pages.
+/// Mounts only the minimal browser-mandatory PaaS auth & approval pages.
 pub fn routes(mut r: bxum.Router, inertia_cfg: bxum.inertia.Config, platform: elmo.core.PlatformConfig) needs { bxum.inertia.Rendering } {
     bxum.inertia.layer(mut r, inertia_cfg) { mut r =>
         bxum.inertia.share(mut r, { _req, mut shared =>

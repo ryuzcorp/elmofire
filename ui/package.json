@@ -5,7 +5,7 @@
   "scripts": {
     "dev": "vite",
     "typecheck": "tsc --noEmit",
-    "build": "tsc --noEmit && vite build && vite build --ssr",
+    "build": "tsc --noEmit && NODE_EXECUTABLE=$(mise which node) vite build && NODE_EXECUTABLE=$(mise which node) vite build --ssr",
     "ssr": "node dist/ssr/main.js"
   },
   "dependencies": {
@@ -20,5 +20,12 @@
     "@inertiajs/vite": "^3.12.0",
     "typescript": "^5.8.3",
     "vite": "^8.0.0"
+  },
+  "devEngines": {
+    "packageManager": {
+      "name": "nub",
+      "version": "^0.11.9",
+      "onFail": "ignore"
+    }
   }
 }

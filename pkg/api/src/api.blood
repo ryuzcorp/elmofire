@@ -2651,7 +2651,7 @@ pub fn routes(
         bxum.Json { value: elmo.core.PlatformCapabilities.defaults() }
     })
 
-    // 2. Neocloud Auth API (1st factor: Passkey, 2nd factor: Email OTP, CLI exchange, GitHub OIDC)
+    // 2. PaaS Auth API (1st factor: Passkey, 2nd factor: Email OTP, CLI exchange, GitHub OIDC)
     r.post("/auth/passkey/options", { (body: bxum.Json<PasskeyOptionsInput>) -> Result<bxum.Json<PasskeyOptionsOutput>, elmo.core.ApiError> =>
         let now = now_ms()
         let email = body.value.email.trim()

@@ -15,7 +15,7 @@ export const AuthLayout = ({ children }: { children?: View }) => {
           <Link href="/auth/login" style="text-decoration:none;color:inherit;font-weight:700;letter-spacing:-0.02em">
             {platformName}
           </Link>
-          <span class={badge({ variant: "outline" })}>BLADE Neocloud</span>
+          <span class={badge({ variant: "outline" })}>BLADE PaaS</span>
         </header>
 
         {page.flash.message ? (
