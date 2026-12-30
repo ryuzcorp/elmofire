@@ -171,6 +171,26 @@ test "project access denies strangers and heals the first member as owner" {
     }
 }
 
+test "registration needs no grant for the first key, a grant once keys exist" {
+    let auth = elmo.auth.AuthStore {}
+    // Fresh email: the registration path enrolls directly, no grant involved.
+    assert !elmo.auth.AuthStore.email_has_passkeys(auth, "new@elmo.cloud")
+    let user = auth.find_or_create_user("new@elmo.cloud", 1000)
+    assert !elmo.auth.AuthStore.email_has_passkeys(auth, "new@elmo.cloud")
+    // The options response tells the UI which flow to offer.
+    let direct = PasskeyOptionsOutput { rpId: "api.elmo.test", challenge: "c", hasKeys: elmo.auth.AuthStore.email_has_passkeys(auth, "new@elmo.cloud") }
+    assert !direct.hasKeys
+    assert std.json.encode(direct).contains("\"hasKeys\":false")
+    // First key enrolls; the second key needs a grant the caller does not have.
+    auth.add_passkey(user.id.clone(), elmo.auth.PasskeyCredential { credentialId: "k1", x: [1u8].to_vec(), y: [1u8].to_vec() })
+    assert elmo.auth.AuthStore.email_has_passkeys(auth, "new@elmo.cloud")
+    assert auth.consume_enroll_grant("ee_missing", "new@elmo.cloud", 2000) is .Err
+    // Rotation via a valid OTP-issued grant still works, exactly once.
+    auth.enrollGrants.insert(elmo.auth.sha256_hex("ee_rotate"), elmo.auth.EnrollGrant { email: "new@elmo.cloud", expiresAtMs: 700_000, used: false })
+    assert auth.consume_enroll_grant("ee_rotate", "new@elmo.cloud", 2000) is .Ok
+    assert auth.consume_enroll_grant("ee_rotate", "new@elmo.cloud", 2000) is .Err
+}
+
 test "otp alone never opens a session; grant-backed enrollment does" {
     let authn = std.sync.Mutex.new(elmo.auth.AuthStore {})
     let user = authn.with { mut a => a.find_or_create_user("mfa@elmo.cloud", 1000) }

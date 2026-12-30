@@ -179,13 +179,13 @@ elmofire is designed as a modern PaaS with phishing-resistant, passwordless-by-d
 | Role | Mechanism | Details |
 |---|---|---|
 | **Login Credential (Sole)** | **WebAuthn Passkey** | FIDO2/WebAuthn resident key (`discoverable credential`) using ES256 (P-256 verified via `blade.oidc.p256_verify`) or Ed25519. Supports multiple passkeys per user (laptop, YubiKey, phone) with sign-count replay detection and RP ID bound to the API origin. |
-| **Email-Ownership Proof** | **Email OTP** | 6-digit CSPRNG numeric code, SHA-256 hashed at rest, 10-minute TTL, max 5 verification attempts per challenge, per-email & per-IP rate limiting. Delivered via `elmofire-email` (SMTP / configured mail transport; logged to stdout in local dev mode). A valid OTP mints only a short-lived, single-use, email-bound **enrollment authorization** (`ee_...`, 10-minute TTL) that authorizes registering one new passkey — never a session. |
+| **Email-Ownership Proof** | **Email OTP** | 6-digit CSPRNG numeric code, SHA-256 hashed at rest, 10-minute TTL, max 5 verification attempts per challenge, per-email & per-IP rate limiting. Delivered via `elmofire-email` (SMTP / configured mail transport; logged to stdout in local dev mode). A valid OTP mints only a short-lived, single-use, email-bound **enrollment authorization** (`ee_...`, 10-minute TTL) that authorizes registering an additional or replacement passkey for an account that already holds keys — never a session. The very first key needs no grant and enrolls directly. |
 | **Optional Federation** | **GitHub OAuth / OIDC** | Enabled via platform auth config (`github`, `oidc` login methods). Links GitHub identity for repo access and optionally allows federated sign-in subject to signup allowlist/admission policy. |
 
 **Login Flow:**
 1. User visits `/auth/login` (or is redirected there by `void auth login` / `/oauth/authorize`).
 2. **Passkey**: User authenticates with Passkey (conditional UI / discoverable credential, or email lookup -> WebAuthn `navigator.credentials.get()`). `POST /auth/passkey/verify` checks the assertion (including sign-count replay detection) and immediately mints the session: an `HttpOnly; Secure; SameSite=Lax` signed session cookie (`bxum.extra.PrivateCookieJar`) plus the bearer form of the same token (cookie for browsers, bearer for the CLI), then completes any pending CLI callback or OAuth approval.
-3. **Signup**: For new users during onboarding/invitation, the user first proves email ownership via Email OTP (`POST /auth/otp/send` -> `POST /auth/otp/verify`, which returns the enrollment authorization), then registers their initial Passkey (`navigator.credentials.create()` -> `POST /auth/passkey/verify` with `kind: "registration"` + the grant), which enrolls the key and mints the first session.
+3. **Signup**: For new users during onboarding/invitation, the user registers their initial Passkey directly (`navigator.credentials.create()` -> `POST /auth/passkey/verify` with `kind: "registration"` and no grant — `POST /auth/passkey/options` reports `hasKeys: false` so the UI offers this path), which enrolls the key and mints the first session.
 4. **Lost passkey / add key**: The user proves email ownership via Email OTP to obtain an enrollment authorization, then enrolls a new key with a WebAuthn registration ceremony: logged-out users call `POST /auth/recover` (existing accounts only — recovery never creates accounts, and mints no session; the user signs in with the new passkey next), while signed-in users enroll additional keys via `POST /auth/passkey/add` (session + grant, no new session minted).
 
 **Security tradeoff (by design):** whoever can read the mailbox can enroll a replacement passkey and take over the account. Email takeover equals account takeover. There are no pre-generated recovery codes and no admin-override login: the mailbox is the root of trust for key rotation, and rotation always requires a fresh WebAuthn ceremony — a grant alone never authenticates.
@@ -216,7 +216,7 @@ elmofire intentionally avoids shipping a full web dashboard in v1. All project m
 |---|---|---|
 | `/setup` | `Auth/Bootstrap` | First-run platform initialization (bootstrap secret -> owner email -> OTP -> Passkey enrollment). |
 | `/auth/login` | `Auth/Login` | Passkey-only PaaS sign-in, plus optional GitHub OAuth button. Lost passkeys recover through an in-page Email OTP -> replacement-key enrollment flow. |
-| `/auth/register` | `Auth/Register` | Invite-gated or allowlisted signup: Email -> Email OTP (enrollment grant) -> Passkey registration. |
+| `/auth/register` | `Auth/Register` | Invite-gated or allowlisted signup: Email -> Passkey registration (direct first-key enrollment, no OTP). |
 | `/auth/link` & `/oauth/authorize` | `Auth/CliApprove` | Displays requesting CLI/OAuth client, requested scopes, and Approve/Deny actions (`POST /auth/link/confirm`, `POST /oauth/approve`). |
 | `/invite` | `Auth/InviteAccept` | Displays project/org invitation details and accepts/declines after authentication. |
 | `/email/destinations/confirm` | `Auth/EmailConfirm` | Confirms a project email destination address. |
@@ -271,7 +271,7 @@ Standard platform error codes supported:
 |---|---|---|
 | `GET` | `/auth/login` | Inertia Passkey login page (supports CLI `redirect_uri` & `state`). |
 | `POST` | `/auth/passkey/options` | Issues WebAuthn assertion/registration challenge (`AuthChallengeStore` DO). |
-| `POST` | `/auth/passkey/verify` | Verifies P-256/Ed25519 WebAuthn assertion (or registration + OTP-issued enrollment grant) and mints the session directly. |
+| `POST` | `/auth/passkey/verify` | Verifies P-256/Ed25519 WebAuthn assertion (or registration — grant-free for the first key, grant-backed once keys exist) and mints the session directly. |
 | `POST` | `/auth/passkey/add` | Enrolls an additional passkey for the signed-in user (session + OTP-issued enrollment grant); mints no session. |
 | `POST` | `/auth/recover` | Enrolls a replacement passkey for an existing account (OTP-issued enrollment grant + registration ceremony); mints no session. |
 | `POST` | `/auth/otp/send` | Sends 6-digit Email OTP (rate-limited). |

@@ -1,12 +1,10 @@
 import { Head, Link } from "@ilha/inertia";
 import { Button } from "@ilha/ui-sdk/button";
-import { OTPInput, OTPInputGroup, OTPInputSeparator, OTPInputSlot } from "@ilha/ui-sdk/otp-input";
 import { alert, alertDescription } from "coatx/alert";
 import { badge } from "coatx/badge";
 import { button } from "coatx/button";
 import { card, cardContent, cardDescription, cardFooter, cardHeader, cardTitle } from "coatx/card";
 import { input } from "coatx/input";
-import { inputOtp, inputOtpGroup, inputOtpSeparator, inputOtpSlot } from "coatx/input-otp";
 import { label } from "coatx/label";
 import { atom } from "ilha";
 
@@ -28,68 +26,18 @@ const bufferToB64u = (buf: ArrayBuffer): string => {
 const Register = () => {
   const email = atom("");
   const displayName = atom("");
-  const step = atom<"details" | "otp" | "passkey" | "done">("details");
-  const otp = atom("");
-  const grant = atom("");
+  const step = atom<"details" | "passkey" | "done">("details");
   const busy = atom(false);
   const statusError = atom("");
 
-  const handleSendOtp = async () => {
+  const startEnroll = async () => {
     if (busy()) return;
     statusError.set("");
     if (!email().includes("@")) {
       statusError.set("Enter a valid email address.");
       return;
     }
-    busy.set(true);
-    try {
-      const res = await fetch("/auth/otp/send", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ email: email() }),
-      });
-      if (res.status === 429) {
-        statusError.set("Too many codes requested. Wait a few minutes and try again.");
-        return;
-      }
-      if (!res.ok) {
-        statusError.set("Could not send the verification code.");
-        return;
-      }
-      step.set("otp");
-    } finally {
-      busy.set(false);
-    }
-  };
-
-  const handleVerifyOtp = async () => {
-    if (busy()) return;
-    statusError.set("");
-    busy.set(true);
-    try {
-      const res = await fetch("/auth/otp/verify", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ email: email(), code: otp() }),
-      });
-      if (res.status === 429) {
-        statusError.set("Too many attempts. Request a fresh code and try again.");
-        return;
-      }
-      if (!res.ok) {
-        statusError.set("Invalid or expired 6-digit code.");
-        return;
-      }
-      const out = await res.json();
-      if (!out.enrollment_token) {
-        statusError.set("Email verified but no enrollment grant was issued. Try again.");
-        return;
-      }
-      grant.set(out.enrollment_token);
-      step.set("passkey");
-    } finally {
-      busy.set(false);
-    }
+    step.set("passkey");
   };
 
   const handleEnrollPasskey = async () => {
@@ -103,7 +51,7 @@ const Register = () => {
         body: JSON.stringify({ email: email(), kind: "registration" }),
       });
       if (!optRes.ok) {
-        statusError.set("Could not start Passkey enrollment. Verify your email first.");
+        statusError.set("Could not start Passkey enrollment. Try again.");
         return;
       }
       const opts = await optRes.json();
@@ -145,11 +93,21 @@ const Register = () => {
           credentialId: bufferToB64u(rawId),
           attestationObject: bufferToB64u(attestation.attestationObject),
           clientDataJson: bufferToB64u(attestation.clientDataJSON),
-          enrollmentToken: grant(),
         }),
       });
       if (!verifyRes.ok) {
-        statusError.set("Passkey enrollment was rejected. Try again.");
+        // The server requires a grant only when the address already holds
+        // keys: point those users at sign-in / recovery instead.
+        let message = "Passkey enrollment was rejected. Try again.";
+        try {
+          const err = await verifyRes.json();
+          if (typeof err?.message === "string" && err.message) message = err.message;
+        } catch { /* keep default */ }
+        statusError.set(
+          message.toLowerCase().includes("grant")
+            ? "This address already has a passkey. Sign in instead, or use email recovery on the sign-in page."
+            : message,
+        );
         return;
       }
       step.set("done");
@@ -169,14 +127,12 @@ const Register = () => {
               {() =>
                 step() === "details"
                   ? "Step 1 · Email"
-                  : step() === "otp"
-                    ? "Step 2 · Verify OTP"
-                    : step() === "passkey"
-                      ? "Step 3 · Enroll Passkey"
-                      : "Enrolled"}
+                  : step() === "passkey"
+                    ? "Step 2 · Enroll Passkey"
+                    : "Enrolled"}
             </span>
           </div>
-          <p class={cardDescription()}>Verify your email via OTP, then register your primary Passkey.</p>
+          <p class={cardDescription()}>Enter your email, then register your Passkey — no codes needed.</p>
         </div>
 
         <div class={`${cardContent()} elmo-stack`}>
@@ -216,40 +172,14 @@ const Register = () => {
                   />
                 </div>
 
-                <Button class={button({ variant: "default" })} onClick={handleSendOtp}>
-                  {() => (busy() ? "Sending…" : "Send Verification OTP")}
-                </Button>
-              </div>
-            ) : step() === "otp" ? (
-              <div class="elmo-stack">
-                <p class="elmo-muted">Enter the 6-digit verification code sent to {email()}.</p>
-                <OTPInput
-                  maxLength={6}
-                  aria-label="6-digit Email OTP"
-                  class={inputOtp()}
-                  onValueChange={(val: string) => otp.set(val)}
-                >
-                  <OTPInputGroup class={inputOtpGroup()}>
-                    <OTPInputSlot index={0} class={(s) => inputOtpSlot({ active: s.active })} />
-                    <OTPInputSlot index={1} class={(s) => inputOtpSlot({ active: s.active })} />
-                    <OTPInputSlot index={2} class={(s) => inputOtpSlot({ active: s.active })} />
-                  </OTPInputGroup>
-                  <OTPInputSeparator class={inputOtpSeparator()}>-</OTPInputSeparator>
-                  <OTPInputGroup class={inputOtpGroup()}>
-                    <OTPInputSlot index={3} class={(s) => inputOtpSlot({ active: s.active })} />
-                    <OTPInputSlot index={4} class={(s) => inputOtpSlot({ active: s.active })} />
-                    <OTPInputSlot index={5} class={(s) => inputOtpSlot({ active: s.active })} />
-                  </OTPInputGroup>
-                </OTPInput>
-
-                <Button class={button({ variant: "default" })} onClick={handleVerifyOtp}>
-                  {() => (busy() ? "Verifying…" : "Verify Email OTP")}
+                <Button class={button({ variant: "default" })} onClick={startEnroll}>
+                  {() => "Continue"}
                 </Button>
               </div>
             ) : step() === "passkey" ? (
               <div class="elmo-stack">
                 <p class="elmo-muted">
-                  Email verified. Register your primary Passkey for {email()}.
+                  Register your Passkey for {email()} with your authenticator.
                 </p>
                 <Button class={button({ variant: "default" })} onClick={handleEnrollPasskey}>
                   {() => (busy() ? "Waiting for authenticator…" : "Enroll Passkey")}

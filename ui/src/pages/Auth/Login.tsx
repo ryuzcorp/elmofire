@@ -42,6 +42,9 @@ const Login = (props: LoginProps) => {
   const otp = atom("");
   const grant = atom("");
   const isRecovery = atom(false);
+  // True once the server reports the account already holds keys: only then is
+  // the email-recovery wording shown. Fresh emails enroll directly, no OTP.
+  const recoveryAvailable = atom(false);
   const busy = atom(false);
   const statusError = atom("");
 
@@ -65,8 +68,15 @@ const Login = (props: LoginProps) => {
       }
       const opts = await optRes.json();
       const allow: string[] = opts.allowCredentials ?? [];
-      if (allow.length === 0 || !window.PublicKeyCredential) {
-        statusError.set("No passkey is enrolled for this email. Use email recovery below to enroll one.");
+      const hasKeys = opts.hasKeys === true || allow.length > 0;
+      if (!hasKeys) {
+        // No keys enrolled: create the first passkey directly, no OTP detour.
+        await handleFirstEnroll();
+        return;
+      }
+      recoveryAvailable.set(true);
+      if (!window.PublicKeyCredential) {
+        statusError.set("This browser cannot use passkeys. Use email recovery below to enroll one.");
         return;
       }
       let assertion: AuthenticatorAssertionResponse | null = null;
@@ -107,6 +117,77 @@ const Login = (props: LoginProps) => {
       });
       if (!verifyRes.ok) {
         statusError.set("Passkey assertion was rejected. Check the credential and try again.");
+        return;
+      }
+      await finishLogin();
+    } finally {
+      busy.set(false);
+    }
+  };
+
+  const handleFirstEnroll = async () => {
+    statusError.set("");
+    try {
+      const optRes = await fetch("/auth/passkey/options", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ email: email(), kind: "registration" }),
+      });
+      if (!optRes.ok) {
+        statusError.set("Could not start Passkey enrollment. Try again.");
+        return;
+      }
+      const opts = await optRes.json();
+      let attestation: AuthenticatorAttestationResponse | null = null;
+      let rawId: ArrayBuffer | null = null;
+      try {
+        const cred = (await navigator.credentials.create({
+          publicKey: {
+            challenge: b64uToBuffer(opts.challenge),
+            rp: { name: "elmofire", id: opts.rpId },
+            user: {
+              id: new TextEncoder().encode(email()),
+              name: email(),
+              displayName: email(),
+            },
+            pubKeyCredParams: [{ type: "public-key", alg: -7 }],
+            authenticatorSelection: { residentKey: "preferred", userVerification: "preferred" },
+            timeout: opts.timeout ?? 60000,
+          },
+        })) as PublicKeyCredential | null;
+        if (!cred) throw new Error("empty attestation");
+        attestation = cred.response as AuthenticatorAttestationResponse;
+        rawId = cred.rawId;
+      } catch {
+        statusError.set("Passkey enrollment was cancelled. Try again when ready.");
+        return;
+      }
+      if (!attestation || !rawId) {
+        statusError.set("Passkey enrollment returned nothing. Try again.");
+        return;
+      }
+      const verifyRes = await fetch("/auth/passkey/verify", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          kind: "registration",
+          email: email(),
+          challenge: opts.challenge,
+          credentialId: bufferToB64u(rawId),
+          attestationObject: bufferToB64u(attestation.attestationObject),
+          clientDataJson: bufferToB64u(attestation.clientDataJSON),
+        }),
+      });
+      if (!verifyRes.ok) {
+        // A grant requirement here means a key landed after our check (or the
+        // account already holds keys): fall back to the recovery flow.
+        let message = "Passkey enrollment was rejected. Try again.";
+        try {
+          const err = await verifyRes.json();
+          if (typeof err?.message === "string" && err.message) message = err.message;
+        } catch { /* keep default */ }
+        statusError.set(message);
+        if (message.toLowerCase().includes("grant")) recoveryAvailable.set(true);
         return;
       }
       await finishLogin();
@@ -334,9 +415,17 @@ const Login = (props: LoginProps) => {
                   {() => (busy() ? "Working…" : "Continue with Passkey")}
                 </Button>
 
-                <Button class={button({ variant: "outline" })} onClick={startRecovery}>
-                  Lost your passkey? Use email recovery
-                </Button>
+                <p class="elmo-muted">
+                  New here? Entering your email above enrolls your first passkey directly.
+                </p>
+
+                {() =>
+                  recoveryAvailable() ? (
+                    <Button class={button({ variant: "outline" })} onClick={startRecovery}>
+                      Lost your passkey? Use email recovery
+                    </Button>
+                  ) : null
+                }
 
                 {props.githubEnabled ? (
                   <a href="/auth/callback?provider=github" class={button({ variant: "outline" })}>

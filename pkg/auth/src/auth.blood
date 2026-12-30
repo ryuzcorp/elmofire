@@ -1071,6 +1071,14 @@ pub fn AuthStore.user_passkeys(auth: AuthStore, user_id: str) -> Vec<PasskeyCred
     auth.passkeys.lookup(user_id.clone()) ?? []
 }
 
+/// Whether `email` already has at least one enrolled passkey. First-key
+/// enrollment needs no OTP grant; additional and replacement keys require one.
+pub fn AuthStore.email_has_passkeys(auth: AuthStore, email: str) -> bool {
+    let .Some(id) = auth.usersByEmail.lookup(email.trim()) else { return false }
+    let list = auth.passkeys.lookup(id) ?? []
+    !list.is_empty()
+}
+
 pub fn AuthStore.user_credential_ids(auth: AuthStore, user_id: str) -> Vec<str> {
     let out: Vec<str> = []
     let i: u64 = 0

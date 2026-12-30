@@ -53,6 +53,9 @@ pub struct PasskeyOptionsOutput {
     pub userVerification: str = "preferred",
     pub allowCredentials: Vec<str> = [],
     pub rpName: str = "elmofire",
+    /// Machine-readable enrollment state: true once the account holds >=1 key,
+    /// so the UI offers direct first-key enrollment vs OTP-backed recovery.
+    pub hasKeys: bool = false,
 }
 
 @derive(std.Json)
@@ -2773,6 +2776,7 @@ pub fn routes(
         // user here. Unknown emails simply get no allow-list (registration
         // enrolls at verify time); the bootstrap owner flow is untouched.
         let known = authn.with { mut a => a.lookup_user_by_email(email.clone()) }
+        let has_keys = authn.with { mut a => elmo.auth.AuthStore.email_has_passkeys(a, email.clone()) }
         let allow: Vec<str> = if kind == "authentication" {
             match known {
                 .Some(u) => authn.with { mut a => a.user_credential_ids(u.id.clone()) },
@@ -2786,6 +2790,7 @@ pub fn routes(
                 rpId: issued.rpId.clone(),
                 challenge: issued.challenge.clone(),
                 allowCredentials: allow,
+                hasKeys: has_keys,
             },
         })
     })
@@ -2804,11 +2809,15 @@ pub fn routes(
         }
         let kind = body.value.kind.clone()
         let user = if kind == "registration" {
-            // New keys enroll on email proof only: the caller proves address
-            // ownership with an OTP-issued enrollment grant. Signup and
-            // first-key enrollment mint the session here; replacement keys
-            // for existing accounts go through `/auth/recover` instead.
-            authn.with { mut a => a.consume_enroll_grant(body.value.enrollmentToken.trim(), email.clone(), now) }?
+            // First key enrolls directly: an account with zero enrolled keys
+            // needs no enrollment grant. Accounts that already hold keys
+            // must present an OTP-issued grant here (logged-out rotation);
+            // logged-in adds go through `/auth/passkey/add` (session) and
+            // logged-out rotation through `/auth/recover` instead.
+            let needs_grant = authn.with { mut a => elmo.auth.AuthStore.email_has_passkeys(a, email.clone()) }
+            if needs_grant {
+                authn.with { mut a => a.consume_enroll_grant(body.value.enrollmentToken.trim(), email.clone(), now) }?
+            }
             let .Some(att) = oidc.b64u_decode(body.value.attestationObject.trim()) else {
                 return .Err(elmo.core.ApiError.new(.InvalidRequest, "attestationObject must be base64url."))
             }

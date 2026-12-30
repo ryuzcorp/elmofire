@@ -353,6 +353,20 @@ test "auth store passkeys enroll and rotate sign counts" {
     assert auth.update_sign_count("usr_x", "zero", 0, 4000)
 }
 
+test "email_has_passkeys gates first-key enrollment vs grant-required rotation" {
+    let auth = AuthStore {}
+    // Unknown email: no keys, first enrollment is direct.
+    assert !auth.email_has_passkeys("fresh@elmo.cloud")
+    // Known account with zero keys (e.g. a fresh bootstrap owner): still direct.
+    let user = auth.find_or_create_user("fresh@elmo.cloud", 1000)
+    assert !auth.email_has_passkeys("fresh@elmo.cloud")
+    assert !auth.email_has_passkeys("  fresh@elmo.cloud  ")
+    // After the first key enrolls, further keys require a grant.
+    auth.add_passkey(user.id.clone(), PasskeyCredential { credentialId: "c1", x: [1u8].to_vec(), y: [1u8].to_vec() })
+    assert auth.email_has_passkeys("fresh@elmo.cloud")
+    assert !auth.email_has_passkeys("other@elmo.cloud")
+}
+
 test "auth store enrollment grants are single-use, email-bound, and expiring" {
     let auth = AuthStore {}
     assert auth.consume_enroll_grant("ee_bogus", "a@b.c", 2000) is .Err
