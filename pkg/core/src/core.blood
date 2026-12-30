@@ -45,7 +45,7 @@ pub fn ErrorCode.status(code: ErrorCode) -> bxum.StatusCode {
         .NotFound => .NotFound,
         .ProjectSlugTaken => .Conflict,
         .DeploymentInProgress => .Conflict,
-        .QuotaExceeded => .TooManyRequests,
+        .QuotaExceeded => .PaymentRequired,
         .RateLimited => .TooManyRequests,
         .PlatformBusy => .ServiceUnavailable,
         .PlatformDisabled => .ServiceUnavailable,
@@ -132,6 +132,17 @@ pub struct AuthenticationDiscovery {
 @derive(std.Json, Eq, Show)
 pub struct WorkersDevRouting {
     pub installationId: str,
+    pub subdomain: str,
+}
+
+/// First DNS label of the tenant application domain (`apps` in
+/// `apps.elmo.localhost`): the `workersDev` routing subdomain the `void` CLI
+/// requires to be a non-empty string. Falls back to `workers` when the domain
+/// is empty or has no dotted label to take.
+pub fn workers_dev_subdomain(app_domain: str) -> str {
+    let dot = (try app_domain.find(".")).ok() ?? app_domain.len()
+    let head = app_domain[0..dot].clone()
+    if head.is_empty() { "workers" } else { head }
 }
 
 @derive(std.Json, Eq, Show)
@@ -187,7 +198,10 @@ pub fn DiscoveryDocument.from_config(cfg: PlatformConfig) -> DiscoveryDocument {
         applicationDomain: cfg.app_domain.clone(),
         applicationRouting: ApplicationRouting {
             baseDomain: cfg.app_domain.clone(),
-            workersDev: WorkersDevRouting { installationId: cfg.installation_id.clone() },
+            workersDev: WorkersDevRouting {
+                installationId: cfg.installation_id.clone(),
+                subdomain: workers_dev_subdomain(cfg.app_domain.clone()),
+            },
         },
         authenticationProviders: ["oidc", "github"].to_vec(),
         authentication: AuthenticationDiscovery {

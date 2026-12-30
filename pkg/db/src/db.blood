@@ -2,13 +2,17 @@
 namespace elmo.db
 
 pub const MIGRATION_0001_NAME: str = "0001_init.sql"
+pub const MIGRATION_0002_NAME: str = "0002_control_persistence.sql"
+pub const MIGRATION_0003_NAME: str = "0003_control_aux.sql"
 
 @derive(std.Json, Eq, Show)
 pub struct UserRecord {
     pub id: str,
     pub email: str,
+    pub emailVerifiedAt: Option<u64> = .None,
     pub displayName: str,
     pub role: str,
+    pub status: str = "active",
     pub createdAt: u64,
 }
 
@@ -19,8 +23,12 @@ pub struct ProjectRecord {
     pub slug: str,
     pub name: str,
     pub ownerUserId: str,
+    pub mode: str = "standard",
     pub activeDeploymentId: Option<str> = .None,
+    pub analyticsMode: str = "full",
+    pub zeroTrustJson: str = "{\"mode\":\"public\"}",
     pub createdAt: u64,
+    pub deletedAt: Option<u64> = .None,
 }
 
 @derive(std.Json, Eq, Show)
@@ -32,8 +40,14 @@ pub struct DeploymentRecord {
     pub status: str,
     pub releaseRef: str,
     pub workerSha256: Option<str> = .None,
+    pub assetManifestJson: str = "{}",
+    pub bindingsJson: str = "[]",
+    pub oidcIdentityJson: Option<str> = .None,
+    pub sourceKind: str = "cli",
+    pub commitSha: Option<str> = .None,
     pub url: str,
     pub createdAt: u64,
+    pub activatedAt: Option<u64> = .None,
 }
 
 @derive(std.Json, Eq, Show)
@@ -73,6 +87,37 @@ pub struct ProjectTokenMeta {
     pub createdAt: u64,
 }
 
+/// A persisted project token row, mirroring `project_tokens`: the listable
+/// metadata plus the secret `tokenHash` (plaintext never touches the store).
+@derive(std.Json, Eq, Show)
+pub struct StoredToken {
+    pub id: str,
+    pub projectId: str,
+    pub name: str,
+    pub tokenHash: str,
+    pub scopes: Vec<str>,
+    pub createdBy: str,
+    pub createdAt: u64,
+    pub expiresAt: Option<u64> = .None,
+    pub revokedAt: Option<u64> = .None,
+}
+
+/// One org/project membership row, mirroring `org_members` / `project_members`.
+@derive(std.Json, Eq, Show)
+pub struct MemberRecord {
+    pub userId: str,
+    pub role: str,
+    pub createdAt: u64,
+}
+
+/// One validated migration handed to the project-database executor: the
+/// control-plane record plus the SQL that produces it. Records are only
+/// persisted after their SQL applies cleanly.
+pub struct MigrationApply {
+    pub record: MigrationRecord,
+    pub sql: str,
+}
+
 /// AES-256-GCM sealed secret bundle. Only `SecretMeta` (name + version) is ever listed;
 /// `nonce_b64u`/`sealed_b64u` leave the store solely for control-plane decrypt-and-inject.
 @derive(std.Json, Eq, Show)
@@ -93,6 +138,58 @@ pub struct MigrationRecord {
     pub name: str,
     pub checksum: str,
     pub appliedAt: u64,
+}
+
+/// Persisted mirror of one `elmo.api` project invitation: the registry id is
+/// random (`inv_…`), so `next_seq` never needs to cover it.
+pub struct StoredInvitation {
+    pub id: str,
+    pub projectId: str,
+    pub email: str,
+    pub role: str,
+    pub status: str,
+    pub createdAt: u64,
+    pub expiresAt: u64,
+}
+
+/// Persisted mirror of one `elmo.api` email destination, including the
+/// confirmation hash that gates `confirm_destination`.
+pub struct StoredEmailDestination {
+    pub id: str,
+    pub projectId: str,
+    pub email: str,
+    pub confirmedAt: Option<u64> = .None,
+    pub confirmTokenHash: str,
+    pub createdAt: u64,
+}
+
+/// Persisted mirror of one `elmo.api` email domain entry.
+pub struct StoredEmailDomain {
+    pub id: str,
+    pub projectId: str,
+    pub domain: str,
+    pub status: str,
+    pub dkimSelector: str,
+    pub updatedAt: u64,
+}
+
+/// Persisted mirror of one `elmo.api` usage day: quota-relevant counters per
+/// `(project_id, day)`, stored as `usage_rollups` metric rows.
+pub struct StoredUsage {
+    pub projectId: str,
+    pub day: u64,
+    pub builds: u64 = 0,
+    pub requests: u64 = 0,
+    pub aiTokens: u64 = 0,
+}
+
+/// Persisted mirror of one `elmo.proxy` AI usage total: cumulative counters
+/// per project, stored as `usage_rollups` rows with `period_start = 0`.
+pub struct StoredAiUsage {
+    pub projectId: str,
+    pub inputTokens: u64 = 0,
+    pub outputTokens: u64 = 0,
+    pub requests: u64 = 0,
 }
 
 /// A migration statement batch awaiting atomic apply.
@@ -130,8 +227,17 @@ pub struct Repository {
     pub operator_seal_key: Vec<u8> = [],
     pub ephemeral_seal_key: Vec<u8> = [],
     pub migrations: Map<str, Vec<MigrationRecord>> = Map.new<str, Vec<MigrationRecord>>(),
+    pub tokens: Map<str, Vec<StoredToken>> = Map.new<str, Vec<StoredToken>>(),
+    pub org_members: Map<str, Vec<MemberRecord>> = Map.new<str, Vec<MemberRecord>>(),
+    pub project_members: Map<str, Vec<MemberRecord>> = Map.new<str, Vec<MemberRecord>>(),
     pub db_urls: Map<str, str> = Map.new<str, str>(),
+    pub email_aliases: Map<str, str> = Map.new<str, str>(),
     pub db_restores: Map<str, Vec<DbRestoreRecord>> = Map.new<str, Vec<DbRestoreRecord>>(),
+    pub invitations: Map<str, Vec<StoredInvitation>> = Map.new<str, Vec<StoredInvitation>>(),
+    pub email_destinations: Map<str, Vec<StoredEmailDestination>> = Map.new<str, Vec<StoredEmailDestination>>(),
+    pub email_domains: Map<str, Vec<StoredEmailDomain>> = Map.new<str, Vec<StoredEmailDomain>>(),
+    pub usage: Map<str, StoredUsage> = Map.new<str, StoredUsage>(),
+    pub ai_usage: Map<str, StoredAiUsage> = Map.new<str, StoredAiUsage>(),
     pub runtime_logs: Map<str, Vec<elmo.tail.RuntimeLogEntry>> = Map.new<str, Vec<elmo.tail.RuntimeLogEntry>>(),
     pub request_logs: Map<str, Vec<elmo.tail.RequestLogEntry>> = Map.new<str, Vec<elmo.tail.RequestLogEntry>>(),
 }
@@ -148,6 +254,46 @@ pub shareable service Persister default PersistNone {
     fn persist_project(p: ProjectRecord) fails { elmo.core.ApiError }
     fn persist_deployment(d: DeploymentRecord) fails { elmo.core.ApiError }
     fn persist_user(u: UserRecord) fails { elmo.core.ApiError }
+    /// Replaces every sealed secret of one project plus its seal state, atomically.
+    fn persist_secrets(project_id: str, sealed: [SealedSecret], key_version: u64, epoch: u64, now_ms: u64) fails { elmo.core.ApiError }
+    /// Replaces every resource binding of one project, atomically.
+    fn persist_resources(project_id: str, resources: [ResourceRecord], now_ms: u64) fails { elmo.core.ApiError }
+    /// Records blob shas; inserts ignore duplicates (content-addressed, append-only).
+    fn persist_blobs(shas: [str], seen_at_ms: u64) fails { elmo.core.ApiError }
+    /// Replaces every project token of one project, atomically.
+    fn persist_tokens(project_id: str, tokens: [StoredToken]) fails { elmo.core.ApiError }
+    /// Replaces every member of one org, atomically.
+    fn persist_org_members(org_id: str, members: [MemberRecord]) fails { elmo.core.ApiError }
+    /// Replaces every member of one project, atomically.
+    fn persist_project_members(project_id: str, members: [MemberRecord]) fails { elmo.core.ApiError }
+    /// Replaces every migration record of one project, atomically.
+    fn persist_migrations(project_id: str, migrations: [MigrationRecord]) fails { elmo.core.ApiError }
+    /// Replaces every custom domain of one project, atomically.
+    fn persist_domains(project_id: str, domains: [DomainRecord]) fails { elmo.core.ApiError }
+    /// Replaces every team invitation of one project, atomically.
+    fn persist_invitations(project_id: str, invitations: [StoredInvitation]) fails { elmo.core.ApiError }
+    /// Replaces every inbound email destination of one project, atomically.
+    fn persist_email_destinations(project_id: str, destinations: [StoredEmailDestination]) fails { elmo.core.ApiError }
+    /// Replaces every email domain of one project, atomically.
+    fn persist_email_domains(project_id: str, domains: [StoredEmailDomain]) fails { elmo.core.ApiError }
+    /// Sets or clears one project's inbound email alias.
+    fn persist_email_alias(project_id: str, alias: str) fails { elmo.core.ApiError }
+    /// Replaces one project's usage day counters, atomically (three
+    /// `usage_rollups` rows per day: builds, requests, ai_tokens).
+    fn persist_usage(project_id: str, org_id: str, days: [StoredUsage]) fails { elmo.core.ApiError }
+    /// Replaces one project's cumulative AI usage counters (stored as
+    /// `usage_rollups` rows with `period_start = 0`).
+    fn persist_ai_usage(project_id: str, org_id: str, totals: StoredAiUsage) fails { elmo.core.ApiError }
+    /// Sets (or with `.None` clears) one project's database URL override.
+    fn persist_db_url(project_id: str, url: Option<str>, now_ms: u64) fails { elmo.core.ApiError }
+    /// Replaces one project's runtime log ring (newest 1000 kept), atomically.
+    fn persist_runtime_logs(project_id: str, entries: [elmo.tail.RuntimeLogEntry]) fails { elmo.core.ApiError }
+    /// Replaces one project's request log ring (newest 1000 kept), atomically.
+    fn persist_request_logs(project_id: str, entries: [elmo.tail.RequestLogEntry]) fails { elmo.core.ApiError }
+    /// Deletes every persisted row of one project, including the project row
+    /// itself, so a hard delete survives a restart (hydrate would otherwise
+    /// resurrect it or fail on orphaned deployments).
+    fn purge_project(project_id: str) fails { elmo.core.ApiError }
 }
 
 pub layer PersistNone: Persister {
@@ -156,6 +302,112 @@ pub layer PersistNone: Persister {
     fn persist_deployment(d: DeploymentRecord) fails { elmo.core.ApiError } {
     }
     fn persist_user(u: UserRecord) fails { elmo.core.ApiError } {
+    }
+    fn persist_secrets(project_id: str, sealed: [SealedSecret], key_version: u64, epoch: u64, now_ms: u64) fails { elmo.core.ApiError } {
+        let _ = project_id
+        let _ = sealed
+        let _ = key_version
+        let _ = epoch
+        let _ = now_ms
+    }
+    fn persist_resources(project_id: str, resources: [ResourceRecord], now_ms: u64) fails { elmo.core.ApiError } {
+        let _ = project_id
+        let _ = resources
+        let _ = now_ms
+    }
+    fn persist_blobs(shas: [str], seen_at_ms: u64) fails { elmo.core.ApiError } {
+        let _ = shas
+        let _ = seen_at_ms
+    }
+    fn persist_tokens(project_id: str, tokens: [StoredToken]) fails { elmo.core.ApiError } {
+        let _ = project_id
+        let _ = tokens
+    }
+    fn persist_org_members(org_id: str, members: [MemberRecord]) fails { elmo.core.ApiError } {
+        let _ = org_id
+        let _ = members
+    }
+    fn persist_project_members(project_id: str, members: [MemberRecord]) fails { elmo.core.ApiError } {
+        let _ = project_id
+        let _ = members
+    }
+    fn persist_migrations(project_id: str, migrations: [MigrationRecord]) fails { elmo.core.ApiError } {
+        let _ = project_id
+        let _ = migrations
+    }
+    fn persist_domains(project_id: str, domains: [DomainRecord]) fails { elmo.core.ApiError } {
+        let _ = project_id
+        let _ = domains
+    }
+    fn persist_invitations(project_id: str, invitations: [StoredInvitation]) fails { elmo.core.ApiError } {
+        let _ = project_id
+        let _ = invitations
+    }
+    fn persist_email_destinations(project_id: str, destinations: [StoredEmailDestination]) fails { elmo.core.ApiError } {
+        let _ = project_id
+        let _ = destinations
+    }
+    fn persist_email_domains(project_id: str, domains: [StoredEmailDomain]) fails { elmo.core.ApiError } {
+        let _ = project_id
+        let _ = domains
+    }
+    fn persist_email_alias(project_id: str, alias: str) fails { elmo.core.ApiError } {
+        let _ = project_id
+        let _ = alias
+    }
+    fn persist_usage(project_id: str, org_id: str, days: [StoredUsage]) fails { elmo.core.ApiError } {
+        let _ = project_id
+        let _ = org_id
+        let _ = days
+    }
+    fn persist_ai_usage(project_id: str, org_id: str, totals: StoredAiUsage) fails { elmo.core.ApiError } {
+        let _ = project_id
+        let _ = org_id
+        let _ = totals
+    }
+    fn persist_db_url(project_id: str, url: Option<str>, now_ms: u64) fails { elmo.core.ApiError } {
+        let _ = project_id
+        let _ = url
+        let _ = now_ms
+    }
+    fn persist_runtime_logs(project_id: str, entries: [elmo.tail.RuntimeLogEntry]) fails { elmo.core.ApiError } {
+        let _ = project_id
+        let _ = entries
+    }
+    fn persist_request_logs(project_id: str, entries: [elmo.tail.RequestLogEntry]) fails { elmo.core.ApiError } {
+        let _ = project_id
+        let _ = entries
+    }
+    fn purge_project(project_id: str) fails { elmo.core.ApiError } {
+        let _ = project_id
+    }
+}
+
+/// Project-database executor behind `Repository.apply_migrations`: runs one
+/// validated migration's SQL against the target project database inside its
+/// own transaction. `ProjectDbRecordOnly` (the default) is a no-op, which
+/// keeps `apply_migrations` record-only until a real executor is provided;
+/// `ProjectDbSqlite` executes against `<dir>/<physical_id>.sqlite` files.
+pub shareable service ProjectDb default ProjectDbRecordOnly {
+    fn exec_sql(target: ResourceRecord, sql: str) fails { elmo.core.ApiError }
+}
+
+pub layer ProjectDbRecordOnly: ProjectDb {
+    fn exec_sql(target: ResourceRecord, sql: str) fails { elmo.core.ApiError } {
+        let _ = target
+        let _ = sql
+    }
+}
+
+/// File-backed `ProjectDb` for tests and standalone `elmo.cli serve`: maps a
+/// D1 resource to `<dir>/<physical_id>.sqlite` (`dir` may be empty for the
+/// current directory) and executes the SQL transactionally.
+pub layer ProjectDbSqlite(move dir: str): ProjectDb needs { std.sys.Fs } {
+    fn exec_sql(target: ResourceRecord, sql: str) fails { elmo.core.ApiError } {
+        match try exec_project_sql_sqlite(dir.clone(), target, sql) {
+            .Ok(_) => (),
+            .Err(e) => fail store_failed(e),
+        }
     }
 }
 
@@ -171,6 +423,114 @@ pub layer PersistSqlite(move path: str): Persister needs { std.sys.Fs } {
     }
     fn persist_user(u: UserRecord) fails { elmo.core.ApiError } {
         persist_user_guarded(path.clone(), u)?
+    }
+    fn persist_secrets(project_id: str, sealed: [SealedSecret], key_version: u64, epoch: u64, now_ms: u64) fails { elmo.core.ApiError } {
+        match try persist_secrets_sqlite(path.clone(), project_id, sealed, key_version, epoch, now_ms) {
+            .Ok(_) => (),
+            .Err(e) => fail store_failed(e),
+        }
+    }
+    fn persist_resources(project_id: str, resources: [ResourceRecord], now_ms: u64) fails { elmo.core.ApiError } {
+        match try persist_resources_sqlite(path.clone(), project_id, resources, now_ms) {
+            .Ok(_) => (),
+            .Err(e) => fail store_failed(e),
+        }
+    }
+    fn persist_blobs(shas: [str], seen_at_ms: u64) fails { elmo.core.ApiError } {
+        match try persist_blobs_sqlite(path.clone(), shas, seen_at_ms) {
+            .Ok(_) => (),
+            .Err(e) => fail store_failed(e),
+        }
+    }
+    fn persist_tokens(project_id: str, tokens: [StoredToken]) fails { elmo.core.ApiError } {
+        match try persist_tokens_sqlite(path.clone(), project_id, tokens) {
+            .Ok(_) => (),
+            .Err(e) => fail store_failed(e),
+        }
+    }
+    fn persist_org_members(org_id: str, members: [MemberRecord]) fails { elmo.core.ApiError } {
+        match try persist_org_members_sqlite(path.clone(), org_id, members) {
+            .Ok(_) => (),
+            .Err(e) => fail store_failed(e),
+        }
+    }
+    fn persist_project_members(project_id: str, members: [MemberRecord]) fails { elmo.core.ApiError } {
+        match try persist_project_members_sqlite(path.clone(), project_id, members) {
+            .Ok(_) => (),
+            .Err(e) => fail store_failed(e),
+        }
+    }
+    fn persist_migrations(project_id: str, migrations: [MigrationRecord]) fails { elmo.core.ApiError } {
+        match try persist_migrations_sqlite(path.clone(), project_id, migrations) {
+            .Ok(_) => (),
+            .Err(e) => fail store_failed(e),
+        }
+    }
+    fn persist_domains(project_id: str, domains: [DomainRecord]) fails { elmo.core.ApiError } {
+        match try persist_domains_sqlite(path.clone(), project_id, domains) {
+            .Ok(_) => (),
+            .Err(e) => fail store_failed(e),
+        }
+    }
+    fn persist_invitations(project_id: str, invitations: [StoredInvitation]) fails { elmo.core.ApiError } {
+        match try persist_invitations_sqlite(path.clone(), project_id, invitations) {
+            .Ok(_) => (),
+            .Err(e) => fail store_failed(e),
+        }
+    }
+    fn persist_email_destinations(project_id: str, destinations: [StoredEmailDestination]) fails { elmo.core.ApiError } {
+        match try persist_email_destinations_sqlite(path.clone(), project_id, destinations) {
+            .Ok(_) => (),
+            .Err(e) => fail store_failed(e),
+        }
+    }
+    fn persist_email_domains(project_id: str, domains: [StoredEmailDomain]) fails { elmo.core.ApiError } {
+        match try persist_email_domains_sqlite(path.clone(), project_id, domains) {
+            .Ok(_) => (),
+            .Err(e) => fail store_failed(e),
+        }
+    }
+    fn persist_email_alias(project_id: str, alias: str) fails { elmo.core.ApiError } {
+        match try persist_email_alias_sqlite(path.clone(), project_id, alias) {
+            .Ok(_) => (),
+            .Err(e) => fail store_failed(e),
+        }
+    }
+    fn persist_usage(project_id: str, org_id: str, days: [StoredUsage]) fails { elmo.core.ApiError } {
+        match try persist_usage_sqlite(path.clone(), project_id, org_id, days) {
+            .Ok(_) => (),
+            .Err(e) => fail store_failed(e),
+        }
+    }
+    fn persist_ai_usage(project_id: str, org_id: str, totals: StoredAiUsage) fails { elmo.core.ApiError } {
+        match try persist_ai_usage_sqlite(path.clone(), project_id, org_id, totals) {
+            .Ok(_) => (),
+            .Err(e) => fail store_failed(e),
+        }
+    }
+    fn persist_db_url(project_id: str, url: Option<str>, now_ms: u64) fails { elmo.core.ApiError } {
+        match try persist_db_url_sqlite(path.clone(), project_id, url, now_ms) {
+            .Ok(_) => (),
+            .Err(e) => fail store_failed(e),
+        }
+    }
+    fn persist_runtime_logs(project_id: str, entries: [elmo.tail.RuntimeLogEntry]) fails { elmo.core.ApiError } {
+        match try persist_runtime_logs_sqlite(path.clone(), project_id, entries) {
+            .Ok(_) => (),
+            .Err(e) => fail store_failed(e),
+        }
+    }
+    fn persist_request_logs(project_id: str, entries: [elmo.tail.RequestLogEntry]) fails { elmo.core.ApiError } {
+        match try persist_request_logs_sqlite(path.clone(), project_id, entries) {
+            .Ok(_) => (),
+            .Err(e) => fail store_failed(e),
+        }
+    }
+    fn purge_project(project_id: str) fails { elmo.core.ApiError } {
+        match try purge_project_sqlite(path.clone(), project_id) {
+            .Ok(_) => (),
+            .Err(e) => fail store_failed(e),
+        }
     }
 }
 
@@ -384,17 +744,275 @@ priv fn Repository.secrets_lookup(repo: Repository, project_id: str) -> Vec<Seal
     repo.secret_sealed.lookup(project_id) ?? []
 }
 
+/// Upserts one persisted project-token row by id.
+pub fn Repository.put_stored_token(mut repo: Repository, token: StoredToken) {
+    let list = repo.tokens.lookup(token.projectId.clone()) ?? []
+    list.retain({ item => item.id != token.id })
+    list.push(token.clone())
+    repo.tokens.insert(token.projectId.clone(), list)
+}
+
+/// Removes one persisted project-token row; true when something was stored under `token_id`.
+pub fn Repository.remove_stored_token(mut repo: Repository, project_id: str, token_id: str) -> bool {
+    let removed = false
+    let kept: Vec<StoredToken> = []
+    for t in repo.tokens.lookup(project_id.clone()) ?? [] {
+        if t.id == token_id { removed = true } else { kept.push(t.clone()) }
+    }
+    if removed { repo.tokens.insert(project_id.clone(), kept) }
+    removed
+}
+
+pub fn Repository.stored_tokens(repo: Repository, project_id: str) -> Vec<StoredToken> {
+    repo.tokens.lookup(project_id) ?? []
+}
+
+/// Upserts one org membership by user.
+pub fn Repository.put_org_member(mut repo: Repository, org_id: str, member: MemberRecord) {
+    let list = repo.org_members.lookup(org_id.clone()) ?? []
+    list.retain({ item => item.userId != member.userId })
+    list.push(member.clone())
+    repo.org_members.insert(org_id.clone(), list)
+}
+
+/// Removes one org membership; true when the user was a member.
+pub fn Repository.remove_org_member(mut repo: Repository, org_id: str, user_id: str) -> bool {
+    let removed = false
+    let kept: Vec<MemberRecord> = []
+    for m in repo.org_members.lookup(org_id.clone()) ?? [] {
+        if m.userId == user_id { removed = true } else { kept.push(m.clone()) }
+    }
+    if removed { repo.org_members.insert(org_id.clone(), kept) }
+    removed
+}
+
+pub fn Repository.org_members_for(repo: Repository, org_id: str) -> Vec<MemberRecord> {
+    repo.org_members.lookup(org_id) ?? []
+}
+
+/// Upserts one project membership by user.
+pub fn Repository.put_project_member(mut repo: Repository, project_id: str, member: MemberRecord) {
+    let list = repo.project_members.lookup(project_id.clone()) ?? []
+    list.retain({ item => item.userId != member.userId })
+    list.push(member.clone())
+    repo.project_members.insert(project_id.clone(), list)
+}
+
+/// Removes one project membership; true when the user was a member.
+pub fn Repository.remove_project_member(mut repo: Repository, project_id: str, user_id: str) -> bool {
+    let removed = false
+    let kept: Vec<MemberRecord> = []
+    for m in repo.project_members.lookup(project_id.clone()) ?? [] {
+        if m.userId == user_id { removed = true } else { kept.push(m.clone()) }
+    }
+    if removed { repo.project_members.insert(project_id.clone(), kept) }
+    removed
+}
+
+pub fn Repository.project_members_for(repo: Repository, project_id: str) -> Vec<MemberRecord> {
+    repo.project_members.lookup(project_id) ?? []
+}
+
+/// Storage key for one project day in `Repository.usage`
+/// (`"<project_id>:<day>"`); mirrors `elmo.api.usage_day_key`.
+pub fn usage_day_key(project_id: str, day: u64) -> str {
+    "${project_id}:${day}"
+}
+
+pub fn Repository.invitations_for(repo: Repository, project_id: str) -> Vec<StoredInvitation> {
+    repo.invitations.lookup(project_id) ?? []
+}
+
+pub fn Repository.email_destinations_for(repo: Repository, project_id: str) -> Vec<StoredEmailDestination> {
+    repo.email_destinations.lookup(project_id) ?? []
+}
+
+pub fn Repository.email_domains_for(repo: Repository, project_id: str) -> Vec<StoredEmailDomain> {
+    repo.email_domains.lookup(project_id) ?? []
+}
+
+/// Every stored usage day for one project (keys are `usage_day_key`s).
+pub fn Repository.usage_for_project(repo: Repository, project_id: str) -> Vec<StoredUsage> {
+    let out: Vec<StoredUsage> = []
+    let prefix = "${project_id}:"
+    for key in repo.usage.keys_view() {
+        if key.starts_with(prefix) {
+            if repo.usage.lookup(key) is .Some(day) {
+                out.push(day.clone())
+            }
+        }
+    }
+    out
+}
+
+pub fn Repository.ai_usage_for(repo: Repository, project_id: str) -> StoredAiUsage {
+    repo.ai_usage.lookup(project_id) ?? StoredAiUsage { projectId: project_id.clone() }
+}
+
+/// Splits `sql` into executable statements: top-level `;` outside quotes and
+/// comments terminates a statement, `--` line comments and `/* */` blocks are
+/// dropped, and empty chunks are skipped. Handles `'...'` (with `''`
+/// escapes), `"..."` (with `""` escapes), backticks, `[...]` identifiers, and
+/// PostgreSQL-style `$$...$$` bodies. Items must still avoid transaction
+/// control (`BEGIN`/`COMMIT`): each item runs inside its own transaction.
+pub fn split_statements(sql: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let cur = ""
+    let mode: u64 = 0
+    let quote: u8 = 0
+    let dollar_tag = ""
+    let i: u64 = 0
+    let n = sql.len()
+    while i < n {
+        let b = sql.byte(i)
+        let two = if i + 1 < n { sql.byte(i + 1) } else { 0 }
+        if mode == 0 {
+            if b == '-' && two == '-' {
+                mode = 1
+                i += 2
+                continue
+            }
+            if b == '/' && two == '*' {
+                mode = 2
+                i += 2
+                continue
+            }
+            if b == '\'' {
+                mode = 3
+                cur.push(sql[i..i + 1].clone())
+                i += 1
+                continue
+            }
+            if b == '"' || b == '`' {
+                mode = 4
+                quote = b
+                cur.push(sql[i..i + 1].clone())
+                i += 1
+                continue
+            }
+            if b == '$' {
+                let tag = scan_dollar_tag(sql, i)
+                if tag is .Some(t) {
+                    mode = 5
+                    dollar_tag = t.clone()
+                    cur.push(t.clone())
+                    i += t.len()
+                    continue
+                }
+                cur.push(sql[i..i + 1].clone())
+                i += 1
+                continue
+            }
+            if b == '[' {
+                mode = 6
+                cur.push(sql[i..i + 1].clone())
+                i += 1
+                continue
+            }
+            if b == ';' {
+                if !cur.trim().is_empty() { out.push(cur.trim().clone()) }
+                cur = ""
+                i += 1
+                continue
+            }
+            cur.push(sql[i..i + 1].clone())
+            i += 1
+        } else if mode == 1 {
+            if b == '\n' { mode = 0 }
+            i += 1
+        } else if mode == 2 {
+            if b == '*' && two == '/' { mode = 0; i += 2 } else { i += 1 }
+        } else if mode == 3 {
+            cur.push(sql[i..i + 1].clone())
+            if b == '\'' {
+                if two == '\'' {
+                    cur.push(sql[i + 1..i + 2].clone())
+                    i += 2
+                } else {
+                    mode = 0
+                    i += 1
+                }
+            } else {
+                i += 1
+            }
+        } else if mode == 4 {
+            cur.push(sql[i..i + 1].clone())
+            if b == quote {
+                if two == quote {
+                    cur.push(sql[i + 1..i + 2].clone())
+                    i += 2
+                } else {
+                    mode = 0
+                    i += 1
+                }
+            } else {
+                i += 1
+            }
+        } else if mode == 5 {
+            if b == '$' {
+                let tag = scan_dollar_tag(sql, i)
+                if tag is .Some(t) {
+                    if t == dollar_tag {
+                        cur.push(t.clone())
+                        i += t.len()
+                        mode = 0
+                        continue
+                    }
+                }
+            }
+            cur.push(sql[i..i + 1].clone())
+            i += 1
+        } else {
+            cur.push(sql[i..i + 1].clone())
+            if b == ']' { mode = 0 }
+            i += 1
+        }
+    }
+    if !cur.trim().is_empty() { out.push(cur.trim().clone()) }
+    out
+}
+
+/// Reads a `$tag$` opener at byte `at` (bare `$$` included); `.None` when the
+/// `$` does not open a dollar-quoted section.
+priv fn scan_dollar_tag(sql: str, at: u64) -> Option<str> {
+    let n = sql.len()
+    let j: u64 = at + 1
+    while j < n && sql.byte(j) != '$' {
+        let c = sql.byte(j)
+        let ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_'
+        if !ok { return .None }
+        j += 1
+    }
+    if j >= n { return .None }
+    let end: u64 = j + 1
+    .Some(sql[at..end].clone())
+}
+
+/// Executes one validated migration's SQL against the `<dir>/<physical_id>.sqlite`
+/// file for `target`, statement by statement inside a single transaction.
+pub fn exec_project_sql_sqlite(dir: str, target: ResourceRecord, sql: str) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let path = if dir.is_empty() { "${target.physicalId}.sqlite" } else { std.path.join(dir, "${target.physicalId}.sqlite") }
+    let db = bsqlite.Database.open_rw(path)?
+    defer bsqlite.Database.close(move db)
+    db.transaction(|mut d: bsqlite.Database| {
+        for stmt in split_statements(sql) {
+            let _ = d.exec(stmt)?
+        }
+    })?
+}
+
 /// Transactionally applies SQL migrations against one project database: every entry is
 /// validated first (name, size, intra-batch and stored duplicates with checksum comparison),
-/// then all are recorded atomically. Already-applied entries with identical checksums are
-/// skipped idempotently; the same name with a different checksum fails the whole batch.
+/// so a divergent checksum fails the whole batch before anything executes. Each new entry
+/// then runs through `ProjectDb` in its own transaction and its record is only persisted
+/// on success. Already-applied entries with identical checksums are skipped idempotently.
 pub fn Repository.apply_migrations(
     mut repo: Repository,
     project_id: str,
     db_resource_id: str,
     items: [PendingMigration],
     now_ms: u64,
-) -> Vec<MigrationRecord> fails { elmo.core.ApiError } {
+) -> Vec<MigrationRecord> needs { Persister, ProjectDb } fails { elmo.core.ApiError } {
     if repo.projects.lookup(project_id) is .None {
         fail elmo.core.ApiError.new(.NotFound, "Project '${project_id}' was not found.")
     }
@@ -436,8 +1054,12 @@ pub fn Repository.apply_migrations(
             }
         }
     }
-    // Phase 2: record all newly applied entries atomically.
+    // Phase 2: execute every new entry through `ProjectDb` (each in its own
+    // transaction) and record it only on success. A divergent name was
+    // already rejected above, so nothing executes unless the batch is clean;
+    // an execution failure aborts the batch leaving earlier successes recorded.
     let next = stored
+    let added = false
     for item in items {
                     let checksum = checksum_hex(std.bytes.of_str(item.sql))
         let already = false
@@ -445,6 +1067,7 @@ pub fn Repository.apply_migrations(
             if s.dbResourceId == target.id && s.name == item.name { already = true }
         }
         if already { continue }
+        ProjectDb.exec_sql(target.clone(), item.sql.clone())?
         let id = "mig_${repo.next_seq}"
         repo.next_seq += 1
         next.push(MigrationRecord {
@@ -455,8 +1078,12 @@ pub fn Repository.apply_migrations(
             checksum: checksum.clone(),
             appliedAt: now_ms,
         })
+        added = true
     }
     repo.migrations.insert(project_id.clone(), next.clone())
+    if added {
+        Persister.persist_migrations(project_id.clone(), next.clone())?
+    }
     let out: Vec<MigrationRecord> = []
     for m in next {
         if m.dbResourceId == target.id { out.push(m.clone()) }
@@ -493,8 +1120,43 @@ pub fn Repository.rename_migration(mut repo: Repository, project_id: str, from: 
     done
 }
 
-/// Attaches a custom domain in `pending_verification` status. Hostname uniqueness is global;
-/// syntax checks live in `elmo.edge` (called by the API layer before this).
+/// Normalizes a hostname for uniqueness: surrounding whitespace trimmed,
+/// ASCII case-folded, trailing dots stripped. Comparison happens on UTF-8
+/// bytes, so non-ASCII labels pass through unchanged (full IDNA/punycode
+/// stays with `elmo.edge` validation); stored hostnames are always the
+/// normalized form.
+pub fn normalize_hostname(host: str) -> str {
+    let lower = ""
+    let i: u64 = 0
+    while i < host.len() {
+        let b = host.byte(i)
+        if b >= 'A' && b <= 'Z' {
+            let j = b.to_u64() - 65
+            lower.push("abcdefghijklmnopqrstuvwxyz"[j..j + 1].clone())
+        } else {
+            lower.push(host[i..i + 1].clone())
+        }
+        i += 1
+    }
+    let trimmed = lower.trim()
+    let end = trimmed.len()
+    while end > 0 && trimmed.byte(end - 1) == '.' {
+        end -= 1
+    }
+    let out = ""
+    let k: u64 = 0
+    while k < end {
+        out.push(trimmed[k..k + 1].clone())
+        k += 1
+    }
+    out
+}
+
+/// Attaches a custom domain in `pending_verification` status. Hostname
+/// uniqueness is global and case-insensitive: the normalized form
+/// (`normalize_hostname`) is stored and compared, so `Example.COM` and
+/// `example.com` collide. Syntax checks live in `elmo.edge` (called by the
+/// API layer before this).
 pub fn Repository.attach_domain(
     mut repo: Repository,
     project_id: str,
@@ -505,10 +1167,14 @@ pub fn Repository.attach_domain(
     if repo.projects.lookup(project_id) is .None {
         fail elmo.core.ApiError.new(.NotFound, "Project '${project_id}' was not found.")
     }
+    let canonical = normalize_hostname(hostname.clone())
+    if canonical.is_empty() {
+        fail elmo.core.ApiError.new(.InvalidRequest, "A hostname is required.")
+    }
     for key in repo.domains.keys_view() {
         for d in repo.domains.lookup(key) ?? [] {
-            if d.hostname == hostname {
-                fail elmo.core.ApiError.new(.InvalidRequest, "Domain '${hostname}' is already attached to another project.")
+            if d.hostname == canonical {
+                fail elmo.core.ApiError.new(.InvalidRequest, "Domain '${canonical}' is already attached to another project.")
             }
         }
     }
@@ -517,7 +1183,7 @@ pub fn Repository.attach_domain(
     let record = DomainRecord {
         id: id.clone(),
         projectId: project_id.clone(),
-        hostname: hostname.clone(),
+        hostname: canonical.clone(),
         status: "pending_verification",
         dcvToken: dcv_token.clone(),
         tlsStatus: "pending",
@@ -532,8 +1198,9 @@ pub fn Repository.attach_domain(
 
 pub fn Repository.find_domain(repo: Repository, project_id: str, domain_id: str) -> Option<DomainRecord> {
     let have = repo.domains.lookup(project_id) ?? []
+    let canonical = normalize_hostname(domain_id.clone())
     for d in have {
-        if d.id == domain_id || d.hostname == domain_id { return .Some(d.clone()) }
+        if d.id == domain_id || d.hostname == canonical { return .Some(d.clone()) }
     }
     .None
 }
@@ -693,18 +1360,127 @@ pub fn Repository.record_deployment(
     dep
 }
 
+/// Write-through flush: persists one scope of in-memory `Repository` state
+/// through `Persister` so a restart rehydrates it. Memory mutations
+/// (`put_sealed_secret`, `attach_domain`, …) stay infallible and unchanged;
+/// call the matching `flush_*` after mutating (the API layer does this at
+/// each route that mutates state). Snapshots replace the scope's rows in one
+/// transaction, so add, remove, and rename all converge; blobs are
+/// append-only (`INSERT OR IGNORE`) and never deleted.
+pub fn Repository.flush_project(repo: Repository, project_id: str) -> () needs { Persister } fails { elmo.core.ApiError } {
+    let .Some(p) = repo.projects.lookup(project_id.clone()) else {
+        fail elmo.core.ApiError.new(.NotFound, "Project '${project_id}' was not found.")
+    }
+    Persister.persist_project(p.clone())?
+}
+
+pub fn Repository.flush_deployments(repo: Repository, project_id: str) -> () needs { Persister } fails { elmo.core.ApiError } {
+    for d in repo.deployments.lookup(project_id.clone()) ?? [] {
+        Persister.persist_deployment(d.clone())?
+    }
+}
+
+pub fn Repository.flush_user(repo: Repository, user_id: str) -> () needs { Persister } fails { elmo.core.ApiError } {
+    let .Some(u) = repo.users.lookup(user_id.clone()) else {
+        fail elmo.core.ApiError.new(.NotFound, "User '${user_id}' was not found.")
+    }
+    Persister.persist_user(u.clone())?
+}
+
+pub fn Repository.flush_secrets(repo: Repository, project_id: str, now_ms: u64) -> () needs { Persister } fails { elmo.core.ApiError } {
+    Persister.persist_secrets(project_id.clone(), repo.secret_sealed.lookup(project_id.clone()) ?? [], repo.secret_key_versions.lookup(project_id.clone()) ?? 0, repo.secret_epochs.lookup(project_id.clone()) ?? 0, now_ms)?
+}
+
+pub fn Repository.flush_resources(repo: Repository, project_id: str, now_ms: u64) -> () needs { Persister } fails { elmo.core.ApiError } {
+    Persister.persist_resources(project_id.clone(), repo.resources.lookup(project_id.clone()) ?? [], now_ms)?
+}
+
+pub fn Repository.flush_blobs(repo: Repository, now_ms: u64) -> () needs { Persister } fails { elmo.core.ApiError } {
+    let shas: Vec<str> = []
+    for sha in repo.known_blobs.items_view() {
+        shas.push(sha.clone())
+    }
+    Persister.persist_blobs(shas, now_ms)?
+}
+
+pub fn Repository.flush_tokens(repo: Repository, project_id: str) -> () needs { Persister } fails { elmo.core.ApiError } {
+    Persister.persist_tokens(project_id.clone(), repo.tokens.lookup(project_id.clone()) ?? [])?
+}
+
+pub fn Repository.flush_org_members(repo: Repository, org_id: str) -> () needs { Persister } fails { elmo.core.ApiError } {
+    Persister.persist_org_members(org_id.clone(), repo.org_members.lookup(org_id.clone()) ?? [])?
+}
+
+pub fn Repository.flush_project_members(repo: Repository, project_id: str) -> () needs { Persister } fails { elmo.core.ApiError } {
+    Persister.persist_project_members(project_id.clone(), repo.project_members.lookup(project_id.clone()) ?? [])?
+}
+
+pub fn Repository.flush_migrations(repo: Repository, project_id: str) -> () needs { Persister } fails { elmo.core.ApiError } {
+    Persister.persist_migrations(project_id.clone(), repo.migrations.lookup(project_id.clone()) ?? [])?
+}
+
+pub fn Repository.flush_domains(repo: Repository, project_id: str) -> () needs { Persister } fails { elmo.core.ApiError } {
+    Persister.persist_domains(project_id.clone(), repo.domains.lookup(project_id.clone()) ?? [])?
+}
+
+pub fn Repository.flush_invitations(repo: Repository, project_id: str) -> () needs { Persister } fails { elmo.core.ApiError } {
+    Persister.persist_invitations(project_id.clone(), repo.invitations.lookup(project_id.clone()) ?? [])?
+}
+
+/// Flushes every email scope of one project: destinations, domains, and the
+/// inbound alias (empty alias clears the stored row).
+pub fn Repository.flush_email(repo: Repository, project_id: str) -> () needs { Persister } fails { elmo.core.ApiError } {
+    Persister.persist_email_destinations(project_id.clone(), repo.email_destinations.lookup(project_id.clone()) ?? [])?
+    Persister.persist_email_domains(project_id.clone(), repo.email_domains.lookup(project_id.clone()) ?? [])?
+    Persister.persist_email_alias(project_id.clone(), repo.email_aliases.lookup(project_id.clone()) ?? "")?
+}
+
+/// Flushes one project's usage counters (day rollups plus cumulative AI
+/// totals); the org id comes from the stored project row.
+pub fn Repository.flush_usage(repo: Repository, project_id: str) -> () needs { Persister } fails { elmo.core.ApiError } {
+    let .Some(project) = repo.projects.lookup(project_id.clone()) else {
+        fail elmo.core.ApiError.new(.NotFound, "Project '${project_id}' was not found.")
+    }
+    Persister.persist_usage(project_id.clone(), project.orgId.clone(), repo.usage_for_project(project_id.clone()))?
+    Persister.persist_ai_usage(project_id.clone(), project.orgId.clone(), repo.ai_usage_for(project_id.clone()))?
+}
+
+pub fn Repository.flush_db_url(repo: Repository, project_id: str, now_ms: u64) -> () needs { Persister } fails { elmo.core.ApiError } {
+    Persister.persist_db_url(project_id.clone(), repo.db_urls.lookup(project_id.clone()), now_ms)?
+}
+
+/// Flushes one project's log rings, keeping the in-memory cap semantics
+/// (`MAX_*_LOGS_PER_PROJECT` newest entries) in the snapshot.
+pub fn Repository.flush_logs(repo: Repository, project_id: str) -> () needs { Persister } fails { elmo.core.ApiError } {
+    let runtime = repo.runtime_logs.lookup(project_id.clone()) ?? []
+    let capped_runtime = if runtime.len() > MAX_RUNTIME_LOGS_PER_PROJECT { runtime.slice(runtime.len() - MAX_RUNTIME_LOGS_PER_PROJECT, runtime.len()) } else { runtime }
+    Persister.persist_runtime_logs(project_id.clone(), capped_runtime)?
+    let requests = repo.request_logs.lookup(project_id.clone()) ?? []
+    let capped_requests = if requests.len() > MAX_REQUEST_LOGS_PER_PROJECT { requests.slice(requests.len() - MAX_REQUEST_LOGS_PER_PROJECT, requests.len()) } else { requests }
+    Persister.persist_request_logs(project_id.clone(), capped_requests)?
+}
+
+/// Persists empty snapshots for every scope of one project, then deletes the
+/// project row: the write-through half of a hard delete (`?hard=true`).
+pub fn Repository.purge_persisted(repo: Repository, project_id: str) -> () needs { Persister } fails { elmo.core.ApiError } {
+    Persister.purge_project(project_id.clone())?
+}
+
 /// ── Control-plane SQLite persistence ────────────────────────────────
 ///
 /// `Repository` is the in-memory working set; these helpers back it with the
-/// control-plane SQLite database defined by `migrations/0001_init.sql`: a
-/// `bsqlite` file for standalone `elmo.cli serve`, `worker.d1("CONTROL_DB")`
-/// for the BLADE worker (which reuses the `*_SQL` texts and
-/// `migration_statements()` below with `worker.Value` bindings).
-/// Only projects, users, deployments, and domains hydrate; secrets,
-/// resources, and blobs stay memory-only in M1.
+/// control-plane SQLite database defined by `migrations/0001_init.sql`,
+/// `0002_control_persistence.sql`, and `0003_control_aux.sql`: a `bsqlite`
+/// file for standalone `elmo.cli serve`, `worker.d1("CONTROL_DB")` for the
+/// BLADE worker (which reuses the `*_SQL` texts and
+/// `migration_*_statements()` below with `worker.Value` bindings). Every
+/// scope hydrates except `db_restores` (point-in-time restore requests stay
+/// memory-only by design).
 /// Schema version applied by `migrate_sqlite`, tracked in
 /// `platform_settings` under `SCHEMA_VERSION_KEY`. `0` means unmigrated.
 pub const MIGRATION_0001_VERSION: u64 = 1
+pub const MIGRATION_0002_VERSION: u64 = 2
+pub const MIGRATION_0003_VERSION: u64 = 3
 pub const SCHEMA_VERSION_KEY: str = "schema_version"
 
 /// Bootstrap rows `migrate_sqlite` seeds on a fresh database so the stub
@@ -714,11 +1490,62 @@ pub const SEED_ORG_ID: str = "org_default"
 pub const SEED_USER_ID: str = "usr_bootstrap"
 
 /// Upsert text shared by the `bsqlite` (`?` = `OwnedVal`) and D1
-/// (`?` = `worker.Value`) backends. Updates only columns `Repository` owns so
-/// re-persisting never resets operator-tuned columns (`mode`, `plan_id`, ...).
-pub const PROJECT_UPSERT_SQL: str = "INSERT INTO projects(id, org_id, slug, name, owner_user_id, active_deployment_id, created_at) VALUES(?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET org_id = excluded.org_id, slug = excluded.slug, name = excluded.name, owner_user_id = excluded.owner_user_id, active_deployment_id = excluded.active_deployment_id, created_at = excluded.created_at"
-pub const DEPLOYMENT_UPSERT_SQL: str = "INSERT INTO deployments(id, project_id, number, environment, status, release_ref, worker_sha256, created_by, created_at) VALUES(?, ?, ?, ?, ?, ?, ?, NULL, ?) ON CONFLICT(id) DO UPDATE SET project_id = excluded.project_id, number = excluded.number, environment = excluded.environment, status = excluded.status, release_ref = excluded.release_ref, worker_sha256 = excluded.worker_sha256, created_at = excluded.created_at"
-pub const USER_UPSERT_SQL: str = "INSERT INTO users(id, email, display_name, role, created_at) VALUES(?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET email = excluded.email, display_name = excluded.display_name, role = excluded.role, created_at = excluded.created_at"
+/// (`?` = `worker.Value`) backends. Covers every column `Repository` owns so a
+/// restart rehydrates the full row; columns with no in-memory counterpart
+/// (`created_by` on deployments) are left alone on update and default on
+/// insert, so re-persisting never resets operator-tuned state.
+pub const PROJECT_UPSERT_SQL: str = "INSERT INTO projects(id, org_id, slug, name, owner_user_id, mode, active_deployment_id, analytics_mode, zero_trust_json, created_at, deleted_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET org_id = excluded.org_id, slug = excluded.slug, name = excluded.name, owner_user_id = excluded.owner_user_id, mode = excluded.mode, active_deployment_id = excluded.active_deployment_id, analytics_mode = excluded.analytics_mode, zero_trust_json = excluded.zero_trust_json, created_at = excluded.created_at, deleted_at = excluded.deleted_at"
+pub const DEPLOYMENT_UPSERT_SQL: str = "INSERT INTO deployments(id, project_id, number, environment, status, release_ref, worker_sha256, asset_manifest_json, bindings_json, oidc_identity_json, source_kind, commit_sha, created_by, created_at, activated_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?) ON CONFLICT(id) DO UPDATE SET project_id = excluded.project_id, number = excluded.number, environment = excluded.environment, status = excluded.status, release_ref = excluded.release_ref, worker_sha256 = excluded.worker_sha256, asset_manifest_json = excluded.asset_manifest_json, bindings_json = excluded.bindings_json, oidc_identity_json = excluded.oidc_identity_json, source_kind = excluded.source_kind, commit_sha = excluded.commit_sha, created_at = excluded.created_at, activated_at = excluded.activated_at"
+pub const USER_UPSERT_SQL: str = "INSERT INTO users(id, email, email_verified_at, display_name, role, status, created_at) VALUES(?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET email = excluded.email, email_verified_at = excluded.email_verified_at, display_name = excluded.display_name, role = excluded.role, status = excluded.status, created_at = excluded.created_at"
+
+/// Snapshot statements behind the `Persister` batch fns, shared by the
+/// `bsqlite` and D1 backends. Each scope is replaced (`DELETE` + `INSERT`s)
+/// inside one transaction; blobs are append-only (`INSERT OR IGNORE`).
+pub const SECRET_DELETE_SQL: str = "DELETE FROM project_secrets WHERE project_id = ?"
+pub const SECRET_INSERT_SQL: str = "INSERT INTO project_secrets(project_id, name, version, nonce_b64u, sealed_b64u, updated_at) VALUES(?, ?, ?, ?, ?, ?)"
+pub const SECRET_STATE_UPSERT_SQL: str = "INSERT INTO project_secret_state(project_id, key_version, epoch, updated_at) VALUES(?, ?, ?, ?) ON CONFLICT(project_id) DO UPDATE SET key_version = excluded.key_version, epoch = excluded.epoch, updated_at = excluded.updated_at"
+pub const RESOURCE_DELETE_SQL: str = "DELETE FROM project_resources WHERE project_id = ?"
+pub const RESOURCE_EXISTING_SQL: str = "SELECT id, config_json, created_at FROM project_resources WHERE project_id = ?"
+pub const RESOURCE_INSERT_SQL: str = "INSERT INTO project_resources(id, project_id, kind, binding_name, physical_id, config_json, created_at) VALUES(?, ?, ?, ?, ?, ?, ?)"
+pub const BLOB_INSERT_SQL: str = "INSERT OR IGNORE INTO blob_index(sha256, seen_at) VALUES(?, ?)"
+pub const TOKEN_DELETE_SQL: str = "DELETE FROM project_tokens WHERE project_id = ?"
+pub const TOKEN_EXISTING_SQL: str = "SELECT id, last_used_at FROM project_tokens WHERE project_id = ?"
+pub const TOKEN_INSERT_SQL: str = "INSERT INTO project_tokens(id, project_id, name, token_hash, scopes_json, created_by, expires_at, revoked_at, last_used_at, created_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+pub const ORG_MEMBER_DELETE_SQL: str = "DELETE FROM org_members WHERE org_id = ?"
+pub const ORG_MEMBER_INSERT_SQL: str = "INSERT INTO org_members(org_id, user_id, role, created_at) VALUES(?, ?, ?, ?)"
+pub const PROJECT_MEMBER_DELETE_SQL: str = "DELETE FROM project_members WHERE project_id = ?"
+pub const PROJECT_MEMBER_INSERT_SQL: str = "INSERT INTO project_members(project_id, user_id, role, created_at) VALUES(?, ?, ?, ?)"
+pub const MIGRATION_DELETE_SQL: str = "DELETE FROM project_migrations WHERE project_id = ?"
+pub const MIGRATION_INSERT_SQL: str = "INSERT INTO project_migrations(id, project_id, db_resource_id, name, checksum, applied_at) VALUES(?, ?, ?, ?, ?, ?)"
+pub const DOMAIN_DELETE_SQL: str = "DELETE FROM project_domains WHERE project_id = ?"
+pub const DOMAIN_INSERT_SQL: str = "INSERT INTO project_domains(id, project_id, hostname, status, dcv_token, tls_status, verified_at, created_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?)"
+pub const INVITATION_DELETE_SQL: str = "DELETE FROM control_invitations WHERE project_id = ?"
+pub const INVITATION_INSERT_SQL: str = "INSERT INTO control_invitations(id, project_id, email, role, status, created_at, expires_at) VALUES(?, ?, ?, ?, ?, ?, ?)"
+pub const EMAIL_DEST_DELETE_SQL: str = "DELETE FROM email_destinations WHERE project_id = ?"
+pub const EMAIL_DEST_INSERT_SQL: str = "INSERT INTO email_destinations(id, project_id, email, confirmed_at, confirm_token_hash, created_at) VALUES(?, ?, ?, ?, ?, ?)"
+pub const EMAIL_DOMAIN_DELETE_SQL: str = "DELETE FROM email_domains WHERE project_id = ?"
+pub const EMAIL_DOMAIN_INSERT_SQL: str = "INSERT INTO email_domains(id, project_id, domain, dkim_selector, secret_enc, status, dns_records_json, updated_at) VALUES(?, ?, ?, ?, NULL, ?, '[]', ?)"
+pub const FLAG_UPSERT_SQL: str = "INSERT INTO project_flags(project_id, key, value_json, updated_at) VALUES(?, ?, ?, ?) ON CONFLICT(project_id, key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at"
+pub const FLAG_DELETE_SQL: str = "DELETE FROM project_flags WHERE project_id = ? AND key = ?"
+pub const FLAG_SELECT_SQL: str = "SELECT project_id, key, value_json FROM project_flags"
+pub const DB_URL_FLAG_KEY: str = "db_url"
+pub const EMAIL_ALIAS_FLAG_KEY: str = "email_alias"
+pub const USAGE_DAY_DELETE_SQL: str = "DELETE FROM usage_rollups WHERE project_id = ? AND period_start != 0"
+pub const USAGE_AI_DELETE_SQL: str = "DELETE FROM usage_rollups WHERE project_id = ? AND period_start = 0"
+pub const USAGE_INSERT_SQL: str = "INSERT INTO usage_rollups(org_id, project_id, period_start, metric, value) VALUES(?, ?, ?, ?, ?)"
+pub const USAGE_SELECT_SQL: str = "SELECT project_id, period_start, metric, value FROM usage_rollups"
+pub const USAGE_METRIC_BUILDS: str = "builds"
+pub const USAGE_METRIC_REQUESTS: str = "requests"
+pub const USAGE_METRIC_AI_TOKENS: str = "ai_tokens"
+pub const USAGE_METRIC_AI_INPUT: str = "ai_input_tokens"
+pub const USAGE_METRIC_AI_OUTPUT: str = "ai_output_tokens"
+pub const USAGE_METRIC_AI_REQUESTS: str = "ai_requests"
+pub const RUNTIME_LOG_DELETE_SQL: str = "DELETE FROM runtime_logs WHERE project_id = ?"
+pub const RUNTIME_LOG_INSERT_SQL: str = "INSERT INTO runtime_logs(project_id, deployment_id, ts_ms, level, outcome, cpu_ms, wall_ms, message_json) VALUES(?, ?, ?, ?, ?, ?, ?, ?)"
+pub const REQUEST_LOG_DELETE_SQL: str = "DELETE FROM request_logs WHERE project_id = ?"
+pub const REQUEST_LOG_INSERT_SQL: str = "INSERT INTO request_logs(project_id, deployment_id, ts_ms, method, path, status, duration_ms, bytes_out) VALUES(?, ?, ?, ?, ?, ?, ?, 0)"
+pub const DEPLOYMENT_DELETE_SQL: str = "DELETE FROM deployments WHERE project_id = ?"
+pub const PROJECT_DELETE_SQL: str = "DELETE FROM projects WHERE id = ?"
 
 /// Runnable statements of `MIGRATION_0001_SQL` in file order, one per entry:
 /// `--` line comments stripped, empty chunks dropped, session `PRAGMA`s
@@ -740,29 +1567,89 @@ pub fn migration_statements() -> Vec<str> {
     out
 }
 
+/// Runnable statements of `MIGRATION_0002_SQL`, same line-comment/`PRAGMA`
+/// handling as `migration_statements()`.
+pub fn migration_0002_statements() -> Vec<str> {
+    let code: Vec<str> = []
+    for line in MIGRATION_0002_SQL.lines() {
+        code.push((line.split("--").get(0) ?? "").trim())
+    }
+    let out: Vec<str> = []
+    for chunk in std.text.join(code, "\n").split(";") {
+        let stmt = chunk.trim()
+        if stmt.is_empty() { continue }
+        if stmt.starts_with("PRAGMA") { continue }
+        out.push(stmt)
+    }
+    out
+}
+
+/// Runnable statements of `MIGRATION_0003_SQL`, same line-comment/`PRAGMA`
+/// handling as `migration_statements()`.
+pub fn migration_0003_statements() -> Vec<str> {
+    let code: Vec<str> = []
+    for line in MIGRATION_0003_SQL.lines() {
+        code.push((line.split("--").get(0) ?? "").trim())
+    }
+    let out: Vec<str> = []
+    for chunk in std.text.join(code, "\n").split(";") {
+        let stmt = chunk.trim()
+        if stmt.is_empty() { continue }
+        if stmt.starts_with("PRAGMA") { continue }
+        out.push(stmt)
+    }
+    out
+}
+
 /// `0` when `platform_settings` (or its `schema_version` row) is absent,
-/// else `MIGRATION_0001_VERSION`.
+/// else the stored version (`MIGRATION_0001_VERSION` through `MIGRATION_0003_VERSION`).
 priv fn control_schema_version(mut db: bsqlite.Database) -> u64 needs { std.sys.Fs } fails { bsqlite.Error } {
     let tables = db.query_params("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?", [bsqlite.OwnedVal.text("platform_settings")])?
     if tables.is_empty() { return 0 }
     let rows = db.query_params("SELECT value_json FROM platform_settings WHERE key = ?", [bsqlite.OwnedVal.text(SCHEMA_VERSION_KEY)])?
     if rows.is_empty() { return 0 }
-    MIGRATION_0001_VERSION
+    let text = cell_text(rows, 0, 0)?
+    let parsed: Option<u64> = try std.num.parse_u64(text)
+    match parsed {
+        .Some(v) => v,
+        .None => fail .Corrupt,
+    }
 }
 
-/// Idempotent migration runner: no-op returning `MIGRATION_0001_VERSION` when
-/// already applied, else applies every `migration_statements()` entry, seeds
-/// bootstrap rows, and records the version. Both entrypoints run this at boot.
+priv fn run_pending_migrations(mut db: bsqlite.Database, from: u64, now_ms: u64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    if from == 0 {
+        for stmt in migration_statements() {
+            let _ = db.exec(stmt)?;
+        }
+        seed_bootstrap_sqlite(mut db, now_ms)?
+    }
+    if from <= MIGRATION_0001_VERSION {
+        for stmt in migration_0002_statements() {
+            let _ = db.exec(stmt)?;
+        }
+    }
+    if from <= MIGRATION_0002_VERSION {
+        for stmt in migration_0003_statements() {
+            let _ = db.exec(stmt)?;
+        }
+    }
+    let _ = db.exec_params("INSERT INTO platform_settings(key, value_json, updated_at) VALUES(?, ?, ?) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at", [bsqlite.OwnedVal.text(SCHEMA_VERSION_KEY), bsqlite.OwnedVal.text("3"), bsqlite.OwnedVal.Int(now_ms.to_i64())])?;
+}
+
+/// Idempotent migration runner: no-op returning `MIGRATION_0003_VERSION` when
+/// already applied, else applies every pending statement, seeds bootstrap
+/// rows, and records the version — all inside one transaction, so a crash
+/// mid-migration rolls back and the next boot retries cleanly from version 0
+/// (or finishes from an older version). Both entrypoints run this at boot.
 pub fn migrate_sqlite(path: str, now_ms: u64) -> u64 needs { std.sys.Fs } fails { bsqlite.Error } {
     let db = bsqlite.Database.open_rw(path)?
     defer bsqlite.Database.close(move db)
-    if control_schema_version(mut db)? > 0 { return MIGRATION_0001_VERSION }
-    for stmt in migration_statements() {
-        let _ = db.exec(stmt)?;
-    }
-    seed_bootstrap_sqlite(mut db, now_ms)?
-    let _ = db.exec_params("INSERT INTO platform_settings(key, value_json, updated_at) VALUES(?, ?, ?)", [bsqlite.OwnedVal.text(SCHEMA_VERSION_KEY), bsqlite.OwnedVal.text("1"), bsqlite.OwnedVal.Int(now_ms.to_i64())])?;
-    MIGRATION_0001_VERSION
+    let from = control_schema_version(mut db)?
+    if from >= MIGRATION_0003_VERSION { return MIGRATION_0003_VERSION }
+    db.transaction(|mut d: bsqlite.Database| {
+        run_pending_migrations(mut d, from, now_ms)?
+    })?
+    MIGRATION_0003_VERSION
 }
 
 /// Inserts the bootstrap plan/org/user exactly once; unique conflicts mean a
@@ -792,21 +1679,267 @@ priv fn seed_bootstrap_sqlite(mut db: bsqlite.Database, now_ms: u64) needs { std
 pub fn persist_project_sqlite(path: str, p: ProjectRecord) needs { std.sys.Fs } fails { bsqlite.Error } {
     let db = bsqlite.Database.open_rw(path)?
     defer bsqlite.Database.close(move db)
-    let active = match p.activeDeploymentId.clone() { .Some(a) => bsqlite.OwnedVal.text(a), .None => bsqlite.OwnedVal.Null }
-    let _ = db.exec_params(PROJECT_UPSERT_SQL, [bsqlite.OwnedVal.text(p.id), bsqlite.OwnedVal.text(p.orgId), bsqlite.OwnedVal.text(p.slug), bsqlite.OwnedVal.text(p.name), bsqlite.OwnedVal.text(p.ownerUserId), active, bsqlite.OwnedVal.Int(p.createdAt.to_i64())])?;
+    let active = opt_text(p.activeDeploymentId.clone())
+    let deleted = opt_u64(p.deletedAt.clone())
+    let _ = db.exec_params(PROJECT_UPSERT_SQL, [bsqlite.OwnedVal.text(p.id), bsqlite.OwnedVal.text(p.orgId), bsqlite.OwnedVal.text(p.slug), bsqlite.OwnedVal.text(p.name), bsqlite.OwnedVal.text(p.ownerUserId), bsqlite.OwnedVal.text(p.mode), active, bsqlite.OwnedVal.text(p.analyticsMode), bsqlite.OwnedVal.text(p.zeroTrustJson), bsqlite.OwnedVal.Int(p.createdAt.to_i64()), deleted])?;
 }
 
 pub fn persist_deployment_sqlite(path: str, d: DeploymentRecord) needs { std.sys.Fs } fails { bsqlite.Error } {
     let db = bsqlite.Database.open_rw(path)?
     defer bsqlite.Database.close(move db)
-    let sha = match d.workerSha256.clone() { .Some(s) => bsqlite.OwnedVal.text(s), .None => bsqlite.OwnedVal.Null }
-    let _ = db.exec_params(DEPLOYMENT_UPSERT_SQL, [bsqlite.OwnedVal.text(d.id), bsqlite.OwnedVal.text(d.projectId), bsqlite.OwnedVal.Int(d.number.to_i64()), bsqlite.OwnedVal.text(d.environment), bsqlite.OwnedVal.text(d.status), bsqlite.OwnedVal.text(d.releaseRef), sha, bsqlite.OwnedVal.Int(d.createdAt.to_i64())])?;
+    let sha = opt_text(d.workerSha256.clone())
+    let oidc = opt_text(d.oidcIdentityJson.clone())
+    let commit = opt_text(d.commitSha.clone())
+    let activated = opt_u64(d.activatedAt.clone())
+    let _ = db.exec_params(DEPLOYMENT_UPSERT_SQL, [bsqlite.OwnedVal.text(d.id), bsqlite.OwnedVal.text(d.projectId), bsqlite.OwnedVal.Int(d.number.to_i64()), bsqlite.OwnedVal.text(d.environment), bsqlite.OwnedVal.text(d.status), bsqlite.OwnedVal.text(d.releaseRef), sha, bsqlite.OwnedVal.text(d.assetManifestJson), bsqlite.OwnedVal.text(d.bindingsJson), oidc, bsqlite.OwnedVal.text(d.sourceKind), commit, bsqlite.OwnedVal.Int(d.createdAt.to_i64()), activated])?;
 }
 
 pub fn persist_user_sqlite(path: str, u: UserRecord) needs { std.sys.Fs } fails { bsqlite.Error } {
     let db = bsqlite.Database.open_rw(path)?
     defer bsqlite.Database.close(move db)
-    let _ = db.exec_params(USER_UPSERT_SQL, [bsqlite.OwnedVal.text(u.id), bsqlite.OwnedVal.text(u.email), bsqlite.OwnedVal.text(u.displayName), bsqlite.OwnedVal.text(u.role), bsqlite.OwnedVal.Int(u.createdAt.to_i64())])?;
+    let verified = opt_u64(u.emailVerifiedAt.clone())
+    let _ = db.exec_params(USER_UPSERT_SQL, [bsqlite.OwnedVal.text(u.id), bsqlite.OwnedVal.text(u.email), verified, bsqlite.OwnedVal.text(u.displayName), bsqlite.OwnedVal.text(u.role), bsqlite.OwnedVal.text(u.status), bsqlite.OwnedVal.Int(u.createdAt.to_i64())])?;
+}
+
+priv fn opt_text(found: Option<str>) -> bsqlite.OwnedVal {
+    match found {
+        .Some(s) => bsqlite.OwnedVal.text(s),
+        .None => bsqlite.OwnedVal.Null,
+    }
+}
+
+priv fn opt_u64(found: Option<u64>) -> bsqlite.OwnedVal {
+    match found {
+        .Some(n) => bsqlite.OwnedVal.Int(n.to_i64()),
+        .None => bsqlite.OwnedVal.Null,
+    }
+}
+
+/// Snapshot writers behind `PersistSqlite`; `migrate_sqlite` must have run
+/// first (secrets/blob tables arrive with `MIGRATION_0002_SQL`). Each scope is
+/// replaced in one transaction, so a crash never leaves a half-written scope.
+pub fn persist_secrets_sqlite(path: str, project_id: str, sealed: [SealedSecret], key_version: u64, epoch: u64, now_ms: u64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    defer bsqlite.Database.close(move db)
+    db.transaction(|mut d: bsqlite.Database| {
+        let _ = d.exec_params(SECRET_DELETE_SQL, [bsqlite.OwnedVal.text(project_id.clone())])?
+        for e in sealed {
+            let _ = d.exec_params(SECRET_INSERT_SQL, [bsqlite.OwnedVal.text(project_id.clone()), bsqlite.OwnedVal.text(e.name), bsqlite.OwnedVal.Int(e.version.to_i64()), bsqlite.OwnedVal.text(e.nonce_b64u), bsqlite.OwnedVal.text(e.sealed_b64u), bsqlite.OwnedVal.Int(e.updatedAt.to_i64())])?
+        }
+        let _ = d.exec_params(SECRET_STATE_UPSERT_SQL, [bsqlite.OwnedVal.text(project_id.clone()), bsqlite.OwnedVal.Int(key_version.to_i64()), bsqlite.OwnedVal.Int(epoch.to_i64()), bsqlite.OwnedVal.Int(now_ms.to_i64())])?
+    })?
+}
+
+pub fn persist_resources_sqlite(path: str, project_id: str, resources: [ResourceRecord], now_ms: u64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    defer bsqlite.Database.close(move db)
+    db.transaction(|mut d: bsqlite.Database| {
+        // `config_json`/`created_at` are operator-owned: keep the stored
+        // values for known ids so a flush never resets operator tuning.
+        let kept = d.query_params(RESOURCE_EXISTING_SQL, [bsqlite.OwnedVal.text(project_id.clone())])?
+        let cfg_by_id: Map<str, str> = Map.new<str, str>()
+        let created_by_id: Map<str, u64> = Map.new<str, u64>()
+        for i in 0..kept.len() {
+            let kept_id = cell_text(kept, i, 0)?
+            cfg_by_id.insert(kept_id.clone(), cell_text(kept, i, 1)?)
+            created_by_id.insert(kept_id.clone(), cell_u64(kept, i, 2)?)
+        }
+        let _ = d.exec_params(RESOURCE_DELETE_SQL, [bsqlite.OwnedVal.text(project_id.clone())])?
+        for r in resources {
+            let _ = d.exec_params(RESOURCE_INSERT_SQL, [bsqlite.OwnedVal.text(r.id), bsqlite.OwnedVal.text(project_id.clone()), bsqlite.OwnedVal.text(r.kind), bsqlite.OwnedVal.text(r.bindingName), bsqlite.OwnedVal.text(r.physicalId), bsqlite.OwnedVal.text(cfg_by_id.lookup(r.id.clone()) ?? "{}"), bsqlite.OwnedVal.Int((created_by_id.lookup(r.id.clone()) ?? now_ms).to_i64())])?
+        }
+    })?
+}
+
+pub fn persist_blobs_sqlite(path: str, shas: [str], seen_at_ms: u64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    defer bsqlite.Database.close(move db)
+    db.transaction(|mut d: bsqlite.Database| {
+        for sha in shas {
+            let _ = d.exec_params(BLOB_INSERT_SQL, [bsqlite.OwnedVal.text(sha.clone()), bsqlite.OwnedVal.Int(seen_at_ms.to_i64())])?
+        }
+    })?
+}
+
+pub fn persist_tokens_sqlite(path: str, project_id: str, tokens: [StoredToken]) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    defer bsqlite.Database.close(move db)
+    db.transaction(|mut d: bsqlite.Database| {
+        // `last_used_at` is written by the serving path, not the Repository:
+        // carry it across the snapshot replace.
+        let kept = d.query_params(TOKEN_EXISTING_SQL, [bsqlite.OwnedVal.text(project_id.clone())])?
+        let used_by_id: Map<str, u64> = Map.new<str, u64>()
+        for i in 0..kept.len() {
+            if cell_opt_u64(kept, i, 1)? is .Some(seen) {
+                used_by_id.insert(cell_text(kept, i, 0)?, seen)
+            }
+        }
+        let _ = d.exec_params(TOKEN_DELETE_SQL, [bsqlite.OwnedVal.text(project_id.clone())])?
+        for t in tokens {
+            let _ = d.exec_params(TOKEN_INSERT_SQL, [bsqlite.OwnedVal.text(t.id), bsqlite.OwnedVal.text(project_id.clone()), bsqlite.OwnedVal.text(t.name), bsqlite.OwnedVal.text(t.tokenHash), bsqlite.OwnedVal.text(std.json.encode(t.scopes)), bsqlite.OwnedVal.text(t.createdBy), opt_u64(t.expiresAt.clone()), opt_u64(t.revokedAt.clone()), opt_u64(used_by_id.lookup(t.id.clone())), bsqlite.OwnedVal.Int(t.createdAt.to_i64())])?
+        }
+    })?
+}
+
+pub fn persist_org_members_sqlite(path: str, org_id: str, members: [MemberRecord]) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    defer bsqlite.Database.close(move db)
+    db.transaction(|mut d: bsqlite.Database| {
+        let _ = d.exec_params(ORG_MEMBER_DELETE_SQL, [bsqlite.OwnedVal.text(org_id.clone())])?
+        for m in members {
+            let _ = d.exec_params(ORG_MEMBER_INSERT_SQL, [bsqlite.OwnedVal.text(org_id.clone()), bsqlite.OwnedVal.text(m.userId), bsqlite.OwnedVal.text(m.role), bsqlite.OwnedVal.Int(m.createdAt.to_i64())])?
+        }
+    })?
+}
+
+pub fn persist_project_members_sqlite(path: str, project_id: str, members: [MemberRecord]) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    defer bsqlite.Database.close(move db)
+    db.transaction(|mut d: bsqlite.Database| {
+        let _ = d.exec_params(PROJECT_MEMBER_DELETE_SQL, [bsqlite.OwnedVal.text(project_id.clone())])?
+        for m in members {
+            let _ = d.exec_params(PROJECT_MEMBER_INSERT_SQL, [bsqlite.OwnedVal.text(project_id.clone()), bsqlite.OwnedVal.text(m.userId), bsqlite.OwnedVal.text(m.role), bsqlite.OwnedVal.Int(m.createdAt.to_i64())])?
+        }
+    })?
+}
+
+pub fn persist_migrations_sqlite(path: str, project_id: str, migrations: [MigrationRecord]) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    defer bsqlite.Database.close(move db)
+    db.transaction(|mut d: bsqlite.Database| {
+        let _ = d.exec_params(MIGRATION_DELETE_SQL, [bsqlite.OwnedVal.text(project_id.clone())])?
+        for m in migrations {
+            let _ = d.exec_params(MIGRATION_INSERT_SQL, [bsqlite.OwnedVal.text(m.id), bsqlite.OwnedVal.text(project_id.clone()), bsqlite.OwnedVal.text(m.dbResourceId), bsqlite.OwnedVal.text(m.name), bsqlite.OwnedVal.text(m.checksum), bsqlite.OwnedVal.Int(m.appliedAt.to_i64())])?
+        }
+    })?
+}
+
+pub fn persist_domains_sqlite(path: str, project_id: str, domains: [DomainRecord]) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    defer bsqlite.Database.close(move db)
+    db.transaction(|mut d: bsqlite.Database| {
+        let _ = d.exec_params(DOMAIN_DELETE_SQL, [bsqlite.OwnedVal.text(project_id.clone())])?
+        for entry in domains {
+            let _ = d.exec_params(DOMAIN_INSERT_SQL, [bsqlite.OwnedVal.text(entry.id), bsqlite.OwnedVal.text(project_id.clone()), bsqlite.OwnedVal.text(entry.hostname), bsqlite.OwnedVal.text(entry.status), bsqlite.OwnedVal.text(entry.dcvToken), bsqlite.OwnedVal.text(entry.tlsStatus), opt_u64(entry.verifiedAt.clone()), bsqlite.OwnedVal.Int(entry.createdAt.to_i64())])?
+        }
+    })?
+}
+
+pub fn persist_invitations_sqlite(path: str, project_id: str, invitations: [StoredInvitation]) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    defer bsqlite.Database.close(move db)
+    db.transaction(|mut d: bsqlite.Database| {
+        let _ = d.exec_params(INVITATION_DELETE_SQL, [bsqlite.OwnedVal.text(project_id.clone())])?
+        for inv in invitations {
+            let _ = d.exec_params(INVITATION_INSERT_SQL, [bsqlite.OwnedVal.text(inv.id), bsqlite.OwnedVal.text(project_id.clone()), bsqlite.OwnedVal.text(inv.email), bsqlite.OwnedVal.text(inv.role), bsqlite.OwnedVal.text(inv.status), bsqlite.OwnedVal.Int(inv.createdAt.to_i64()), bsqlite.OwnedVal.Int(inv.expiresAt.to_i64())])?
+        }
+    })?
+}
+
+pub fn persist_email_destinations_sqlite(path: str, project_id: str, destinations: [StoredEmailDestination]) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    defer bsqlite.Database.close(move db)
+    db.transaction(|mut d: bsqlite.Database| {
+        let _ = d.exec_params(EMAIL_DEST_DELETE_SQL, [bsqlite.OwnedVal.text(project_id.clone())])?
+        for dest in destinations {
+            let _ = d.exec_params(EMAIL_DEST_INSERT_SQL, [bsqlite.OwnedVal.text(dest.id), bsqlite.OwnedVal.text(project_id.clone()), bsqlite.OwnedVal.text(dest.email), opt_u64(dest.confirmedAt.clone()), bsqlite.OwnedVal.text(dest.confirmTokenHash), bsqlite.OwnedVal.Int(dest.createdAt.to_i64())])?
+        }
+    })?
+}
+
+pub fn persist_email_domains_sqlite(path: str, project_id: str, domains: [StoredEmailDomain]) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    defer bsqlite.Database.close(move db)
+    db.transaction(|mut d: bsqlite.Database| {
+        let _ = d.exec_params(EMAIL_DOMAIN_DELETE_SQL, [bsqlite.OwnedVal.text(project_id.clone())])?
+        for entry in domains {
+            let _ = d.exec_params(EMAIL_DOMAIN_INSERT_SQL, [bsqlite.OwnedVal.text(entry.id), bsqlite.OwnedVal.text(project_id.clone()), bsqlite.OwnedVal.text(entry.domain), bsqlite.OwnedVal.text(entry.dkimSelector), bsqlite.OwnedVal.text(entry.status), bsqlite.OwnedVal.Int(entry.updatedAt.to_i64())])?
+        }
+    })?
+}
+
+pub fn persist_email_alias_sqlite(path: str, project_id: str, alias: str) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    defer bsqlite.Database.close(move db)
+    persist_flag_sqlite(mut db, project_id, EMAIL_ALIAS_FLAG_KEY, std.json.encode(alias), 0)?
+}
+
+priv fn persist_flag_sqlite(mut db: bsqlite.Database, project_id: str, key: str, value_json: str, now_ms: u64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    if value_json.is_empty() {
+        let _ = db.exec_params(FLAG_DELETE_SQL, [bsqlite.OwnedVal.text(project_id.clone()), bsqlite.OwnedVal.text(key.clone())])?
+    } else {
+        let _ = db.exec_params(FLAG_UPSERT_SQL, [bsqlite.OwnedVal.text(project_id.clone()), bsqlite.OwnedVal.text(key.clone()), bsqlite.OwnedVal.text(value_json), bsqlite.OwnedVal.Int(now_ms.to_i64())])?
+    }
+}
+
+pub fn persist_usage_sqlite(path: str, project_id: str, org_id: str, days: [StoredUsage]) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    defer bsqlite.Database.close(move db)
+    db.transaction(|mut d: bsqlite.Database| {
+        let _ = d.exec_params(USAGE_DAY_DELETE_SQL, [bsqlite.OwnedVal.text(project_id.clone())])?
+        for day in days {
+            let _ = d.exec_params(USAGE_INSERT_SQL, [bsqlite.OwnedVal.text(org_id.clone()), bsqlite.OwnedVal.text(project_id.clone()), bsqlite.OwnedVal.Int(day.day.to_i64()), bsqlite.OwnedVal.text(USAGE_METRIC_BUILDS), bsqlite.OwnedVal.Int(day.builds.to_i64())])?
+            let _ = d.exec_params(USAGE_INSERT_SQL, [bsqlite.OwnedVal.text(org_id.clone()), bsqlite.OwnedVal.text(project_id.clone()), bsqlite.OwnedVal.Int(day.day.to_i64()), bsqlite.OwnedVal.text(USAGE_METRIC_REQUESTS), bsqlite.OwnedVal.Int(day.requests.to_i64())])?
+            let _ = d.exec_params(USAGE_INSERT_SQL, [bsqlite.OwnedVal.text(org_id.clone()), bsqlite.OwnedVal.text(project_id.clone()), bsqlite.OwnedVal.Int(day.day.to_i64()), bsqlite.OwnedVal.text(USAGE_METRIC_AI_TOKENS), bsqlite.OwnedVal.Int(day.aiTokens.to_i64())])?
+        }
+    })?
+}
+
+pub fn persist_ai_usage_sqlite(path: str, project_id: str, org_id: str, totals: StoredAiUsage) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    defer bsqlite.Database.close(move db)
+    db.transaction(|mut d: bsqlite.Database| {
+        let _ = d.exec_params(USAGE_AI_DELETE_SQL, [bsqlite.OwnedVal.text(project_id.clone())])?
+        let _ = d.exec_params(USAGE_INSERT_SQL, [bsqlite.OwnedVal.text(org_id.clone()), bsqlite.OwnedVal.text(project_id.clone()), bsqlite.OwnedVal.Int(0), bsqlite.OwnedVal.text(USAGE_METRIC_AI_INPUT), bsqlite.OwnedVal.Int(totals.inputTokens.to_i64())])?
+        let _ = d.exec_params(USAGE_INSERT_SQL, [bsqlite.OwnedVal.text(org_id.clone()), bsqlite.OwnedVal.text(project_id.clone()), bsqlite.OwnedVal.Int(0), bsqlite.OwnedVal.text(USAGE_METRIC_AI_OUTPUT), bsqlite.OwnedVal.Int(totals.outputTokens.to_i64())])?
+        let _ = d.exec_params(USAGE_INSERT_SQL, [bsqlite.OwnedVal.text(org_id.clone()), bsqlite.OwnedVal.text(project_id.clone()), bsqlite.OwnedVal.Int(0), bsqlite.OwnedVal.text(USAGE_METRIC_AI_REQUESTS), bsqlite.OwnedVal.Int(totals.requests.to_i64())])?
+    })?
+}
+
+pub fn persist_db_url_sqlite(path: str, project_id: str, url: Option<str>, now_ms: u64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    defer bsqlite.Database.close(move db)
+    match url {
+        .Some(u) => persist_flag_sqlite(mut db, project_id, DB_URL_FLAG_KEY, std.json.encode(u), now_ms)?,
+        .None => persist_flag_sqlite(mut db, project_id, DB_URL_FLAG_KEY, "", now_ms)?,
+    }
+}
+
+pub fn persist_runtime_logs_sqlite(path: str, project_id: str, entries: [elmo.tail.RuntimeLogEntry]) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    defer bsqlite.Database.close(move db)
+    db.transaction(|mut d: bsqlite.Database| {
+        let _ = d.exec_params(RUNTIME_LOG_DELETE_SQL, [bsqlite.OwnedVal.text(project_id.clone())])?
+        for e in entries {
+            let _ = d.exec_params(RUNTIME_LOG_INSERT_SQL, [bsqlite.OwnedVal.text(project_id.clone()), bsqlite.OwnedVal.text(e.deploymentId), bsqlite.OwnedVal.Int(e.timestampMs.to_i64()), bsqlite.OwnedVal.text(e.level), bsqlite.OwnedVal.text(e.outcome), bsqlite.OwnedVal.Int(e.cpuMs.to_i64()), bsqlite.OwnedVal.Int(e.wallMs.to_i64()), bsqlite.OwnedVal.text(std.json.encode(e.message))])?
+        }
+    })?
+}
+
+pub fn persist_request_logs_sqlite(path: str, project_id: str, entries: [elmo.tail.RequestLogEntry]) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    defer bsqlite.Database.close(move db)
+    db.transaction(|mut d: bsqlite.Database| {
+        let _ = d.exec_params(REQUEST_LOG_DELETE_SQL, [bsqlite.OwnedVal.text(project_id.clone())])?
+        for e in entries {
+            let _ = d.exec_params(REQUEST_LOG_INSERT_SQL, [bsqlite.OwnedVal.text(project_id.clone()), bsqlite.OwnedVal.text(e.deploymentId), bsqlite.OwnedVal.Int(e.timestampMs.to_i64()), bsqlite.OwnedVal.text(e.method), bsqlite.OwnedVal.text(e.path), bsqlite.OwnedVal.Int(e.status.to_u64().to_i64()), bsqlite.OwnedVal.Int(e.durationMs.to_i64())])?
+        }
+    })?
+}
+
+/// Deletes every persisted row of one project (children first, project row
+/// last) so a hard delete survives a restart.
+pub fn purge_project_sqlite(path: str, project_id: str) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    defer bsqlite.Database.close(move db)
+    db.transaction(|mut d: bsqlite.Database| {
+        for stmt in [RUNTIME_LOG_DELETE_SQL, REQUEST_LOG_DELETE_SQL, USAGE_DAY_DELETE_SQL, USAGE_AI_DELETE_SQL, EMAIL_DEST_DELETE_SQL, EMAIL_DOMAIN_DELETE_SQL, INVITATION_DELETE_SQL, TOKEN_DELETE_SQL, PROJECT_MEMBER_DELETE_SQL, MIGRATION_DELETE_SQL, DOMAIN_DELETE_SQL, SECRET_DELETE_SQL, RESOURCE_DELETE_SQL, DEPLOYMENT_DELETE_SQL] {
+            let _ = d.exec_params(stmt, [bsqlite.OwnedVal.text(project_id.clone())])?
+        }
+        let _ = d.exec_params("DELETE FROM project_flags WHERE project_id = ?", [bsqlite.OwnedVal.text(project_id.clone())])?
+        let _ = d.exec_params("DELETE FROM project_secret_state WHERE project_id = ?", [bsqlite.OwnedVal.text(project_id.clone())])?
+        let _ = d.exec_params(PROJECT_DELETE_SQL, [bsqlite.OwnedVal.text(project_id.clone())])?
+    })?
 }
 
 priv fn persist_project_guarded(path: str, p: ProjectRecord) needs { std.sys.Fs } fails { elmo.core.ApiError } {
@@ -850,14 +1983,39 @@ fn cell_u64(rs: bsqlite.RowSet, row: u64, col: u64) -> u64 fails { bsqlite.Error
     n.to_u64()
 }
 
-/// Numeric suffix of a `prj_<n>` id, used to resume `next_seq` after hydrate.
-priv fn project_seq(id: str) -> Option<u64> {
-    if !id.starts_with("prj_") { return .None }
-    let tail = id.split("prj_")
+fn cell_opt_u64(rs: bsqlite.RowSet, row: u64, col: u64) -> Option<u64> fails { bsqlite.Error } {
+    let .Some(v) = rs.cell(row, col) else { fail .Corrupt }
+    if v.is_null() { return .None }
+    let .Some(n) = v.as_i64() else { fail .Corrupt }
+    if n < 0 { fail .Corrupt }
+    .Some(n.to_u64())
+}
+
+priv fn has_table(mut db: bsqlite.Database, name: str) -> bool needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rows = db.query_params("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?", [bsqlite.OwnedVal.text(name)])?
+    !rows.is_empty()
+}
+
+/// Numeric suffix of a `prj_<n>`-style id, used to resume `next_seq` past
+/// every seq-minted id so a restart never re-mints `prj_`, `mig_`, `dom_`,
+/// or `tok_` ids.
+priv fn seq_suffix(prefix: str, id: str) -> Option<u64> {
+    if !id.starts_with(prefix) { return .None }
+    let tail = id.split(prefix)
     if tail.len() != 2 { return .None }
     if (tail.get(0) ?? "x") != "" { return .None }
-    let parsed: Option<u64> = try std.num.parse_u64(tail.get(1) ?? "x")
-    parsed
+    try std.num.parse_u64(tail.get(1) ?? "x")
+}
+
+priv fn Repository.note_seq(mut repo: Repository, prefix: str, id: str) {
+    if seq_suffix(prefix, id.clone()) is .Some(n) {
+        if n + 1 > repo.next_seq { repo.next_seq = n + 1 }
+    }
+}
+
+/// Decodes a `scopes_json` array, tolerating drift with an empty list.
+pub fn decode_scopes(json: str) -> Vec<str> {
+    (try std.json.decode<Vec<str>>(json)).ok() ?? []
 }
 
 /// Deployment URL from stored parts; mirrors `Repository.record_deployment`.
@@ -870,13 +2028,19 @@ priv fn deployment_url(slug: str, dep_id: str, environment: str, app_domain: str
     "https://${host}"
 }
 
-/// Hydrates projects, users, deployments, and domains from `path` into `repo`
-/// (created by `migrate_sqlite`; foreign-key orphans fail as corrupt).
-/// `next_seq` resumes past the highest `prj_<n>` id.
+/// Hydrates every persisted scope from `path` into `repo` (created by
+/// `migrate_sqlite`; foreign-key orphans fail as corrupt): projects, users,
+/// deployments, domains (with `verified_at`), secrets (+versions/epochs),
+/// resources, blobs, tokens, members, migrations, invitations, email
+/// destinations/domains (+alias), usage rollups (+AI totals), db_url
+/// overrides, and runtime/request log rings. Tables from
+/// `MIGRATION_0002_SQL`/`MIGRATION_0003_SQL` are skipped when absent so older
+/// databases still load. `next_seq` resumes past the highest seq-minted id
+/// of any scope.
 pub fn Repository.hydrate_sqlite(move repo: Repository, path: str, app_domain: str) -> Repository needs { std.sys.Fs } fails { bsqlite.Error } {
     let db = bsqlite.Database.open(path)?
     defer bsqlite.Database.close(move db)
-    let projects = db.query("SELECT id, org_id, slug, name, owner_user_id, active_deployment_id, created_at FROM projects")?
+    let projects = db.query("SELECT id, org_id, slug, name, owner_user_id, mode, active_deployment_id, analytics_mode, zero_trust_json, created_at, deleted_at FROM projects")?
     for i in 0..projects.len() {
         let id = cell_text(projects, i, 0)?
         let record = ProjectRecord {
@@ -885,27 +2049,31 @@ pub fn Repository.hydrate_sqlite(move repo: Repository, path: str, app_domain: s
             slug: cell_text(projects, i, 2)?,
             name: cell_text(projects, i, 3)?,
             ownerUserId: cell_text(projects, i, 4)?,
-            activeDeploymentId: cell_opt_text(projects, i, 5)?,
-            createdAt: cell_u64(projects, i, 6)?,
+            mode: cell_text(projects, i, 5)?,
+            activeDeploymentId: cell_opt_text(projects, i, 6)?,
+            analyticsMode: cell_text(projects, i, 7)?,
+            zeroTrustJson: cell_text(projects, i, 8)?,
+            createdAt: cell_u64(projects, i, 9)?,
+            deletedAt: cell_opt_u64(projects, i, 10)?,
         }
-        if project_seq(id.clone()) is .Some(n) {
-            if n + 1 > repo.next_seq { repo.next_seq = n + 1 }
-        }
+        repo.note_seq("prj_", id.clone())
         repo.slug_to_project.insert(record.slug.clone(), id.clone())
         repo.projects.insert(id, record)
     }
-    let users = db.query("SELECT id, email, display_name, role, created_at FROM users")?
+    let users = db.query("SELECT id, email, email_verified_at, display_name, role, status, created_at FROM users")?
     for i in 0..users.len() {
         let id = cell_text(users, i, 0)?
         repo.users.insert(id.clone(), UserRecord {
             id: id.clone(),
             email: cell_text(users, i, 1)?,
-            displayName: cell_text(users, i, 2)?,
-            role: cell_text(users, i, 3)?,
-            createdAt: cell_u64(users, i, 4)?,
+            emailVerifiedAt: cell_opt_u64(users, i, 2)?,
+            displayName: cell_text(users, i, 3)?,
+            role: cell_text(users, i, 4)?,
+            status: cell_text(users, i, 5)?,
+            createdAt: cell_u64(users, i, 6)?,
         })
     }
-    let deployments = db.query("SELECT id, project_id, number, environment, status, release_ref, worker_sha256, created_at FROM deployments ORDER BY number")?
+    let deployments = db.query("SELECT id, project_id, number, environment, status, release_ref, worker_sha256, asset_manifest_json, bindings_json, oidc_identity_json, source_kind, commit_sha, created_at, activated_at FROM deployments ORDER BY number")?
     for i in 0..deployments.len() {
         let project_id = cell_text(deployments, i, 1)?
         let slug = match repo.projects.lookup(project_id.clone()) {
@@ -922,14 +2090,20 @@ pub fn Repository.hydrate_sqlite(move repo: Repository, path: str, app_domain: s
             status: cell_text(deployments, i, 4)?,
             releaseRef: cell_text(deployments, i, 5)?,
             workerSha256: cell_opt_text(deployments, i, 6)?,
+            assetManifestJson: cell_text(deployments, i, 7)?,
+            bindingsJson: cell_text(deployments, i, 8)?,
+            oidcIdentityJson: cell_opt_text(deployments, i, 9)?,
+            sourceKind: cell_text(deployments, i, 10)?,
+            commitSha: cell_opt_text(deployments, i, 11)?,
             url: deployment_url(slug, dep_id, environment, app_domain),
-            createdAt: cell_u64(deployments, i, 7)?,
+            createdAt: cell_u64(deployments, i, 12)?,
+            activatedAt: cell_opt_u64(deployments, i, 13)?,
         }
         let list = repo.deployments.lookup(project_id.clone()) ?? []
         list.push(dep)
         repo.deployments.insert(project_id, list)
     }
-    let domains = db.query("SELECT id, project_id, hostname, status, dcv_token, tls_status, created_at FROM project_domains")?
+    let domains = db.query("SELECT id, project_id, hostname, status, dcv_token, tls_status, verified_at, created_at FROM project_domains")?
     for i in 0..domains.len() {
         let project_id = cell_text(domains, i, 1)?
         let rec = DomainRecord {
@@ -939,11 +2113,250 @@ pub fn Repository.hydrate_sqlite(move repo: Repository, path: str, app_domain: s
             status: cell_text(domains, i, 3)?,
             dcvToken: cell_text(domains, i, 4)?,
             tlsStatus: cell_text(domains, i, 5)?,
-            createdAt: cell_u64(domains, i, 6)?,
+            verifiedAt: cell_opt_u64(domains, i, 6)?,
+            createdAt: cell_u64(domains, i, 7)?,
         }
+        repo.note_seq("dom_", rec.id.clone())
         let list = repo.domains.lookup(project_id.clone()) ?? []
         list.push(rec)
         repo.domains.insert(project_id, list)
+    }
+    let resources = db.query("SELECT id, project_id, kind, binding_name, physical_id FROM project_resources")?
+    for i in 0..resources.len() {
+        let project_id = cell_text(resources, i, 1)?
+        let rec = ResourceRecord {
+            id: cell_text(resources, i, 0)?,
+            projectId: project_id.clone(),
+            kind: cell_text(resources, i, 2)?,
+            bindingName: cell_text(resources, i, 3)?,
+            physicalId: cell_text(resources, i, 4)?,
+        }
+        let list = repo.resources.lookup(project_id.clone()) ?? []
+        list.push(rec)
+        repo.resources.insert(project_id, list)
+    }
+    let migrations = db.query("SELECT id, project_id, db_resource_id, name, checksum, applied_at FROM project_migrations")?
+    for i in 0..migrations.len() {
+        let project_id = cell_text(migrations, i, 1)?
+        let rec = MigrationRecord {
+            id: cell_text(migrations, i, 0)?,
+            projectId: project_id.clone(),
+            dbResourceId: cell_text(migrations, i, 2)?,
+            name: cell_text(migrations, i, 3)?,
+            checksum: cell_text(migrations, i, 4)?,
+            appliedAt: cell_u64(migrations, i, 5)?,
+        }
+        repo.note_seq("mig_", rec.id.clone())
+        let list = repo.migrations.lookup(project_id.clone()) ?? []
+        list.push(rec)
+        repo.migrations.insert(project_id, list)
+    }
+    let tokens = db.query("SELECT id, project_id, name, token_hash, scopes_json, created_by, expires_at, revoked_at, created_at FROM project_tokens")?
+    for i in 0..tokens.len() {
+        let project_id = cell_text(tokens, i, 1)?
+        let rec = StoredToken {
+            id: cell_text(tokens, i, 0)?,
+            projectId: project_id.clone(),
+            name: cell_text(tokens, i, 2)?,
+            tokenHash: cell_text(tokens, i, 3)?,
+            scopes: decode_scopes(cell_text(tokens, i, 4)?),
+            createdBy: cell_text(tokens, i, 5)?,
+            expiresAt: cell_opt_u64(tokens, i, 6)?,
+            revokedAt: cell_opt_u64(tokens, i, 7)?,
+            createdAt: cell_u64(tokens, i, 8)?,
+        }
+        repo.note_seq("tok_", rec.id.clone())
+        let list = repo.tokens.lookup(project_id.clone()) ?? []
+        list.push(rec)
+        repo.tokens.insert(project_id, list)
+    }
+    let org_members = db.query("SELECT org_id, user_id, role, created_at FROM org_members")?
+    for i in 0..org_members.len() {
+        let org_id = cell_text(org_members, i, 0)?
+        let rec = MemberRecord {
+            userId: cell_text(org_members, i, 1)?,
+            role: cell_text(org_members, i, 2)?,
+            createdAt: cell_u64(org_members, i, 3)?,
+        }
+        let list = repo.org_members.lookup(org_id.clone()) ?? []
+        list.push(rec)
+        repo.org_members.insert(org_id, list)
+    }
+    let project_members = db.query("SELECT project_id, user_id, role, created_at FROM project_members")?
+    for i in 0..project_members.len() {
+        let project_id = cell_text(project_members, i, 0)?
+        let rec = MemberRecord {
+            userId: cell_text(project_members, i, 1)?,
+            role: cell_text(project_members, i, 2)?,
+            createdAt: cell_u64(project_members, i, 3)?,
+        }
+        let list = repo.project_members.lookup(project_id.clone()) ?? []
+        list.push(rec)
+        repo.project_members.insert(project_id, list)
+    }
+    if has_table(mut db, "project_secrets")? {
+        let secrets = db.query("SELECT project_id, name, version, nonce_b64u, sealed_b64u, updated_at FROM project_secrets")?
+        for i in 0..secrets.len() {
+            let project_id = cell_text(secrets, i, 0)?
+            let entry = SealedSecret {
+                name: cell_text(secrets, i, 1)?,
+                version: cell_u64(secrets, i, 2)?,
+                nonce_b64u: cell_text(secrets, i, 3)?,
+                sealed_b64u: cell_text(secrets, i, 4)?,
+                updatedAt: cell_u64(secrets, i, 5)?,
+            }
+            let sealed_list = repo.secret_sealed.lookup(project_id.clone()) ?? []
+            sealed_list.push(entry.clone())
+            repo.secret_sealed.insert(project_id.clone(), sealed_list)
+            let meta = repo.secrets.lookup(project_id.clone()) ?? []
+            meta.retain({ item => item.name != entry.name })
+            meta.push(SecretMeta { name: entry.name.clone(), version: entry.version, updatedAt: entry.updatedAt })
+            repo.secrets.insert(project_id, meta)
+        }
+    }
+    if has_table(mut db, "project_secret_state")? {
+        let states = db.query("SELECT project_id, key_version, epoch FROM project_secret_state")?
+        for i in 0..states.len() {
+            let project_id = cell_text(states, i, 0)?
+            repo.secret_key_versions.insert(project_id.clone(), cell_u64(states, i, 1)?)
+            repo.secret_epochs.insert(project_id.clone(), cell_u64(states, i, 2)?)
+        }
+    }
+    if has_table(mut db, "blob_index")? {
+        let blobs = db.query("SELECT sha256 FROM blob_index")?
+        for i in 0..blobs.len() {
+            let _ = repo.known_blobs.insert(cell_text(blobs, i, 0)?)
+        }
+    }
+    if has_table(mut db, "control_invitations")? {
+        let invitations = db.query("SELECT id, project_id, email, role, status, created_at, expires_at FROM control_invitations")?
+        for i in 0..invitations.len() {
+            let project_id = cell_text(invitations, i, 1)?
+            let rec = StoredInvitation {
+                id: cell_text(invitations, i, 0)?,
+                projectId: project_id.clone(),
+                email: cell_text(invitations, i, 2)?,
+                role: cell_text(invitations, i, 3)?,
+                status: cell_text(invitations, i, 4)?,
+                createdAt: cell_u64(invitations, i, 5)?,
+                expiresAt: cell_u64(invitations, i, 6)?,
+            }
+            let list = repo.invitations.lookup(project_id.clone()) ?? []
+            list.push(rec)
+            repo.invitations.insert(project_id, list)
+        }
+    }
+    let email_destinations = db.query("SELECT id, project_id, email, confirmed_at, confirm_token_hash, created_at FROM email_destinations")?
+    for i in 0..email_destinations.len() {
+        let project_id = cell_text(email_destinations, i, 1)?
+        let rec = StoredEmailDestination {
+            id: cell_text(email_destinations, i, 0)?,
+            projectId: project_id.clone(),
+            email: cell_text(email_destinations, i, 2)?,
+            confirmedAt: cell_opt_u64(email_destinations, i, 3)?,
+            confirmTokenHash: cell_text(email_destinations, i, 4)?,
+            createdAt: cell_u64(email_destinations, i, 5)?,
+        }
+        repo.note_seq("dst_", rec.id.clone())
+        let list = repo.email_destinations.lookup(project_id.clone()) ?? []
+        list.push(rec)
+        repo.email_destinations.insert(project_id, list)
+    }
+    let email_domains = db.query("SELECT id, project_id, domain, dkim_selector, status, updated_at FROM email_domains")?
+    for i in 0..email_domains.len() {
+        let project_id = cell_text(email_domains, i, 1)?
+        let rec = StoredEmailDomain {
+            id: cell_text(email_domains, i, 0)?,
+            projectId: project_id.clone(),
+            domain: cell_text(email_domains, i, 2)?,
+            status: cell_text(email_domains, i, 4)?,
+            dkimSelector: cell_text(email_domains, i, 3)?,
+            updatedAt: cell_u64(email_domains, i, 5)?,
+        }
+        repo.note_seq("emd_", rec.id.clone())
+        let list = repo.email_domains.lookup(project_id.clone()) ?? []
+        list.push(rec)
+        repo.email_domains.insert(project_id, list)
+    }
+    let flags = db.query("SELECT project_id, key, value_json FROM project_flags")?
+    for i in 0..flags.len() {
+        let project_id = cell_text(flags, i, 0)?
+        let key = cell_text(flags, i, 1)?
+        let value: Option<str> = (try std.json.decode<str>(cell_text(flags, i, 2)?)).ok()
+        if value is .Some(text) {
+            if key == DB_URL_FLAG_KEY {
+                repo.db_urls.insert(project_id.clone(), text.clone())
+            } else if key == EMAIL_ALIAS_FLAG_KEY {
+                repo.email_aliases.insert(project_id.clone(), text.clone())
+            }
+        }
+    }
+    let rollups = db.query("SELECT project_id, period_start, metric, value FROM usage_rollups")?
+    for i in 0..rollups.len() {
+        let project_id = cell_text(rollups, i, 0)?
+        let period = cell_u64(rollups, i, 1)?
+        let metric = cell_text(rollups, i, 2)?
+        let value = cell_u64(rollups, i, 3)?
+        if period == 0 {
+            let totals = repo.ai_usage.lookup(project_id.clone()) ?? StoredAiUsage { projectId: project_id.clone() }
+            if metric == USAGE_METRIC_AI_INPUT {
+                repo.ai_usage.insert(project_id.clone(), StoredAiUsage { inputTokens: value, ..totals.clone() })
+            } else if metric == USAGE_METRIC_AI_OUTPUT {
+                repo.ai_usage.insert(project_id.clone(), StoredAiUsage { outputTokens: value, ..totals.clone() })
+            } else if metric == USAGE_METRIC_AI_REQUESTS {
+                repo.ai_usage.insert(project_id.clone(), StoredAiUsage { requests: value, ..totals.clone() })
+            }
+        } else {
+            let key = usage_day_key(project_id.clone(), period)
+            let day = repo.usage.lookup(key.clone()) ?? StoredUsage { projectId: project_id.clone(), day: period }
+            if metric == USAGE_METRIC_BUILDS {
+                repo.usage.insert(key, StoredUsage { builds: value, ..day.clone() })
+            } else if metric == USAGE_METRIC_REQUESTS {
+                repo.usage.insert(key, StoredUsage { requests: value, ..day.clone() })
+            } else if metric == USAGE_METRIC_AI_TOKENS {
+                repo.usage.insert(key, StoredUsage { aiTokens: value, ..day.clone() })
+            }
+        }
+    }
+    let runtime_rows = db.query("SELECT project_id, deployment_id, ts_ms, level, outcome, cpu_ms, wall_ms, message_json FROM runtime_logs ORDER BY id")?
+    for i in 0..runtime_rows.len() {
+        let project_id = cell_text(runtime_rows, i, 0)?
+        let message: str = (try std.json.decode<str>(cell_text(runtime_rows, i, 7)?)).ok() ?? ""
+        let entry = elmo.tail.RuntimeLogEntry {
+            projectId: project_id.clone(),
+            deploymentId: cell_opt_text(runtime_rows, i, 1)? ?? "",
+            timestampMs: cell_u64(runtime_rows, i, 2)?,
+            level: cell_text(runtime_rows, i, 3)?,
+            outcome: cell_text(runtime_rows, i, 4)?,
+            cpuMs: cell_u64(runtime_rows, i, 5)?,
+            wallMs: cell_u64(runtime_rows, i, 6)?,
+            message,
+        }
+        let log = repo.runtime_logs.lookup(project_id.clone()) ?? []
+        log.push(entry)
+        if log.len() > MAX_RUNTIME_LOGS_PER_PROJECT {
+            log = log.slice(log.len() - MAX_RUNTIME_LOGS_PER_PROJECT, log.len())
+        }
+        repo.runtime_logs.insert(project_id, log)
+    }
+    let request_rows = db.query("SELECT project_id, deployment_id, ts_ms, method, path, status, duration_ms FROM request_logs ORDER BY id")?
+    for i in 0..request_rows.len() {
+        let project_id = cell_text(request_rows, i, 0)?
+        let entry = elmo.tail.RequestLogEntry {
+            projectId: project_id.clone(),
+            deploymentId: cell_opt_text(request_rows, i, 1)? ?? "",
+            timestampMs: cell_u64(request_rows, i, 2)?,
+            method: cell_text(request_rows, i, 3)?,
+            path: cell_text(request_rows, i, 4)?,
+            status: cell_u64(request_rows, i, 5)?.to_u16(),
+            durationMs: cell_u64(request_rows, i, 6)?,
+        }
+        let log = repo.request_logs.lookup(project_id.clone()) ?? []
+        log.push(entry)
+        if log.len() > MAX_REQUEST_LOGS_PER_PROJECT {
+            log = log.slice(log.len() - MAX_REQUEST_LOGS_PER_PROJECT, log.len())
+        }
+        repo.request_logs.insert(project_id, log)
     }
     repo
 }
@@ -951,8 +2364,6 @@ pub fn Repository.hydrate_sqlite(move repo: Repository, path: str, app_domain: s
 /// Embedded copy of `migrations/0001_init.sql` (the file is the reviewed source;
 /// this const is what ships inside binaries, including the worker bundle).
 /// Generated: `sed 's/"/\"/g' migrations/0001_init.sql`.
-/// Sync check: `migrations/` holds no other `*.sql` yet; bump `MIGRATION_0001_VERSION`
-/// and add `MIGRATION_0002_*` when a second migration lands.
 pub const MIGRATION_0001_SQL: str = "
 -- elmofire control-plane initial schema (SQLite WAL / BLADE $$D1)
 PRAGMA foreign_keys = ON;
@@ -1271,4 +2682,57 @@ CREATE TABLE IF NOT EXISTS request_logs (
 );
 
 CREATE INDEX IF NOT EXISTS idx_request_logs_project_ts ON request_logs(project_id, ts_ms DESC);
+"
+
+/// Embedded copy of `migrations/0002_control_persistence.sql`: the sealed
+/// secrets, per-project seal state, and blob index tables backing the
+/// `Repository` maps that 0001 left memory-only.
+/// Generated: `sed 's/"/\"/g' migrations/0002_control_persistence.sql`.
+pub const MIGRATION_0002_SQL: str = "
+-- elmofire control-plane persistence round two: tables backing the
+-- in-memory Repository maps that 0001 left unpersisted (sealed secrets,
+-- per-project seal state, blob index). Tokens, members, resources,
+-- migrations, and domains already have 0001 tables.
+PRAGMA foreign_keys = ON;
+
+CREATE TABLE IF NOT EXISTS project_secrets (
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    version INTEGER NOT NULL DEFAULT 1,
+    nonce_b64u TEXT NOT NULL,
+    sealed_b64u TEXT NOT NULL,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (project_id, name)
+);
+
+CREATE TABLE IF NOT EXISTS project_secret_state (
+    project_id TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
+    key_version INTEGER NOT NULL DEFAULT 0,
+    epoch INTEGER NOT NULL DEFAULT 0,
+    updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS blob_index (
+    sha256 TEXT PRIMARY KEY,
+    seen_at INTEGER NOT NULL
+);
+"
+/// Embedded copy of `migrations/0003_control_aux.sql` (the file is the
+/// reviewed source; this const is what ships inside binaries).
+/// Generated: `sed 's/"/\"/g' migrations/0003_control_aux.sql`.
+pub const MIGRATION_0003_SQL: str = "
+-- elmofire control-plane persistence round three: project invitations.
+PRAGMA foreign_keys = ON;
+
+CREATE TABLE IF NOT EXISTS control_invitations (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    email TEXT NOT NULL,
+    role TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending',
+    created_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_control_invitations_project ON control_invitations(project_id);
 "

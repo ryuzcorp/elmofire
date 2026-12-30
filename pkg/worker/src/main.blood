@@ -22,6 +22,114 @@ pub layer PersistD1(move db: worker.D1): elmo.db.Persister needs { worker.Host }
             .Err(e) => fail persist_failed(e.message),
         }
     }
+    fn persist_secrets(project_id: str, sealed: [elmo.db.SealedSecret], key_version: u64, epoch: u64, now_ms: u64) fails { elmo.core.ApiError } {
+        match try persist_secrets_d1(db, project_id, sealed, key_version, epoch, now_ms) {
+            .Ok(_) => (),
+            .Err(e) => fail persist_failed(e.message),
+        }
+    }
+    fn persist_resources(project_id: str, resources: [elmo.db.ResourceRecord], now_ms: u64) fails { elmo.core.ApiError } {
+        match try persist_resources_d1(db, project_id, resources, now_ms) {
+            .Ok(_) => (),
+            .Err(e) => fail persist_failed(e.message),
+        }
+    }
+    fn persist_blobs(shas: [str], seen_at_ms: u64) fails { elmo.core.ApiError } {
+        match try persist_blobs_d1(db, shas, seen_at_ms) {
+            .Ok(_) => (),
+            .Err(e) => fail persist_failed(e.message),
+        }
+    }
+    fn persist_tokens(project_id: str, tokens: [elmo.db.StoredToken]) fails { elmo.core.ApiError } {
+        match try persist_tokens_d1(db, project_id, tokens) {
+            .Ok(_) => (),
+            .Err(e) => fail persist_failed(e.message),
+        }
+    }
+    fn persist_org_members(org_id: str, members: [elmo.db.MemberRecord]) fails { elmo.core.ApiError } {
+        match try persist_org_members_d1(db, org_id, members) {
+            .Ok(_) => (),
+            .Err(e) => fail persist_failed(e.message),
+        }
+    }
+    fn persist_project_members(project_id: str, members: [elmo.db.MemberRecord]) fails { elmo.core.ApiError } {
+        match try persist_project_members_d1(db, project_id, members) {
+            .Ok(_) => (),
+            .Err(e) => fail persist_failed(e.message),
+        }
+    }
+    fn persist_migrations(project_id: str, migrations: [elmo.db.MigrationRecord]) fails { elmo.core.ApiError } {
+        match try persist_migrations_d1(db, project_id, migrations) {
+            .Ok(_) => (),
+            .Err(e) => fail persist_failed(e.message),
+        }
+    }
+    fn persist_domains(project_id: str, domains: [elmo.db.DomainRecord]) fails { elmo.core.ApiError } {
+        match try persist_domains_d1(db, project_id, domains) {
+            .Ok(_) => (),
+            .Err(e) => fail persist_failed(e.message),
+        }
+    }
+    fn persist_invitations(project_id: str, invitations: [elmo.db.StoredInvitation]) fails { elmo.core.ApiError } {
+        match try persist_invitations_d1(db, project_id, invitations) {
+            .Ok(_) => (),
+            .Err(e) => fail persist_failed(e.message),
+        }
+    }
+    fn persist_email_destinations(project_id: str, destinations: [elmo.db.StoredEmailDestination]) fails { elmo.core.ApiError } {
+        match try persist_email_destinations_d1(db, project_id, destinations) {
+            .Ok(_) => (),
+            .Err(e) => fail persist_failed(e.message),
+        }
+    }
+    fn persist_email_domains(project_id: str, domains: [elmo.db.StoredEmailDomain]) fails { elmo.core.ApiError } {
+        match try persist_email_domains_d1(db, project_id, domains) {
+            .Ok(_) => (),
+            .Err(e) => fail persist_failed(e.message),
+        }
+    }
+    fn persist_email_alias(project_id: str, alias: str) fails { elmo.core.ApiError } {
+        match try persist_email_alias_d1(db, project_id, alias) {
+            .Ok(_) => (),
+            .Err(e) => fail persist_failed(e.message),
+        }
+    }
+    fn persist_usage(project_id: str, org_id: str, days: [elmo.db.StoredUsage]) fails { elmo.core.ApiError } {
+        match try persist_usage_d1(db, project_id, org_id, days) {
+            .Ok(_) => (),
+            .Err(e) => fail persist_failed(e.message),
+        }
+    }
+    fn persist_ai_usage(project_id: str, org_id: str, totals: elmo.db.StoredAiUsage) fails { elmo.core.ApiError } {
+        match try persist_ai_usage_d1(db, project_id, org_id, totals) {
+            .Ok(_) => (),
+            .Err(e) => fail persist_failed(e.message),
+        }
+    }
+    fn persist_db_url(project_id: str, url: Option<str>, now_ms: u64) fails { elmo.core.ApiError } {
+        match try persist_db_url_d1(db, project_id, url, now_ms) {
+            .Ok(_) => (),
+            .Err(e) => fail persist_failed(e.message),
+        }
+    }
+    fn persist_runtime_logs(project_id: str, entries: [elmo.tail.RuntimeLogEntry]) fails { elmo.core.ApiError } {
+        match try persist_runtime_logs_d1(db, project_id, entries) {
+            .Ok(_) => (),
+            .Err(e) => fail persist_failed(e.message),
+        }
+    }
+    fn persist_request_logs(project_id: str, entries: [elmo.tail.RequestLogEntry]) fails { elmo.core.ApiError } {
+        match try persist_request_logs_d1(db, project_id, entries) {
+            .Ok(_) => (),
+            .Err(e) => fail persist_failed(e.message),
+        }
+    }
+    fn purge_project(project_id: str) fails { elmo.core.ApiError } {
+        match try purge_project_d1(db, project_id) {
+            .Ok(_) => (),
+            .Err(e) => fail persist_failed(e.message),
+        }
+    }
 }
 
 priv fn persist_failed(message: str) -> elmo.core.ApiError {
@@ -43,16 +151,182 @@ priv fn d1_opt_text(found: Option<str>) -> worker.Value {
     }
 }
 
+priv fn d1_opt_int(found: Option<u64>) -> worker.Value {
+    match found {
+        .Some(n) => d1_int(n),
+        .None => worker.Value.Null,
+    }
+}
+
 priv fn persist_project_d1(db: worker.D1, p: elmo.db.ProjectRecord) needs { worker.Host } fails { worker.Error } {
-    let _ = db.run(elmo.db.PROJECT_UPSERT_SQL, [worker.Value.text(p.id), worker.Value.text(p.orgId), worker.Value.text(p.slug), worker.Value.text(p.name), worker.Value.text(p.ownerUserId), d1_opt_text(p.activeDeploymentId.clone()), d1_int(p.createdAt)])?;
+    let _ = db.run(elmo.db.PROJECT_UPSERT_SQL, [worker.Value.text(p.id), worker.Value.text(p.orgId), worker.Value.text(p.slug), worker.Value.text(p.name), worker.Value.text(p.ownerUserId), worker.Value.text(p.mode), d1_opt_text(p.activeDeploymentId.clone()), worker.Value.text(p.analyticsMode), worker.Value.text(p.zeroTrustJson), d1_int(p.createdAt), d1_opt_int(p.deletedAt.clone())])?;
 }
 
 priv fn persist_deployment_d1(db: worker.D1, d: elmo.db.DeploymentRecord) needs { worker.Host } fails { worker.Error } {
-    let _ = db.run(elmo.db.DEPLOYMENT_UPSERT_SQL, [worker.Value.text(d.id), worker.Value.text(d.projectId), d1_int(d.number), worker.Value.text(d.environment), worker.Value.text(d.status), worker.Value.text(d.releaseRef), d1_opt_text(d.workerSha256.clone()), d1_int(d.createdAt)])?;
+    let _ = db.run(elmo.db.DEPLOYMENT_UPSERT_SQL, [worker.Value.text(d.id), worker.Value.text(d.projectId), d1_int(d.number), worker.Value.text(d.environment), worker.Value.text(d.status), worker.Value.text(d.releaseRef), d1_opt_text(d.workerSha256.clone()), worker.Value.text(d.assetManifestJson), worker.Value.text(d.bindingsJson), d1_opt_text(d.oidcIdentityJson.clone()), worker.Value.text(d.sourceKind), d1_opt_text(d.commitSha.clone()), d1_int(d.createdAt), d1_opt_int(d.activatedAt.clone())])?;
 }
 
 priv fn persist_user_d1(db: worker.D1, u: elmo.db.UserRecord) needs { worker.Host } fails { worker.Error } {
-    let _ = db.run(elmo.db.USER_UPSERT_SQL, [worker.Value.text(u.id), worker.Value.text(u.email), worker.Value.text(u.displayName), worker.Value.text(u.role), d1_int(u.createdAt)])?;
+    let _ = db.run(elmo.db.USER_UPSERT_SQL, [worker.Value.text(u.id), worker.Value.text(u.email), d1_opt_int(u.emailVerifiedAt.clone()), worker.Value.text(u.displayName), worker.Value.text(u.role), worker.Value.text(u.status), d1_int(u.createdAt)])?;
+}
+
+/// Snapshot writers behind `PersistD1`: one `DELETE` plus `INSERT`s per scope.
+/// D1 runs each statement in its own commit (no multi-statement transaction
+/// through this API), so a crash can leave a partially replaced scope; the
+/// next flush rewrites it whole and converges.
+priv fn persist_secrets_d1(db: worker.D1, project_id: str, sealed: [elmo.db.SealedSecret], key_version: u64, epoch: u64, now_ms: u64) needs { worker.Host } fails { worker.Error } {
+    let _ = db.run(elmo.db.SECRET_DELETE_SQL, [worker.Value.text(project_id.clone())])?;
+    for e in sealed {
+        let _ = db.run(elmo.db.SECRET_INSERT_SQL, [worker.Value.text(project_id.clone()), worker.Value.text(e.name), d1_int(e.version), worker.Value.text(e.nonce_b64u), worker.Value.text(e.sealed_b64u), d1_int(e.updatedAt)])?;
+    }
+    let _ = db.run(elmo.db.SECRET_STATE_UPSERT_SQL, [worker.Value.text(project_id.clone()), d1_int(key_version), d1_int(epoch), d1_int(now_ms)])?;
+}
+
+priv fn persist_resources_d1(db: worker.D1, project_id: str, resources: [elmo.db.ResourceRecord], now_ms: u64) needs { worker.Host } fails { worker.Error } {
+    // `config_json`/`created_at` are operator-owned: keep stored values for
+    // known ids so a flush never resets operator tuning.
+    let kept = db.run(elmo.db.RESOURCE_EXISTING_SQL, [worker.Value.text(project_id.clone())])?;
+    let kept_rows = kept.rows
+    let cfg_by_id: Map<str, str> = Map.new<str, str>()
+    let created_by_id: Map<str, u64> = Map.new<str, u64>()
+    for row in move kept_rows {
+        let kept_id = d1_text(row, "id")?
+        cfg_by_id.insert(kept_id.clone(), d1_text(row, "config_json")?)
+        created_by_id.insert(kept_id.clone(), d1_u64(row, "created_at")?)
+    }
+    let _ = db.run(elmo.db.RESOURCE_DELETE_SQL, [worker.Value.text(project_id.clone())])?;
+    for r in resources {
+        let _ = db.run(elmo.db.RESOURCE_INSERT_SQL, [worker.Value.text(r.id), worker.Value.text(project_id.clone()), worker.Value.text(r.kind), worker.Value.text(r.bindingName), worker.Value.text(r.physicalId), worker.Value.text(cfg_by_id.lookup(r.id.clone()) ?? "{}"), d1_int(created_by_id.lookup(r.id.clone()) ?? now_ms)])?;
+    }
+}
+
+priv fn persist_blobs_d1(db: worker.D1, shas: [str], seen_at_ms: u64) needs { worker.Host } fails { worker.Error } {
+    for sha in shas {
+        let _ = db.run(elmo.db.BLOB_INSERT_SQL, [worker.Value.text(sha.clone()), d1_int(seen_at_ms)])?;
+    }
+}
+
+priv fn persist_tokens_d1(db: worker.D1, project_id: str, tokens: [elmo.db.StoredToken]) needs { worker.Host } fails { worker.Error } {
+    // `last_used_at` is written by the serving path: carry it across replace.
+    let kept = db.run(elmo.db.TOKEN_EXISTING_SQL, [worker.Value.text(project_id.clone())])?;
+    let kept_rows = kept.rows
+    let used_by_id: Map<str, u64> = Map.new<str, u64>()
+    for row in move kept_rows {
+        if d1_opt_u64(row, "last_used_at")? is .Some(seen) {
+            used_by_id.insert(d1_text(row, "id")?, seen)
+        }
+    }
+    let _ = db.run(elmo.db.TOKEN_DELETE_SQL, [worker.Value.text(project_id.clone())])?;
+    for t in tokens {
+        let _ = db.run(elmo.db.TOKEN_INSERT_SQL, [worker.Value.text(t.id), worker.Value.text(project_id.clone()), worker.Value.text(t.name), worker.Value.text(t.tokenHash), worker.Value.text(std.json.encode(t.scopes)), worker.Value.text(t.createdBy), d1_opt_int(t.expiresAt.clone()), d1_opt_int(t.revokedAt.clone()), d1_opt_int(used_by_id.lookup(t.id.clone())), d1_int(t.createdAt)])?;
+    }
+}
+
+priv fn persist_org_members_d1(db: worker.D1, org_id: str, members: [elmo.db.MemberRecord]) needs { worker.Host } fails { worker.Error } {
+    let _ = db.run(elmo.db.ORG_MEMBER_DELETE_SQL, [worker.Value.text(org_id.clone())])?;
+    for m in members {
+        let _ = db.run(elmo.db.ORG_MEMBER_INSERT_SQL, [worker.Value.text(org_id.clone()), worker.Value.text(m.userId), worker.Value.text(m.role), d1_int(m.createdAt)])?;
+    }
+}
+
+priv fn persist_project_members_d1(db: worker.D1, project_id: str, members: [elmo.db.MemberRecord]) needs { worker.Host } fails { worker.Error } {
+    let _ = db.run(elmo.db.PROJECT_MEMBER_DELETE_SQL, [worker.Value.text(project_id.clone())])?;
+    for m in members {
+        let _ = db.run(elmo.db.PROJECT_MEMBER_INSERT_SQL, [worker.Value.text(project_id.clone()), worker.Value.text(m.userId), worker.Value.text(m.role), d1_int(m.createdAt)])?;
+    }
+}
+
+priv fn persist_migrations_d1(db: worker.D1, project_id: str, migrations: [elmo.db.MigrationRecord]) needs { worker.Host } fails { worker.Error } {
+    let _ = db.run(elmo.db.MIGRATION_DELETE_SQL, [worker.Value.text(project_id.clone())])?;
+    for m in migrations {
+        let _ = db.run(elmo.db.MIGRATION_INSERT_SQL, [worker.Value.text(m.id), worker.Value.text(project_id.clone()), worker.Value.text(m.dbResourceId), worker.Value.text(m.name), worker.Value.text(m.checksum), d1_int(m.appliedAt)])?;
+    }
+}
+
+priv fn persist_domains_d1(db: worker.D1, project_id: str, domains: [elmo.db.DomainRecord]) needs { worker.Host } fails { worker.Error } {
+    let _ = db.run(elmo.db.DOMAIN_DELETE_SQL, [worker.Value.text(project_id.clone())])?;
+    for entry in domains {
+        let _ = db.run(elmo.db.DOMAIN_INSERT_SQL, [worker.Value.text(entry.id), worker.Value.text(project_id.clone()), worker.Value.text(entry.hostname), worker.Value.text(entry.status), worker.Value.text(entry.dcvToken), worker.Value.text(entry.tlsStatus), d1_opt_int(entry.verifiedAt.clone()), d1_int(entry.createdAt)])?;
+    }
+}
+
+priv fn persist_invitations_d1(db: worker.D1, project_id: str, invitations: [elmo.db.StoredInvitation]) needs { worker.Host } fails { worker.Error } {
+    let _ = db.run(elmo.db.INVITATION_DELETE_SQL, [worker.Value.text(project_id.clone())])?;
+    for inv in invitations {
+        let _ = db.run(elmo.db.INVITATION_INSERT_SQL, [worker.Value.text(inv.id), worker.Value.text(project_id.clone()), worker.Value.text(inv.email), worker.Value.text(inv.role), worker.Value.text(inv.status), d1_int(inv.createdAt), d1_int(inv.expiresAt)])?;
+    }
+}
+
+priv fn persist_email_destinations_d1(db: worker.D1, project_id: str, destinations: [elmo.db.StoredEmailDestination]) needs { worker.Host } fails { worker.Error } {
+    let _ = db.run(elmo.db.EMAIL_DEST_DELETE_SQL, [worker.Value.text(project_id.clone())])?;
+    for dest in destinations {
+        let _ = db.run(elmo.db.EMAIL_DEST_INSERT_SQL, [worker.Value.text(dest.id), worker.Value.text(project_id.clone()), worker.Value.text(dest.email), d1_opt_int(dest.confirmedAt.clone()), worker.Value.text(dest.confirmTokenHash), d1_int(dest.createdAt)])?;
+    }
+}
+
+priv fn persist_email_domains_d1(db: worker.D1, project_id: str, domains: [elmo.db.StoredEmailDomain]) needs { worker.Host } fails { worker.Error } {
+    let _ = db.run(elmo.db.EMAIL_DOMAIN_DELETE_SQL, [worker.Value.text(project_id.clone())])?;
+    for entry in domains {
+        let _ = db.run(elmo.db.EMAIL_DOMAIN_INSERT_SQL, [worker.Value.text(entry.id), worker.Value.text(project_id.clone()), worker.Value.text(entry.domain), worker.Value.text(entry.dkimSelector), worker.Value.text(entry.status), d1_int(entry.updatedAt)])?;
+    }
+}
+
+priv fn persist_flag_d1(db: worker.D1, project_id: str, key: str, value_json: str, now_ms: u64) needs { worker.Host } fails { worker.Error } {
+    if value_json.is_empty() {
+        let _ = db.run(elmo.db.FLAG_DELETE_SQL, [worker.Value.text(project_id.clone()), worker.Value.text(key.clone())])?;
+    } else {
+        let _ = db.run(elmo.db.FLAG_UPSERT_SQL, [worker.Value.text(project_id.clone()), worker.Value.text(key.clone()), worker.Value.text(value_json), d1_int(now_ms)])?;
+    }
+}
+
+priv fn persist_email_alias_d1(db: worker.D1, project_id: str, alias: str) needs { worker.Host } fails { worker.Error } {
+    persist_flag_d1(db, project_id, elmo.db.EMAIL_ALIAS_FLAG_KEY, std.json.encode(alias), 0)?
+}
+
+priv fn persist_usage_d1(db: worker.D1, project_id: str, org_id: str, days: [elmo.db.StoredUsage]) needs { worker.Host } fails { worker.Error } {
+    let _ = db.run(elmo.db.USAGE_DAY_DELETE_SQL, [worker.Value.text(project_id.clone())])?;
+    for day in days {
+        let _ = db.run(elmo.db.USAGE_INSERT_SQL, [worker.Value.text(org_id.clone()), worker.Value.text(project_id.clone()), d1_int(day.day), worker.Value.text(elmo.db.USAGE_METRIC_BUILDS), d1_int(day.builds)])?;
+        let _ = db.run(elmo.db.USAGE_INSERT_SQL, [worker.Value.text(org_id.clone()), worker.Value.text(project_id.clone()), d1_int(day.day), worker.Value.text(elmo.db.USAGE_METRIC_REQUESTS), d1_int(day.requests)])?;
+        let _ = db.run(elmo.db.USAGE_INSERT_SQL, [worker.Value.text(org_id.clone()), worker.Value.text(project_id.clone()), d1_int(day.day), worker.Value.text(elmo.db.USAGE_METRIC_AI_TOKENS), d1_int(day.aiTokens)])?;
+    }
+}
+
+priv fn persist_ai_usage_d1(db: worker.D1, project_id: str, org_id: str, totals: elmo.db.StoredAiUsage) needs { worker.Host } fails { worker.Error } {
+    let _ = db.run(elmo.db.USAGE_AI_DELETE_SQL, [worker.Value.text(project_id.clone())])?;
+    let _ = db.run(elmo.db.USAGE_INSERT_SQL, [worker.Value.text(org_id.clone()), worker.Value.text(project_id.clone()), d1_int(0), worker.Value.text(elmo.db.USAGE_METRIC_AI_INPUT), d1_int(totals.inputTokens)])?;
+    let _ = db.run(elmo.db.USAGE_INSERT_SQL, [worker.Value.text(org_id.clone()), worker.Value.text(project_id.clone()), d1_int(0), worker.Value.text(elmo.db.USAGE_METRIC_AI_OUTPUT), d1_int(totals.outputTokens)])?;
+    let _ = db.run(elmo.db.USAGE_INSERT_SQL, [worker.Value.text(org_id.clone()), worker.Value.text(project_id.clone()), d1_int(0), worker.Value.text(elmo.db.USAGE_METRIC_AI_REQUESTS), d1_int(totals.requests)])?;
+}
+
+priv fn persist_db_url_d1(db: worker.D1, project_id: str, url: Option<str>, now_ms: u64) needs { worker.Host } fails { worker.Error } {
+    match url {
+        .Some(u) => persist_flag_d1(db, project_id, elmo.db.DB_URL_FLAG_KEY, std.json.encode(u), now_ms)?,
+        .None => persist_flag_d1(db, project_id, elmo.db.DB_URL_FLAG_KEY, "", now_ms)?,
+    }
+}
+
+priv fn persist_runtime_logs_d1(db: worker.D1, project_id: str, entries: [elmo.tail.RuntimeLogEntry]) needs { worker.Host } fails { worker.Error } {
+    let _ = db.run(elmo.db.RUNTIME_LOG_DELETE_SQL, [worker.Value.text(project_id.clone())])?;
+    for e in entries {
+        let _ = db.run(elmo.db.RUNTIME_LOG_INSERT_SQL, [worker.Value.text(project_id.clone()), worker.Value.text(e.deploymentId), d1_int(e.timestampMs), worker.Value.text(e.level), worker.Value.text(e.outcome), d1_int(e.cpuMs), d1_int(e.wallMs), worker.Value.text(std.json.encode(e.message))])?;
+    }
+}
+
+priv fn persist_request_logs_d1(db: worker.D1, project_id: str, entries: [elmo.tail.RequestLogEntry]) needs { worker.Host } fails { worker.Error } {
+    let _ = db.run(elmo.db.REQUEST_LOG_DELETE_SQL, [worker.Value.text(project_id.clone())])?;
+    for e in entries {
+        let _ = db.run(elmo.db.REQUEST_LOG_INSERT_SQL, [worker.Value.text(project_id.clone()), worker.Value.text(e.deploymentId), d1_int(e.timestampMs), worker.Value.text(e.method), worker.Value.text(e.path), d1_int(e.status.to_u64()), d1_int(e.durationMs)])?;
+    }
+}
+
+priv fn purge_project_d1(db: worker.D1, project_id: str) needs { worker.Host } fails { worker.Error } {
+    for stmt in [elmo.db.RUNTIME_LOG_DELETE_SQL, elmo.db.REQUEST_LOG_DELETE_SQL, elmo.db.USAGE_DAY_DELETE_SQL, elmo.db.USAGE_AI_DELETE_SQL, elmo.db.EMAIL_DEST_DELETE_SQL, elmo.db.EMAIL_DOMAIN_DELETE_SQL, elmo.db.INVITATION_DELETE_SQL, elmo.db.TOKEN_DELETE_SQL, elmo.db.PROJECT_MEMBER_DELETE_SQL, elmo.db.MIGRATION_DELETE_SQL, elmo.db.DOMAIN_DELETE_SQL, elmo.db.SECRET_DELETE_SQL, elmo.db.RESOURCE_DELETE_SQL, elmo.db.DEPLOYMENT_DELETE_SQL] {
+        let _ = db.run(stmt, [worker.Value.text(project_id.clone())])?;
+    }
+    let _ = db.run("DELETE FROM project_flags WHERE project_id = ?", [worker.Value.text(project_id.clone())])?;
+    let _ = db.run("DELETE FROM project_secret_state WHERE project_id = ?", [worker.Value.text(project_id.clone())])?;
+    let _ = db.run(elmo.db.PROJECT_DELETE_SQL, [worker.Value.text(project_id.clone())])?;
 }
 
 priv fn control_version_d1(db: worker.D1) -> u64 needs { worker.Host } fails { worker.Error } {
@@ -60,20 +334,39 @@ priv fn control_version_d1(db: worker.D1) -> u64 needs { worker.Host } fails { w
     if tables.rows.is_empty() { return 0 }
     let rows = db.run("SELECT value_json FROM platform_settings WHERE key = 'schema_version'", d1_no_params())?;
     if rows.rows.is_empty() { return 0 }
-    elmo.db.MIGRATION_0001_VERSION
+    let text = d1_text(rows.rows[0], "value_json")?
+    let parsed: Option<u64> = try std.num.parse_u64(text)
+    match parsed {
+        .Some(v) => v,
+        .None => fail worker.Error { name: "ControlDb", message: "control schema version unreadable" },
+    }
 }
 
 /// Idempotent D1 migration runner: no-op when already applied, else applies
-/// every `elmo.db.migration_statements()` entry, seeds bootstrap rows, and
-/// records the version. Mirrors `elmo.db.migrate_sqlite`.
+/// every pending statement, seeds bootstrap rows, and records the version.
+/// Mirrors `elmo.db.migrate_sqlite` (D1 runs have no multi-statement
+/// transaction through this API, so v1 and v2 steps commit separately).
 priv fn migrate_d1(db: worker.D1, now_ms: u64) -> u64 needs { worker.Host } fails { worker.Error } {
-    if control_version_d1(db)? > 0 { return elmo.db.MIGRATION_0001_VERSION }
-    for stmt in elmo.db.migration_statements() {
-        let _ = db.run(stmt, d1_no_params())?;
+    let from = control_version_d1(db)?
+    if from >= elmo.db.MIGRATION_0003_VERSION { return elmo.db.MIGRATION_0003_VERSION }
+    if from == 0 {
+        for stmt in elmo.db.migration_statements() {
+            let _ = db.run(stmt, d1_no_params())?;
+        }
+        seed_bootstrap_d1(db, now_ms)?
     }
-    seed_bootstrap_d1(db, now_ms)?
-    let _ = db.run("INSERT INTO platform_settings(key, value_json, updated_at) VALUES(?, ?, ?)", [worker.Value.text(elmo.db.SCHEMA_VERSION_KEY), worker.Value.text("1"), d1_int(now_ms)])?;
-    elmo.db.MIGRATION_0001_VERSION
+    if from <= elmo.db.MIGRATION_0001_VERSION {
+        for stmt in elmo.db.migration_0002_statements() {
+            let _ = db.run(stmt, d1_no_params())?;
+        }
+    }
+    if from <= elmo.db.MIGRATION_0002_VERSION {
+        for stmt in elmo.db.migration_0003_statements() {
+            let _ = db.run(stmt, d1_no_params())?;
+        }
+    }
+    let _ = db.run("INSERT INTO platform_settings(key, value_json, updated_at) VALUES(?, ?, ?) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at", [worker.Value.text(elmo.db.SCHEMA_VERSION_KEY), worker.Value.text("3"), d1_int(now_ms)])?;
+    elmo.db.MIGRATION_0003_VERSION
 }
 
 priv fn seed_bootstrap_d1(db: worker.D1, now_ms: u64) needs { worker.Host } fails { worker.Error } {
@@ -108,6 +401,19 @@ priv fn d1_u64(row: worker.Row, name: str) -> u64 fails { worker.Error } {
     n.to_u64()
 }
 
+priv fn d1_opt_u64(row: worker.Row, name: str) -> Option<u64> fails { worker.Error } {
+    let .Some(n) = row.int(name) else { return .None }
+    if n < 0 {
+        fail worker.Error { name: "ControlDb", message: "malformed control row: negative '${name}'" }
+    }
+    .Some(n.to_u64())
+}
+
+priv fn has_table_d1(db: worker.D1, name: str) -> bool needs { worker.Host } fails { worker.Error } {
+    let rows = db.run("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?", [worker.Value.text(name)])?;
+    !rows.rows.is_empty()
+}
+
 priv fn d1_now_ms(db: worker.D1) -> u64 needs { worker.Host } fails { worker.Error } {
     let rs = db.run("SELECT strftime('%s', 'now') AS now_s", d1_no_params())?;
     if rs.rows.is_empty() {
@@ -121,13 +427,18 @@ priv fn d1_now_ms(db: worker.D1) -> u64 needs { worker.Host } fails { worker.Err
     }
 }
 
-priv fn project_seq_of(id: str) -> Option<u64> {
-    if !id.starts_with("prj_") { return .None }
-    let tail = id.split("prj_")
+priv fn seq_of(prefix: str, id: str) -> Option<u64> {
+    if !id.starts_with(prefix) { return .None }
+    let tail = id.split(prefix)
     if tail.len() != 2 { return .None }
     if (tail.get(0) ?? "x") != "" { return .None }
-    let parsed: Option<u64> = try std.num.parse_u64(tail.get(1) ?? "x")
-    parsed
+    try std.num.parse_u64(tail.get(1) ?? "x")
+}
+
+priv fn note_seq_of(mut repo: elmo.db.Repository, prefix: str, id: str) {
+    if seq_of(prefix, id.clone()) is .Some(n) {
+        if n + 1 > repo.next_seq { repo.next_seq = n + 1 }
+    }
 }
 
 priv fn project_of(row: worker.Row) -> elmo.db.ProjectRecord fails { worker.Error } {
@@ -137,8 +448,12 @@ priv fn project_of(row: worker.Row) -> elmo.db.ProjectRecord fails { worker.Erro
         slug: d1_text(row, "slug")?,
         name: d1_text(row, "name")?,
         ownerUserId: d1_text(row, "owner_user_id")?,
+        mode: d1_text(row, "mode")?,
         activeDeploymentId: row.text("active_deployment_id"),
+        analyticsMode: d1_text(row, "analytics_mode")?,
+        zeroTrustJson: d1_text(row, "zero_trust_json")?,
         createdAt: d1_u64(row, "created_at")?,
+        deletedAt: d1_opt_u64(row, "deleted_at")?,
     }
 }
 
@@ -146,8 +461,10 @@ priv fn user_of(row: worker.Row) -> elmo.db.UserRecord fails { worker.Error } {
     elmo.db.UserRecord {
         id: d1_text(row, "id")?,
         email: d1_text(row, "email")?,
+        emailVerifiedAt: d1_opt_u64(row, "email_verified_at")?,
         displayName: d1_text(row, "display_name")?,
         role: d1_text(row, "role")?,
+        status: d1_text(row, "status")?,
         createdAt: d1_u64(row, "created_at")?,
     }
 }
@@ -160,6 +477,7 @@ priv fn domain_of(row: worker.Row) -> elmo.db.DomainRecord fails { worker.Error 
         status: d1_text(row, "status")?,
         dcvToken: d1_text(row, "dcv_token")?,
         tlsStatus: d1_text(row, "tls_status")?,
+        verifiedAt: d1_opt_u64(row, "verified_at")?,
         createdAt: d1_u64(row, "created_at")?,
     }
 }
@@ -180,32 +498,37 @@ priv fn deployment_of(row: worker.Row, slug: str, app_domain: str) -> elmo.db.De
         status: d1_text(row, "status")?,
         releaseRef: d1_text(row, "release_ref")?,
         workerSha256: row.text("worker_sha256"),
+        assetManifestJson: d1_text(row, "asset_manifest_json")?,
+        bindingsJson: d1_text(row, "bindings_json")?,
+        oidcIdentityJson: row.text("oidc_identity_json"),
+        sourceKind: d1_text(row, "source_kind")?,
+        commitSha: row.text("commit_sha"),
         url: "https://${host}",
         createdAt: d1_u64(row, "created_at")?,
+        activatedAt: d1_opt_u64(row, "activated_at")?,
     }
 }
 
-/// Hydrates projects, users, deployments, and domains from `CONTROL_DB`.
-/// Mirrors `elmo.db.Repository.hydrate_sqlite`, including URL reconstruction
-/// and `next_seq` resume.
+/// Hydrates every persisted scope from `CONTROL_DB`. Mirrors
+/// `elmo.db.Repository.hydrate_sqlite`, including URL reconstruction and
+/// `next_seq` resume; `project_secrets` and friends are skipped when an old
+/// database has not migrated yet.
 priv fn hydrate_d1(db: worker.D1, move repo: elmo.db.Repository, app_domain: str) -> elmo.db.Repository needs { worker.Host } fails { worker.Error } {
-    let projects = db.run("SELECT id, org_id, slug, name, owner_user_id, active_deployment_id, created_at FROM projects", d1_no_params())?;
+    let projects = db.run("SELECT id, org_id, slug, name, owner_user_id, mode, active_deployment_id, analytics_mode, zero_trust_json, created_at, deleted_at FROM projects", d1_no_params())?;
     let project_rows = projects.rows
     for row in move project_rows {
         let record = project_of(row)?
-        if project_seq_of(record.id.clone()) is .Some(n) {
-            if n + 1 > repo.next_seq { repo.next_seq = n + 1 }
-        }
+        note_seq_of(mut repo, "prj_", record.id.clone())
         repo.slug_to_project.insert(record.slug.clone(), record.id.clone())
         repo.projects.insert(record.id.clone(), record)
     }
-    let users = db.run("SELECT id, email, display_name, role, created_at FROM users", d1_no_params())?;
+    let users = db.run("SELECT id, email, email_verified_at, display_name, role, status, created_at FROM users", d1_no_params())?;
     let user_rows = users.rows
     for row in move user_rows {
         let u = user_of(row)?
         repo.users.insert(u.id.clone(), u)
     }
-    let deployments = db.run("SELECT id, project_id, number, environment, status, release_ref, worker_sha256, created_at FROM deployments ORDER BY number", d1_no_params())?;
+    let deployments = db.run("SELECT id, project_id, number, environment, status, release_ref, worker_sha256, asset_manifest_json, bindings_json, oidc_identity_json, source_kind, commit_sha, created_at, activated_at FROM deployments ORDER BY number", d1_no_params())?;
     let deployment_rows = deployments.rows
     for row in move deployment_rows {
         let project_id = d1_text(row, "project_id")?
@@ -218,13 +541,262 @@ priv fn hydrate_d1(db: worker.D1, move repo: elmo.db.Repository, app_domain: str
         list.push(dep)
         repo.deployments.insert(project_id, list)
     }
-    let domains = db.run("SELECT id, project_id, hostname, status, dcv_token, tls_status, created_at FROM project_domains", d1_no_params())?;
+    let domains = db.run("SELECT id, project_id, hostname, status, dcv_token, tls_status, verified_at, created_at FROM project_domains", d1_no_params())?;
     let domain_rows = domains.rows
     for row in move domain_rows {
         let rec = domain_of(row)?
+        note_seq_of(mut repo, "dom_", rec.id.clone())
         let list = repo.domains.lookup(rec.projectId.clone()) ?? []
         list.push(rec.clone())
         repo.domains.insert(rec.projectId.clone(), list)
+    }
+    let resources = db.run("SELECT id, project_id, kind, binding_name, physical_id FROM project_resources", d1_no_params())?;
+    let resource_rows = resources.rows
+    for row in move resource_rows {
+        let rec = elmo.db.ResourceRecord {
+            id: d1_text(row, "id")?,
+            projectId: d1_text(row, "project_id")?,
+            kind: d1_text(row, "kind")?,
+            bindingName: d1_text(row, "binding_name")?,
+            physicalId: d1_text(row, "physical_id")?,
+        }
+        let list = repo.resources.lookup(rec.projectId.clone()) ?? []
+        list.push(rec.clone())
+        repo.resources.insert(rec.projectId.clone(), list)
+    }
+    let migrations = db.run("SELECT id, project_id, db_resource_id, name, checksum, applied_at FROM project_migrations", d1_no_params())?;
+    let migration_rows = migrations.rows
+    for row in move migration_rows {
+        let rec = elmo.db.MigrationRecord {
+            id: d1_text(row, "id")?,
+            projectId: d1_text(row, "project_id")?,
+            dbResourceId: d1_text(row, "db_resource_id")?,
+            name: d1_text(row, "name")?,
+            checksum: d1_text(row, "checksum")?,
+            appliedAt: d1_u64(row, "applied_at")?,
+        }
+        note_seq_of(mut repo, "mig_", rec.id.clone())
+        let list = repo.migrations.lookup(rec.projectId.clone()) ?? []
+        list.push(rec.clone())
+        repo.migrations.insert(rec.projectId.clone(), list)
+    }
+    let tokens = db.run("SELECT id, project_id, name, token_hash, scopes_json, created_by, expires_at, revoked_at, created_at FROM project_tokens", d1_no_params())?;
+    let token_rows = tokens.rows
+    for row in move token_rows {
+        let rec = elmo.db.StoredToken {
+            id: d1_text(row, "id")?,
+            projectId: d1_text(row, "project_id")?,
+            name: d1_text(row, "name")?,
+            tokenHash: d1_text(row, "token_hash")?,
+            scopes: elmo.db.decode_scopes(d1_text(row, "scopes_json")?),
+            createdBy: d1_text(row, "created_by")?,
+            expiresAt: d1_opt_u64(row, "expires_at")?,
+            revokedAt: d1_opt_u64(row, "revoked_at")?,
+            createdAt: d1_u64(row, "created_at")?,
+        }
+        note_seq_of(mut repo, "tok_", rec.id.clone())
+        let list = repo.tokens.lookup(rec.projectId.clone()) ?? []
+        list.push(rec.clone())
+        repo.tokens.insert(rec.projectId.clone(), list)
+    }
+    let org_members = db.run("SELECT org_id, user_id, role, created_at FROM org_members", d1_no_params())?;
+    let org_member_rows = org_members.rows
+    for row in move org_member_rows {
+        let org_id = d1_text(row, "org_id")?
+        let rec = elmo.db.MemberRecord {
+            userId: d1_text(row, "user_id")?,
+            role: d1_text(row, "role")?,
+            createdAt: d1_u64(row, "created_at")?,
+        }
+        let list = repo.org_members.lookup(org_id.clone()) ?? []
+        list.push(rec)
+        repo.org_members.insert(org_id, list)
+    }
+    let project_members = db.run("SELECT project_id, user_id, role, created_at FROM project_members", d1_no_params())?;
+    let project_member_rows = project_members.rows
+    for row in move project_member_rows {
+        let project_id = d1_text(row, "project_id")?
+        let rec = elmo.db.MemberRecord {
+            userId: d1_text(row, "user_id")?,
+            role: d1_text(row, "role")?,
+            createdAt: d1_u64(row, "created_at")?,
+        }
+        let list = repo.project_members.lookup(project_id.clone()) ?? []
+        list.push(rec)
+        repo.project_members.insert(project_id, list)
+    }
+    if has_table_d1(db, "project_secrets")? {
+        let secrets = db.run("SELECT project_id, name, version, nonce_b64u, sealed_b64u, updated_at FROM project_secrets", d1_no_params())?;
+        let secret_rows = secrets.rows
+        for row in move secret_rows {
+            let project_id = d1_text(row, "project_id")?
+            let entry = elmo.db.SealedSecret {
+                name: d1_text(row, "name")?,
+                version: d1_u64(row, "version")?,
+                nonce_b64u: d1_text(row, "nonce_b64u")?,
+                sealed_b64u: d1_text(row, "sealed_b64u")?,
+                updatedAt: d1_u64(row, "updated_at")?,
+            }
+            let sealed_list = repo.secret_sealed.lookup(project_id.clone()) ?? []
+            sealed_list.push(entry.clone())
+            repo.secret_sealed.insert(project_id.clone(), sealed_list)
+            let meta = repo.secrets.lookup(project_id.clone()) ?? []
+            meta.retain({ item => item.name != entry.name })
+            meta.push(elmo.db.SecretMeta { name: entry.name.clone(), version: entry.version, updatedAt: entry.updatedAt })
+            repo.secrets.insert(project_id, meta)
+        }
+    }
+    if has_table_d1(db, "project_secret_state")? {
+        let states = db.run("SELECT project_id, key_version, epoch FROM project_secret_state", d1_no_params())?;
+        let state_rows = states.rows
+        for row in move state_rows {
+            let project_id = d1_text(row, "project_id")?
+            repo.secret_key_versions.insert(project_id.clone(), d1_u64(row, "key_version")?)
+            repo.secret_epochs.insert(project_id.clone(), d1_u64(row, "epoch")?)
+        }
+    }
+    if has_table_d1(db, "blob_index")? {
+        let blobs = db.run("SELECT sha256 FROM blob_index", d1_no_params())?;
+        let blob_rows = blobs.rows
+        for row in move blob_rows {
+            let _ = repo.known_blobs.insert(d1_text(row, "sha256")?)
+        }
+    }
+    if has_table_d1(db, "control_invitations")? {
+        let invitations = db.run("SELECT id, project_id, email, role, status, created_at, expires_at FROM control_invitations", d1_no_params())?;
+        let invitation_rows = invitations.rows
+        for row in move invitation_rows {
+            let project_id = d1_text(row, "project_id")?
+            let rec = elmo.db.StoredInvitation {
+                id: d1_text(row, "id")?,
+                projectId: project_id.clone(),
+                email: d1_text(row, "email")?,
+                role: d1_text(row, "role")?,
+                status: d1_text(row, "status")?,
+                createdAt: d1_u64(row, "created_at")?,
+                expiresAt: d1_u64(row, "expires_at")?,
+            }
+            let list = repo.invitations.lookup(project_id.clone()) ?? []
+            list.push(rec)
+            repo.invitations.insert(project_id, list)
+        }
+    }
+    let email_destinations = db.run("SELECT id, project_id, email, confirmed_at, confirm_token_hash, created_at FROM email_destinations", d1_no_params())?;
+    let email_destination_rows = email_destinations.rows
+    for row in move email_destination_rows {
+        let project_id = d1_text(row, "project_id")?
+        let rec = elmo.db.StoredEmailDestination {
+            id: d1_text(row, "id")?,
+            projectId: project_id.clone(),
+            email: d1_text(row, "email")?,
+            confirmedAt: d1_opt_u64(row, "confirmed_at")?,
+            confirmTokenHash: d1_text(row, "confirm_token_hash")?,
+            createdAt: d1_u64(row, "created_at")?,
+        }
+        note_seq_of(mut repo, "dst_", rec.id.clone())
+        let list = repo.email_destinations.lookup(project_id.clone()) ?? []
+        list.push(rec)
+        repo.email_destinations.insert(project_id, list)
+    }
+    let email_domains = db.run("SELECT id, project_id, domain, dkim_selector, status, updated_at FROM email_domains", d1_no_params())?;
+    let email_domain_rows = email_domains.rows
+    for row in move email_domain_rows {
+        let project_id = d1_text(row, "project_id")?
+        let rec = elmo.db.StoredEmailDomain {
+            id: d1_text(row, "id")?,
+            projectId: project_id.clone(),
+            domain: d1_text(row, "domain")?,
+            status: d1_text(row, "status")?,
+            dkimSelector: d1_text(row, "dkim_selector")?,
+            updatedAt: d1_u64(row, "updated_at")?,
+        }
+        note_seq_of(mut repo, "emd_", rec.id.clone())
+        let list = repo.email_domains.lookup(project_id.clone()) ?? []
+        list.push(rec)
+        repo.email_domains.insert(project_id, list)
+    }
+    let flags = db.run("SELECT project_id, key, value_json FROM project_flags", d1_no_params())?;
+    let flag_rows = flags.rows
+    for row in move flag_rows {
+        let project_id = d1_text(row, "project_id")?
+        let key = d1_text(row, "key")?
+        let value: Option<str> = (try std.json.decode<str>(d1_text(row, "value_json")?)).ok()
+        if value is .Some(text) {
+            if key == elmo.db.DB_URL_FLAG_KEY {
+                repo.db_urls.insert(project_id.clone(), text.clone())
+            } else if key == elmo.db.EMAIL_ALIAS_FLAG_KEY {
+                repo.email_aliases.insert(project_id.clone(), text.clone())
+            }
+        }
+    }
+    let rollups = db.run("SELECT project_id, period_start, metric, value FROM usage_rollups", d1_no_params())?;
+    let rollup_rows = rollups.rows
+    for row in move rollup_rows {
+        let project_id = d1_text(row, "project_id")?
+        let period = d1_u64(row, "period_start")?
+        let metric = d1_text(row, "metric")?
+        let value = d1_u64(row, "value")?
+        if period == 0 {
+            let totals = repo.ai_usage.lookup(project_id.clone()) ?? elmo.db.StoredAiUsage { projectId: project_id.clone() }
+            if metric == elmo.db.USAGE_METRIC_AI_INPUT {
+                repo.ai_usage.insert(project_id.clone(), elmo.db.StoredAiUsage { inputTokens: value, ..totals.clone() })
+            } else if metric == elmo.db.USAGE_METRIC_AI_OUTPUT {
+                repo.ai_usage.insert(project_id.clone(), elmo.db.StoredAiUsage { outputTokens: value, ..totals.clone() })
+            } else if metric == elmo.db.USAGE_METRIC_AI_REQUESTS {
+                repo.ai_usage.insert(project_id.clone(), elmo.db.StoredAiUsage { requests: value, ..totals.clone() })
+            }
+        } else {
+            let key = elmo.db.usage_day_key(project_id.clone(), period)
+            let day = repo.usage.lookup(key.clone()) ?? elmo.db.StoredUsage { projectId: project_id.clone(), day: period }
+            if metric == elmo.db.USAGE_METRIC_BUILDS {
+                repo.usage.insert(key, elmo.db.StoredUsage { builds: value, ..day.clone() })
+            } else if metric == elmo.db.USAGE_METRIC_REQUESTS {
+                repo.usage.insert(key, elmo.db.StoredUsage { requests: value, ..day.clone() })
+            } else if metric == elmo.db.USAGE_METRIC_AI_TOKENS {
+                repo.usage.insert(key, elmo.db.StoredUsage { aiTokens: value, ..day.clone() })
+            }
+        }
+    }
+    let runtime_rows = db.run("SELECT project_id, deployment_id, ts_ms, level, outcome, cpu_ms, wall_ms, message_json FROM runtime_logs ORDER BY id", d1_no_params())?;
+    let runtime_log_rows = runtime_rows.rows
+    for row in move runtime_log_rows {
+        let project_id = d1_text(row, "project_id")?
+        let entry = elmo.tail.RuntimeLogEntry {
+            projectId: project_id.clone(),
+            deploymentId: row.text("deployment_id") ?? "",
+            timestampMs: d1_u64(row, "ts_ms")?,
+            level: d1_text(row, "level")?,
+            outcome: d1_text(row, "outcome")?,
+            cpuMs: d1_u64(row, "cpu_ms")?,
+            wallMs: d1_u64(row, "wall_ms")?,
+            message: (try std.json.decode<str>(d1_text(row, "message_json")?)).ok() ?? "",
+        }
+        let log = repo.runtime_logs.lookup(project_id.clone()) ?? []
+        log.push(entry)
+        if log.len() > elmo.db.MAX_RUNTIME_LOGS_PER_PROJECT {
+            log = log.slice(log.len() - elmo.db.MAX_RUNTIME_LOGS_PER_PROJECT, log.len())
+        }
+        repo.runtime_logs.insert(project_id, log)
+    }
+    let request_rows = db.run("SELECT project_id, deployment_id, ts_ms, method, path, status, duration_ms FROM request_logs ORDER BY id", d1_no_params())?;
+    let request_log_rows = request_rows.rows
+    for row in move request_log_rows {
+        let project_id = d1_text(row, "project_id")?
+        let entry = elmo.tail.RequestLogEntry {
+            projectId: project_id.clone(),
+            deploymentId: row.text("deployment_id") ?? "",
+            timestampMs: d1_u64(row, "ts_ms")?,
+            method: d1_text(row, "method")?,
+            path: d1_text(row, "path")?,
+            status: d1_u64(row, "status")?.to_u16(),
+            durationMs: d1_u64(row, "duration_ms")?,
+        }
+        let log = repo.request_logs.lookup(project_id.clone()) ?? []
+        log.push(entry)
+        if log.len() > elmo.db.MAX_REQUEST_LOGS_PER_PROJECT {
+            log = log.slice(log.len() - elmo.db.MAX_REQUEST_LOGS_PER_PROJECT, log.len())
+        }
+        repo.request_logs.insert(project_id, log)
     }
     repo
 }
@@ -293,9 +865,12 @@ pub fn main() needs { worker.Host } {
                 let repo = boot_control_repo(control, platform.app_domain.clone())
                 let store = std.sync.Mutex.new(repo)
                 defer { let _ = std.sync.Mutex.into_inner(move store) }
+                store.with { mut s => aux.with { mut a => a.restore_from_repository(s) } }
                 let artifact_idx = std.sync.Mutex.new(elmo.artifacts.ArtifactIndex.new())
                 defer { let _ = std.sync.Mutex.into_inner(move artifact_idx) }
-                provide { PersistD1(control) } {
+                // `ProjectDbRecordOnly` keeps migration apply record-only here:
+                // project databases live behind `$D1` objects, not this binding.
+                provide { PersistD1(control), elmo.db.ProjectDbRecordOnly } {
                     worker.run { mut w =>
                         w.fetch { mut r =>
                             elmo.api.routes(mut r, platform, inertia_cfg, store, artifact_idx, auth_cfg, aux, authn)
@@ -312,7 +887,7 @@ pub fn main() needs { worker.Host } {
                 defer { let _ = std.sync.Mutex.into_inner(move store) }
                 let artifact_idx = std.sync.Mutex.new(elmo.artifacts.ArtifactIndex.new())
                 defer { let _ = std.sync.Mutex.into_inner(move artifact_idx) }
-                provide { elmo.db.PersistNone } {
+                provide { elmo.db.PersistNone, elmo.db.ProjectDbRecordOnly } {
                     worker.run { mut w =>
                         w.fetch { mut r =>
                             elmo.api.routes(mut r, platform, inertia_cfg, store, artifact_idx, auth_cfg, aux, authn)

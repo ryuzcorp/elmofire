@@ -26,6 +26,29 @@ curl -fsS "$URL/.well-known/void-platform" | grep -q '"setupPending"'
 echo "Checking Inertia login shell at $URL/auth/login..."
 curl -fsS "$URL/auth/login" | grep -q 'Auth/Login'
 
+echo "Checking every SPEC §6.1 Inertia page renders its component..."
+check_page() { # $1 = path, $2 = component, $3 = expected status (default 200)
+  local path="$1" want="$2" status="${3:-200}"
+  local body code
+  body="$(mktemp)"
+  code="$(curl -sS -o "$body" -w '%{http_code}' "$URL$path")"
+  test "$code" = "$status" || { echo "GET $path: expected HTTP $status, got $code" >&2; cat "$body" >&2; rm -f "$body"; exit 1; }
+  grep -q "$want" "$body" || { echo "GET $path: missing component $want" >&2; rm -f "$body"; exit 1; }
+  rm -f "$body"
+}
+check_page "/setup" 'Auth/Bootstrap'
+check_page "/auth/login" 'Auth/Login'
+check_page "/auth/register" 'Auth/Register'
+check_page "/auth/link?client_id=void-cli&redirect_uri=http://localhost:8239/callback&state=s123" 'Auth/CliApprove'
+check_page "/oauth/authorize?client_id=void-cli&redirect_uri=http://localhost:8239/callback&response_type=code&scope=deploy&state=s123" 'Auth/CliApprove'
+check_page "/invite?token=inv_smoke" 'Auth/InviteAccept'
+# Error pages intentionally carry error statuses; the component must still render.
+check_page "/auth/error" 'Auth/Error' 400
+check_page "/signup-restricted" 'Auth/Error' 403
+echo "Checking email confirm mounts the handler (unknown token is a 404 envelope, not a missing route)..."
+test "$(curl -sS -o /dev/null -w '%{http_code}' "$URL/email/destinations/confirm?token=does-not-exist")" = "404"
+curl -sS "$URL/email/destinations/confirm?token=does-not-exist" | grep -q '"error"'
+
 echo "Bootstrapping owner session..."
 BOOT="$(curl -fsS -X POST "$URL/auth/bootstrap" -H 'content-type: application/json' \
   -d '{"email":"owner@elmo.localhost"}')"
@@ -147,4 +170,51 @@ echo "Retained v1 pack still replays live..."
 curl -fsS -N "${AUTH[@]}" "$URL/projects/$PID/deployments/$DEP1/events" | grep -q '"phase":"live"'
 curl -fsS "${AUTH[@]}" "$URL/projects/$PID" | grep -q "\"activeDeploymentId\":\"$DEP1\""
 
-echo "OK: elmofire smoke checks passed (preflight, upload, deploy, serve, rollback)."
+echo "Checking project resolve by slug and name..."
+curl -fsS "${AUTH[@]}" "$URL/projects/resolve?slug=$SLUG" | grep -q "\"id\":\"$PID\""
+curl -fsS "${AUTH[@]}" "$URL/projects/resolve?name=smoke%20fixture" | grep -q "\"id\":\"$PID\""
+
+echo "Checking preflight contract (success shape + unknown project 404 envelope)..."
+curl -fsS "${AUTH[@]}" -X POST "$URL/projects/$PID/deploy/preflight" -H 'content-type: application/json' \
+  -d '{"assetSegments":true}' | grep -q '"ok":true'
+test "$(curl -sS -o /dev/null -w '%{http_code}' "${AUTH[@]}" -X POST "$URL/projects/prj_smoke_missing/deploy/preflight" \
+  -H 'content-type: application/json' -d '{"assetSegments":true}')" = "404"
+curl -sS "${AUTH[@]}" -X POST "$URL/projects/prj_smoke_missing/deploy/preflight" -H 'content-type: application/json' \
+  -d '{"assetSegments":true}' | grep -q '"error"'
+# NOTE: the quota-exceeded preflight path (402/429 quota_exceeded) needs an exhausted
+# plan quota, unreachable on a fresh smoke instance; slice-1 pins it in unit tests.
+
+echo "Checking legacy per-asset upload URLs (fresh digest must yield a signed PUT)..."
+printf 'export default { fetch() { return new Response("hello-void-v3"); } };\n' > worker-v3.js
+SHA3="$(sha256sum worker-v3.js | cut -d' ' -f1)"
+SIZE3="$(stat -c%s worker-v3.js)"
+LEGACY="$(curl -fsS "${AUTH[@]}" -X POST "$URL/projects/$PID/deploy/upload-urls" -H 'content-type: application/json' \
+  -d "{\"modules\":[{\"path\":\"index.js\",\"sha256\":\"$SHA3\",\"size\":$SIZE3}],\"store\":true}")"
+echo "$LEGACY" | grep -q '"uploadUrl"'
+echo "$LEGACY" | grep -q "/internal/upload/"
+
+echo "Checking GitHub OIDC rejects a forged token with a 401 envelope..."
+test "$(curl -sS -o /dev/null -w '%{http_code}' -X POST "$URL/auth/github-oidc" -H 'content-type: application/json' \
+  -d '{"identityToken":"eyJhbGciOiJFUzI1NiJ9.eyJpc3MiOiJodHRwczovL3Rva2VuLmFjdGlvbnMuZ2l0aHVidXNlcmNvbnRlbnQuY29tIn0.c2ln"}')" = "401"
+curl -sS -X POST "$URL/auth/github-oidc" -H 'content-type: application/json' \
+  -d '{"identityToken":"eyJhbGciOiJFUzI1NiJ9.eyJpc3MiOiJodHRwczovL3Rva2VuLmFjdGlvbnMuZ2l0aHVidXNlcmNvbnRlbnQuY29tIn0.c2ln"}' | grep -q '"error"'
+
+echo "Checking deployment cancel contract (unknown id 404s, terminal deploy keeps an error envelope)..."
+test "$(curl -sS -o /dev/null -w '%{http_code}' "${AUTH[@]}" -X POST "$URL/projects/$PID/deployments/dpl_smoke_nope/cancel")" = "404"
+curl -sS "${AUTH[@]}" -X POST "$URL/projects/$PID/deployments/dpl_smoke_nope/cancel" | grep -q '"error"'
+CANCEL_CODE="$(curl -sS -o /dev/null -w '%{http_code}' "${AUTH[@]}" -X POST "$URL/projects/$PID/deployments/$DEP1/cancel")"
+case "$CANCEL_CODE" in 4*) ;; *) echo "cancel live deploy: expected 4xx, got $CANCEL_CODE" >&2; exit 1;; esac
+curl -sS "${AUTH[@]}" -X POST "$URL/projects/$PID/deployments/$DEP1/cancel" | grep -q '"error"'
+
+echo "Checking project DELETE on a throwaway project..."
+DEL_SLUG="smoke-del-${RANDOM:-12345}"
+DEL_CREATE="$(curl -fsS "${AUTH[@]}" -X POST "$URL/projects" -H 'content-type: application/json' \
+  -d "{\"slug\":\"$DEL_SLUG\",\"name\":\"throwaway\"}")"
+DEL_PID="$(echo "$DEL_CREATE" | grep -o '"id":"[^"]*"' | head -1 | cut -d'"' -f4)"
+test -n "$DEL_PID"
+DEL_CODE="$(curl -sS -o /dev/null -w '%{http_code}' "${AUTH[@]}" -X DELETE "$URL/projects/$DEL_PID")"
+case "$DEL_CODE" in 200|204) ;; *) echo "DELETE project: expected 200/204, got $DEL_CODE" >&2; exit 1;; esac
+test "$(curl -sS -o /dev/null -w '%{http_code}' "${AUTH[@]}" "$URL/projects/$DEL_PID")" = "404"
+curl -sS "${AUTH[@]}" "$URL/projects/$DEL_PID" | grep -q '"error"'
+
+echo "OK: elmofire smoke checks passed (pages, preflight, upload, deploy, serve, rollback, resolve, legacy urls, github-oidc, cancel, delete)."

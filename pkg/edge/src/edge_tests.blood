@@ -96,3 +96,75 @@ test "DCV challenge roundtrips through the served body" {
     assert !check_dcv_body(token, "other")
     assert dcv_txt_name("shop.example.com") == "_elmo-dcv.shop.example.com"
 }
+
+test "preview hosts roundtrip through classify, table rebuild, and cutover" {
+    let app = "apps.elmo.dev"
+    let host = preview_host("dpl_9", "my-app", app)
+    assert host == "dpl_9--my-app.apps.elmo.dev"
+    assert classify_host(host, app) == .Some(.Preview { deployment_id: "dpl_9", slug: "my-app" })
+    let table = RoutingTable.new()
+    table.rebuild_table([ProjectRoute { slug: "my-app", projectId: "prj_1", activeDeploymentId: .Some("dpl_9"), customHostnames: Vec.new<str>() }])
+    let route = resolve_route(host, app, table)
+    assert route is .Some(r) && r.projectId == "prj_1" && r.deploymentId == .Some("dpl_9")
+    assert resolve_route(preview_host("dpl_old", "my-app", app), app, table) is .None
+    assert resolve_route("my-app.apps.elmo.dev:8787", app, table) is .Some(p) && p.projectId == "prj_1" && p.deploymentId is .None
+    table.cutover_production("my-app", "prj_1", "dpl_10")
+    let fresh = resolve_route(preview_host("dpl_10", "my-app", app), app, table)
+    assert fresh is .Some(f) && f.projectId == "prj_1" && f.deploymentId == .Some("dpl_10")
+    let prod = resolve_route("my-app.apps.elmo.dev", app, table)
+    assert prod is .Some(live) && live.projectId == "prj_1" && live.deploymentId is .None
+}
+
+test "custom domains roundtrip through normalization with ports and case" {
+    let app = "apps.elmo.dev"
+    let table = RoutingTable.new()
+    table.rebuild_table([ProjectRoute { slug: "my-app", projectId: "prj_1", activeDeploymentId: .None, customHostnames: ["Shop.Example.com:443"].to_vec() }])
+    let direct = resolve_route("shop.example.com", app, table)
+    assert direct is .Some(r) && r.projectId == "prj_1" && r.deploymentId is .None
+    let noisy = resolve_route("SHOP.Example.COM:8443", app, table)
+    assert noisy is .Some(n) && n.projectId == "prj_1"
+    assert resolve_route("other.example.com", app, table) is .None
+    assert resolve_route("shop.example.com.evil.net", app, table) is .None
+    table.drop_project("my-app", "prj_1")
+    assert resolve_route("shop.example.com", app, table) is .None
+}
+
+test "materialize resolves worker plus asset segments and fails on missing blobs" {
+    let idx = elmo.artifacts.ArtifactIndex.new()
+    let worker = [104u8, 105].to_vec()
+    let wsha = elmo.auth.encode_hex_sha256(worker.clone())
+    let seg_a = [1u8, 2, 3].to_vec()
+    let seg_b = [4u8, 5].to_vec()
+    let asha = elmo.auth.encode_hex_sha256(seg_a.clone())
+    let bsha = elmo.auth.encode_hex_sha256(seg_b.clone())
+    let .Ok(_) = try idx.ingest_blob("sys-workers-prj_1", wsha.clone(), worker) else { assert false; return }
+    let .Ok(_) = try idx.ingest_blob("sys-assets-prj_1", asha.clone(), seg_a) else { assert false; return }
+    let .Ok(_) = try idx.ingest_blob("sys-assets-prj_1", bsha.clone(), seg_b) else { assert false; return }
+    let pack = elmo.artifacts.ReleasePack {
+        projectId: "prj_1",
+        deploymentId: "dpl_1",
+        releaseRef: "refs/deployments/dpl_1",
+        workerSha256: .Some(wsha.clone()),
+        assetSha256s: [asha.clone(), bsha.clone()].to_vec(),
+        createdAt: 1000,
+    }
+    let .Ok(resolved) = try materialize_pack(idx, pack, "index.js") else { assert false; return }
+    assert resolved.len() == 3
+    assert resolved[0].path == "index.js" && resolved[0].sha256 == wsha && resolved[0].size == 2
+    assert resolved[1].path == "assets/segment-0" && resolved[1].sha256 == asha && resolved[1].size == 3
+    assert resolved[2].path == "assets/segment-1" && resolved[2].sha256 == bsha && resolved[2].size == 2
+    let missing = elmo.artifacts.ReleasePack {
+        projectId: "prj_1",
+        deploymentId: "dpl_9",
+        releaseRef: "refs/deployments/dpl_9",
+        workerSha256: .Some("ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"),
+        assetSha256s: [],
+        createdAt: 1001,
+    }
+    let attempt: Result<Vec<MaterializedFile>, elmo.core.ApiError> = try materialize_pack(idx, missing, "index.js")
+    let failed = match attempt {
+        .Ok(_) => false,
+        .Err(_) => true,
+    }
+    assert failed
+}

@@ -290,11 +290,13 @@ pub fn deploy_phases() -> Vec<str> {
 }
 
 /// The phase prefix to replay for a stored deployment `status`: live deployments replay every
-/// phase, failed deployments replay through `failed`, in-flight deployments through their phase,
-/// and unknown statuses replay just `staging` (the run restarts from the beginning).
+/// phase, failed/canceled deployments replay through their terminal phase, in-flight deployments
+/// through their phase, and unknown statuses replay just `staging` (the run restarts from the
+/// beginning).
 pub fn phases_for_status(status: str) -> Vec<str> {
     if status == "live" { return deploy_phases() }
     if status == "failed" { return ["staging", "migrating", "activating", "failed"].to_vec() }
+    if status == "canceled" { return ["staging", "migrating", "activating", "canceled"].to_vec() }
     let phases = deploy_phases()
     let out: Vec<str> = []
     for phase in phases {
