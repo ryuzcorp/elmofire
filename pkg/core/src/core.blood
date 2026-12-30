@@ -148,13 +148,8 @@ pub fn workers_dev_subdomain(app_domain: str) -> str {
 @derive(std.Json, Eq, Show)
 pub struct ApplicationRouting {
     pub baseDomain: str,
+    pub dedicatedZone: bool = false,
     pub workersDev: WorkersDevRouting,
-}
-
-/// Second-level `application` descriptor the `void` CLI validates
-/// (`application.zoneName` must be a non-empty string).
-@derive(std.Json, Eq, Show)
-pub struct ApplicationInfo {
     pub zoneName: str,
 }
 
@@ -174,7 +169,6 @@ pub fn zone_name(app_domain: str) -> str {
 @derive(std.Json, Eq, Show)
 pub struct DiscoveryDocument {
     pub apiUrl: str,
-    pub application: ApplicationInfo,
     pub applicationDomain: str,
     pub applicationRouting: ApplicationRouting,
     pub authenticationProviders: Vec<str>,
@@ -215,14 +209,15 @@ pub fn PlatformConfig.local() -> PlatformConfig {
 pub fn DiscoveryDocument.from_config(cfg: PlatformConfig) -> DiscoveryDocument {
     DiscoveryDocument {
         apiUrl: cfg.api_url.clone(),
-        application: ApplicationInfo { zoneName: zone_name(cfg.app_domain.clone()) },
         applicationDomain: cfg.app_domain.clone(),
         applicationRouting: ApplicationRouting {
             baseDomain: cfg.app_domain.clone(),
+            dedicatedZone: false,
             workersDev: WorkersDevRouting {
                 installationId: cfg.installation_id.clone(),
                 subdomain: workers_dev_subdomain(cfg.app_domain.clone()),
             },
+            zoneName: zone_name(cfg.app_domain.clone()),
         },
         authenticationProviders: ["oidc", "github"].to_vec(),
         authentication: AuthenticationDiscovery {
