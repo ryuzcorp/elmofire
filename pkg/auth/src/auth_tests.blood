@@ -334,15 +334,9 @@ test "auth store codes exchange once with redirect and pkce locks" {
     assert auth.exchange_code("ef_naked_oauth", "http://127.0.0.1:9/cb", "", 2000) is .Err
 }
 
-test "auth store passkeys enroll, gate login, and rotate sign counts" {
+test "auth store passkeys enroll and rotate sign counts" {
     let auth = AuthStore {}
-    assert auth.passkey_ok("usr_9", "a@b.c", 1000)
     auth.add_passkey("usr_9", PasskeyCredential { credentialId: "cred-1", x: [1u8].to_vec(), y: [2u8].to_vec(), signCount: 7, label: "key", createdAtMs: 1000, lastUsedAtMs: 1000 })
-    assert !auth.passkey_ok("usr_9", "a@b.c", 2000)
-    auth.note_passkey_ok("a@b.c", 2000)
-    assert auth.passkey_ok("usr_9", "a@b.c", 2000)
-    auth.clear_passkey_ok("a@b.c")
-    assert !auth.passkey_ok("usr_9", "a@b.c", 2000)
     let found = auth.find_passkey("usr_9", "cred-1")
     assert found is .Some(c) && c.signCount == 7u64
     assert auth.find_passkey("usr_9", "missing") is .None
@@ -357,6 +351,20 @@ test "auth store passkeys enroll, gate login, and rotate sign counts" {
     assert !auth.update_sign_count("usr_9", "missing", 10, 4000)
     auth.add_passkey("usr_x", PasskeyCredential { credentialId: "zero", x: [1u8].to_vec(), y: [1u8].to_vec(), signCount: 0, label: "", createdAtMs: 1000, lastUsedAtMs: 1000 })
     assert auth.update_sign_count("usr_x", "zero", 0, 4000)
+}
+
+test "auth store enrollment grants are single-use, email-bound, and expiring" {
+    let auth = AuthStore {}
+    assert auth.consume_enroll_grant("ee_bogus", "a@b.c", 2000) is .Err
+    // Seed a grant directly (minting needs OS randomness).
+    auth.enrollGrants.insert(sha256_hex("ee_seed"), EnrollGrant { email: "a@b.c", expiresAtMs: 700_000, used: false })
+    assert auth.consume_enroll_grant("ee_seed", "other@b.c", 2000) is .Err
+    assert auth.consume_enroll_grant("ee_seed", "a@b.c", 700_001) is .Err
+    assert auth.consume_enroll_grant("ee_seed", "a@b.c", 2000) is .Ok
+    assert auth.consume_enroll_grant("ee_seed", "a@b.c", 2000) is .Err
+    // Only the hash is keyed: the plaintext grant never touches the store.
+    assert auth.enrollGrants.lookup("ee_seed") is .None
+    assert auth.enrollGrants.lookup(sha256_hex("ee_seed")) is .Some
 }
 
 test "verify_passkey_es256 validates P-256 signature via blade.oidc" {

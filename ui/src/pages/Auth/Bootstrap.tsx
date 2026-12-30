@@ -35,6 +35,7 @@ const Bootstrap = (props: BootstrapProps) => {
   const bootstrapSecret = atom("");
   const step = atom<"details" | "otp" | "passkey" | "done">("details");
   const otp = atom("");
+  const grant = atom("");
   const busy = atom(false);
   const statusError = atom("");
 
@@ -50,18 +51,27 @@ const Bootstrap = (props: BootstrapProps) => {
       const res = await fetch("/auth/bootstrap", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ email: email() }),
+        body: JSON.stringify({ email: email(), secret: bootstrapSecret() }),
       });
       if (res.status === 403) {
         statusError.set("This instance is already bootstrapped. Sign in instead.");
         return;
       }
-      if (res.status === 429) {
+      if (!res.ok) {
+        statusError.set("Could not start bootstrap. Check the operator email and secret.");
+        return;
+      }
+      const sendRes = await fetch("/auth/otp/send", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ email: email() }),
+      });
+      if (sendRes.status === 429) {
         statusError.set("Too many codes requested. Wait a few minutes and try again.");
         return;
       }
-      if (!res.ok) {
-        statusError.set("Could not start bootstrap. Check the operator email.");
+      if (!sendRes.ok) {
+        statusError.set("Owner session created, but the verification code could not be sent.");
         return;
       }
       step.set("otp");
@@ -75,19 +85,25 @@ const Bootstrap = (props: BootstrapProps) => {
     statusError.set("");
     busy.set(true);
     try {
-      const res = await fetch("/auth/bootstrap/confirm", {
+      const res = await fetch("/auth/otp/verify", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ email: email(), code: otp(), secret: bootstrapSecret() }),
+        body: JSON.stringify({ email: email(), code: otp() }),
       });
-      if (res.status === 403) {
-        statusError.set("Bootstrap rejected: wrong secret or instance already initialized.");
+      if (res.status === 429) {
+        statusError.set("Too many attempts. Request a fresh code and try again.");
         return;
       }
       if (!res.ok) {
         statusError.set("Invalid or expired code.");
         return;
       }
+      const out = await res.json();
+      if (!out.enrollment_token) {
+        statusError.set("Email verified but no enrollment grant was issued. Try again.");
+        return;
+      }
+      grant.set(out.enrollment_token);
       step.set("passkey");
     } finally {
       busy.set(false);
@@ -102,7 +118,7 @@ const Bootstrap = (props: BootstrapProps) => {
       const optRes = await fetch("/auth/passkey/options", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ email: email(), kind: "register" }),
+        body: JSON.stringify({ email: email(), kind: "registration" }),
       });
       if (!optRes.ok) {
         statusError.set("Could not start owner Passkey enrollment.");
@@ -141,11 +157,13 @@ const Bootstrap = (props: BootstrapProps) => {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
-          mode: "registration",
+          kind: "registration",
           email: email(),
+          challenge: opts.challenge,
           credentialId: bufferToB64u(rawId),
           attestationObject: bufferToB64u(attestation.attestationObject),
-          clientDataJSON: bufferToB64u(attestation.clientDataJSON),
+          clientDataJson: bufferToB64u(attestation.clientDataJSON),
+          enrollmentToken: grant(),
         }),
       });
       if (!verifyRes.ok) {

@@ -65,11 +65,37 @@ pub struct PasskeyVerifyInput {
     pub clientDataJson: str,
     pub authData: str = "",
     pub signature: str = "",
+    pub enrollmentToken: str = "",
 }
 
 @derive(std.Json)
-pub struct PasskeyVerifyOutput {
-    pub verified: bool,
+pub struct OtpVerifyOutput {
+    pub enrollment_token: str,
+    pub expires_in: u64 = 600,
+}
+
+@derive(std.Json)
+pub struct PasskeyAddInput {
+    pub challenge: str,
+    pub credentialId: str = "",
+    pub attestationObject: str = "",
+    pub clientDataJson: str,
+    pub enrollmentToken: str = "",
+}
+
+@derive(std.Json)
+pub struct RecoverInput {
+    pub email: str,
+    pub challenge: str,
+    pub credentialId: str = "",
+    pub attestationObject: str = "",
+    pub clientDataJson: str,
+    pub enrollmentToken: str = "",
+}
+
+@derive(std.Json)
+pub struct PasskeyEnrollOutput {
+    pub enrolled: bool,
     pub credentialId: str,
 }
 
@@ -2685,7 +2711,10 @@ pub fn routes(
         })
     })
 
-    r.post("/auth/passkey/verify", { (body: bxum.Json<PasskeyVerifyInput>) -> Result<bxum.Json<PasskeyVerifyOutput>, elmo.core.ApiError> =>
+    // Either factor alone opens a session: a valid Passkey assertion (or
+    // first-time registration) mints the session directly — no second step.
+    // Email OTP alone is the recovery path for lost passkeys.
+    r.post2("/auth/passkey/verify", { (body: bxum.Json<PasskeyVerifyInput>, req: bxum.Request) -> Result<(bxum.extra.PrivateCookieJar, bxum.Json<TokenResponse>), elmo.core.ApiError> =>
         let now = now_ms()
         let email = body.value.email.trim()
         let .Some(issued) = authn.with { mut a => a.consume_webauthn(body.value.challenge.trim(), now) } else {
@@ -2695,7 +2724,12 @@ pub fn routes(
             return .Err(elmo.core.ApiError.new(.Unauthorized, "Passkey challenge was issued for a different email."))
         }
         let kind = body.value.kind.clone()
-        if kind == "registration" {
+        let user = if kind == "registration" {
+            // New keys enroll on email proof only: the caller proves address
+            // ownership with an OTP-issued enrollment grant. Signup and
+            // first-key enrollment mint the session here; replacement keys
+            // for existing accounts go through `/auth/recover` instead.
+            authn.with { mut a => a.consume_enroll_grant(body.value.enrollmentToken.trim(), email.clone(), now) }?
             let .Some(att) = oidc.b64u_decode(body.value.attestationObject.trim()) else {
                 return .Err(elmo.core.ApiError.new(.InvalidRequest, "attestationObject must be base64url."))
             }
@@ -2705,13 +2739,11 @@ pub fn routes(
             let .Some(cred) = elmo.auth.verify_registration(att.view_of(), client.view_of(), issued.challenge.clone(), issued.rpId.clone(), issued.origin.clone()) else {
                 return .Err(elmo.core.ApiError.new(.Unauthorized, "Passkey registration verification failed."))
             }
-            let _ = authn.with { mut a =>
+            authn.with { mut a =>
                 let u = a.find_or_create_user(email.clone(), now)
                 a.add_passkey(u.id.clone(), elmo.auth.PasskeyCredential { credentialId: cred.credentialId.clone(), x: cred.x.clone(), y: cred.y.clone() })
                 u
             }
-            authn.with { mut a => a.note_passkey_ok(email.clone(), now) }
-            .Ok(bxum.Json { value: PasskeyVerifyOutput { verified: true, credentialId: cred.credentialId.clone() } })
         } else {
             let .Some(auth_data) = oidc.b64u_decode(body.value.authData.trim()) else {
                 return .Err(elmo.core.ApiError.new(.InvalidRequest, "authData must be base64url."))
@@ -2728,23 +2760,24 @@ pub fn routes(
             // M3: authentication never creates the account — enroll via the
             // registration ceremony first.
             let found_user = authn.with { mut a => a.lookup_user_by_email(email.clone()) }
-            let user = match found_user {
+            let found = match found_user {
                 .Some(u) => u,
                 .None => return .Err(elmo.core.ApiError.new(.Unauthorized, "No account exists for this email; register a passkey first.")),
             }
-            let .Some(known) = authn.with { mut a => a.find_passkey(user.id.clone(), body.value.credentialId.trim()) } else {
+            let .Some(known) = authn.with { mut a => a.find_passkey(found.id.clone(), body.value.credentialId.trim()) } else {
                 return .Err(elmo.core.ApiError.new(.Unauthorized, "This passkey is not enrolled for the account."))
             }
             let .Some(next_count) = elmo.auth.verify_assertion(auth_data.view_of(), client.view_of(), sig.view_of(), known.x.clone().view_of(), known.y.clone().view_of(), issued.rpId.clone(), issued.challenge.clone(), issued.origin.clone(), false) else {
                 return .Err(elmo.core.ApiError.new(.Unauthorized, "Passkey assertion verification failed."))
             }
-            let counter_ok = authn.with { mut a => a.update_sign_count(user.id.clone(), known.credentialId.clone(), next_count, now) }
+            let counter_ok = authn.with { mut a => a.update_sign_count(found.id.clone(), known.credentialId.clone(), next_count, now) }
             if !counter_ok {
                 return .Err(elmo.core.ApiError.new(.Unauthorized, "Passkey sign counter regressed; this authenticator may be cloned."))
             }
-            authn.with { mut a => a.note_passkey_ok(email.clone(), now) }
-            .Ok(bxum.Json { value: PasskeyVerifyOutput { verified: true, credentialId: known.credentialId.clone() } })
+            found
         }
+        let (jar, token) = mint_session(authn, user, peer_ip(req), "", now, secure_cookies(platform.api_url.clone()))?
+        .Ok((move jar, bxum.Json { value: token }))
     })
 
     r.post2("/auth/otp/send", { (body: bxum.Json<OtpSendInput>, req: bxum.Request) -> Result<(bxum.HeaderMap, bxum.StatusCode), elmo.core.ApiError> =>
@@ -2773,22 +2806,86 @@ pub fn routes(
         }
     })
 
-    r.post2("/auth/otp/verify", { (body: bxum.Json<OtpVerifyInput>, req: bxum.Request) -> Result<(bxum.extra.PrivateCookieJar, bxum.Json<TokenResponse>), elmo.core.ApiError> =>
+    // Email-ownership proof: a valid Email OTP alone never opens a session. It
+    // issues a short-lived, single-use, email-bound enrollment authorization
+    // for a new passkey (signup, logged-in add-key, or logged-out recovery).
+    // Rate limiting, TTL, attempts, and single-use live in `verify_otp`; the
+    // `Retry-After` header on send is untouched.
+    r.post("/auth/otp/verify", { (body: bxum.Json<OtpVerifyInput>) -> Result<bxum.Json<OtpVerifyOutput>, elmo.core.ApiError> =>
         let email = body.value.email.trim()
         let now = now_ms()
         authn.with { mut a => a.verify_otp(email.clone(), body.value.code.trim(), now) }?
-        let user = authn.with { mut a => a.find_or_create_user(email.clone(), now) }
-        let enrolled = authn.with { mut a => a.passkeys.lookup(user.id.clone()) ?? [] }
-        if !enrolled.is_empty() {
-            let step_ok = authn.with { mut a => a.passkey_ok(user.id.clone(), email.clone(), now) }
-            if !step_ok {
-                return .Err(elmo.core.ApiError.new(.Unauthorized, "This account requires its passkey step before Email OTP."))
-            }
-            authn.with { mut a => a.clear_passkey_ok(email.clone()) }
+        let grant = authn.with { mut a => a.issue_enroll_grant(email.clone(), now) }
+        match grant {
+            .Ok(g) => .Ok(bxum.Json { value: OtpVerifyOutput { enrollment_token: g, expires_in: elmo.auth.ENROLL_GRANT_TTL_MS / 1000 } }),
+            .Err(e) => .Err(e),
         }
-        let ip = peer_ip(req)
-        let (jar, token) = mint_session(authn, user, ip, "", now, secure_cookies(platform.api_url.clone()))?
-        .Ok((move jar, bxum.Json { value: token }))
+    })
+
+    // Logged-in add-key: the session plus an OTP-issued enrollment grant for
+    // the session email enroll an additional passkey. No new session is
+    // minted; the caller is already authenticated.
+    r.post2("/auth/passkey/add", { (body: bxum.Json<PasskeyAddInput>, req: bxum.Request) -> Result<bxum.Json<PasskeyEnrollOutput>, elmo.core.ApiError> =>
+        let user = enforce_authed(req.headers, authn, now_ms())?
+        let now = now_ms()
+        let email = user.email.trim()
+        let .Some(issued) = authn.with { mut a => a.consume_webauthn(body.value.challenge.trim(), now) } else {
+            return .Err(elmo.core.ApiError.new(.Unauthorized, "Passkey challenge is unknown, expired, or was already used."))
+        }
+        if issued.kind != "registration" {
+            return .Err(elmo.core.ApiError.new(.InvalidRequest, "This endpoint enrolls new keys; request a registration challenge."))
+        }
+        if issued.email != email {
+            return .Err(elmo.core.ApiError.new(.Unauthorized, "Passkey challenge was issued for a different email."))
+        }
+        authn.with { mut a => a.consume_enroll_grant(body.value.enrollmentToken.trim(), email.clone(), now) }?
+        let .Some(att) = oidc.b64u_decode(body.value.attestationObject.trim()) else {
+            return .Err(elmo.core.ApiError.new(.InvalidRequest, "attestationObject must be base64url."))
+        }
+        let .Some(client) = oidc.b64u_decode(body.value.clientDataJson.trim()) else {
+            return .Err(elmo.core.ApiError.new(.InvalidRequest, "clientDataJson must be base64url."))
+        }
+        let .Some(cred) = elmo.auth.verify_registration(att.view_of(), client.view_of(), issued.challenge.clone(), issued.rpId.clone(), issued.origin.clone()) else {
+            return .Err(elmo.core.ApiError.new(.Unauthorized, "Passkey registration verification failed."))
+        }
+        authn.with { mut a => a.add_passkey(user.id.clone(), elmo.auth.PasskeyCredential { credentialId: cred.credentialId.clone(), x: cred.x.clone(), y: cred.y.clone() }) }
+        .Ok(bxum.Json { value: PasskeyEnrollOutput { enrolled: true, credentialId: cred.credentialId.clone() } })
+    })
+
+    // Logged-out recovery: an OTP-issued enrollment grant plus a fresh
+    // registration ceremony enroll a replacement key for an existing account.
+    // No session is minted here; the user signs in with the new passkey next.
+    r.post("/auth/recover", { (body: bxum.Json<RecoverInput>) -> Result<bxum.Json<PasskeyEnrollOutput>, elmo.core.ApiError> =>
+        let now = now_ms()
+        let email = body.value.email.trim()
+        let .Some(issued) = authn.with { mut a => a.consume_webauthn(body.value.challenge.trim(), now) } else {
+            return .Err(elmo.core.ApiError.new(.Unauthorized, "Passkey challenge is unknown, expired, or was already used."))
+        }
+        if issued.kind != "registration" {
+            return .Err(elmo.core.ApiError.new(.InvalidRequest, "Recovery enrolls a new key; request a registration challenge."))
+        }
+        if issued.email != email {
+            return .Err(elmo.core.ApiError.new(.Unauthorized, "Passkey challenge was issued for a different email."))
+        }
+        authn.with { mut a => a.consume_enroll_grant(body.value.enrollmentToken.trim(), email.clone(), now) }?
+        // Recovery never creates accounts — enroll the replacement key only
+        // when the address already has one.
+        let found_user = authn.with { mut a => a.lookup_user_by_email(email.clone()) }
+        let user = match found_user {
+            .Some(u) => u,
+            .None => return .Err(elmo.core.ApiError.new(.Unauthorized, "No account exists for this email; register a passkey first.")),
+        }
+        let .Some(att) = oidc.b64u_decode(body.value.attestationObject.trim()) else {
+            return .Err(elmo.core.ApiError.new(.InvalidRequest, "attestationObject must be base64url."))
+        }
+        let .Some(client) = oidc.b64u_decode(body.value.clientDataJson.trim()) else {
+            return .Err(elmo.core.ApiError.new(.InvalidRequest, "clientDataJson must be base64url."))
+        }
+        let .Some(cred) = elmo.auth.verify_registration(att.view_of(), client.view_of(), issued.challenge.clone(), issued.rpId.clone(), issued.origin.clone()) else {
+            return .Err(elmo.core.ApiError.new(.Unauthorized, "Passkey registration verification failed."))
+        }
+        authn.with { mut a => a.add_passkey(user.id.clone(), elmo.auth.PasskeyCredential { credentialId: cred.credentialId.clone(), x: cred.x.clone(), y: cred.y.clone() }) }
+        .Ok(bxum.Json { value: PasskeyEnrollOutput { enrolled: true, credentialId: cred.credentialId.clone() } })
     })
 
     r.get0("/auth/bootstrap/status", { =>

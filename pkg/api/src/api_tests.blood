@@ -171,20 +171,32 @@ test "project access denies strangers and heals the first member as owner" {
     }
 }
 
-test "otp verify requires a fresh passkey step for enrolled accounts" {
+test "otp alone never opens a session; grant-backed enrollment does" {
     let authn = std.sync.Mutex.new(elmo.auth.AuthStore {})
     let user = authn.with { mut a => a.find_or_create_user("mfa@elmo.cloud", 1000) }
     authn.with { mut a => a.add_passkey(user.id.clone(), elmo.auth.PasskeyCredential { credentialId: "c", x: [1u8].to_vec(), y: [1u8].to_vec() }) }
-    let gated = authn.with { mut a => a.passkey_ok(user.id.clone(), "mfa@elmo.cloud", 2000) }
-    assert !gated
-    authn.with { mut a => a.note_passkey_ok("mfa@elmo.cloud", 2000) }
-    let open = authn.with { mut a => a.passkey_ok(user.id.clone(), "mfa@elmo.cloud", 2000) }
-    assert open
-    authn.with { mut a => a.clear_passkey_ok("mfa@elmo.cloud") }
-    let closed = authn.with { mut a => a.passkey_ok(user.id.clone(), "mfa@elmo.cloud", 2000) }
-    assert !closed
-    let fresh = authn.with { mut a => a.find_or_create_user("nomfa@elmo.cloud", 2000) }
-    assert authn.with { mut a => a.passkey_ok(fresh.id.clone(), "nomfa@elmo.cloud", 2000) }
+    // Seed a pending OTP directly (code issuance needs OS randomness).
+    authn.with { mut a =>
+        a.otp.insert("mfa@elmo.cloud", elmo.auth.StoredOtp { challenge: elmo.auth.OtpChallenge.new("mfa@elmo.cloud", "123456", 1000), used: false })
+    }
+    assert authn.with { mut a => a.verify_otp("mfa@elmo.cloud", "123456", 2000) } is .Ok
+    // OTP verification alone yields no session: there is nothing to present.
+    assert authn.with { mut a => elmo.auth.AuthStore.valid_session(a, "ef_anything", 2000) } is .None
+    assert authn.with { mut a => elmo.auth.AuthStore.require_user(a, "ef_anything", 2000) } is .Err
+    // OTP -> enrollment grant -> replacement key -> passkey session.
+    authn.with { mut a =>
+        a.enrollGrants.insert(elmo.auth.sha256_hex("ee_recovery"), elmo.auth.EnrollGrant { email: "mfa@elmo.cloud", expiresAtMs: 700_000, used: false })
+    }
+    assert authn.with { mut a => a.consume_enroll_grant("ee_recovery", "mfa@elmo.cloud", 2000) } is .Ok
+    authn.with { mut a => a.add_passkey(user.id.clone(), elmo.auth.PasskeyCredential { credentialId: "c2", x: [2u8].to_vec(), y: [2u8].to_vec() }) }
+    authn.with { mut a => a.create_session(user, "ef_recovered", true, "", "", 2000, 86_400_000) }
+    let session = authn.with { mut a => elmo.auth.AuthStore.valid_session(a, "ef_recovered", 2000) }
+    let .Some(recovered) = session else { assert false; return }
+    let (recovered_user, _) = recovered
+    assert recovered_user.id == user.id
+    assert authn.with { mut a => elmo.auth.AuthStore.require_user(a, "ef_recovered", 2000) } is .Ok
+    // The consumed grant cannot enroll a second key.
+    assert authn.with { mut a => a.consume_enroll_grant("ee_recovery", "mfa@elmo.cloud", 2000) } is .Err
     let _ = std.sync.Mutex.into_inner(move authn)
 }
 

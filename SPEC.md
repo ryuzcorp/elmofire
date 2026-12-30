@@ -36,8 +36,8 @@ VOID_API_URL=https://api.elmo.example.com VOID_TOKEN=ef_... VOID_PROJECT=my-app 
 3. **Artifact-Backed Code & Bundle Storage**: All Worker module bundles, deployment asset segments, and tenant Git repositories are stored using **`blade.artifact`** (`artifacts/<namespace>` `$D1` system objects with atomic single-transaction CAS across `artifact_repos`, `artifact_refs`, and `artifact_blobs`).
 4. **OIDC-Native Workload Identity**: Uses **`blade.oidc`** (P-256 ECDSA, node OIDC issuer, `DeployIdentity`, and federated credential exchange for AWS/GCP/OpenAI/Anthropic) for both tenant workload federation and platform OIDC/GitHub Actions authentication.
 5. **PaaS Authentication (Headless-First, Minimal UI)**:
-   - **1st Factor:** WebAuthn **Passkey** (FIDO2 / ES256).
-   - **2nd Factor:** **Email OTP** (6-digit time-limited code).
+   - **Login credential:** WebAuthn **Passkey** (FIDO2 / ES256) — the sole login credential; a valid assertion alone opens the session.
+   - **Email OTP:** 6-digit time-limited code used only as email-ownership proof for passkey enrollment/rotation — never a login credential.
    - Optional GitHub OAuth & external OIDC connections.
    - Minimal UI built with **Ilha + `coatx` + `@ilha/ui-sdk`** served via an **Inertia.js** protocol layer in `bxum` — strictly limited to auth, passkey enrollment, OTP verification, CLI/OAuth approval, invitations, and first-run bootstrap.
 6. **Single-Node First, Fleet-Ready**: v1 runs on a single node using SQLite (`bsqlite` / BLADE `$D1` + Durable Object SQLite) and local disk under `DATA/`, while keeping all state boundaries compatible with BLADE `fleet` (S3/R2 bucket + LTX replication + peer quorum) for multi-node scale-out.
@@ -172,29 +172,30 @@ elmofire incorporates BLADE's **`oidc`** package (`pkg/oidc`) for cryptographic 
 
 ## 5. Authentication & PaaS Identity Model
 
-### 5.1 Two-Factor Human Authentication
+### 5.1 Passkey Human Authentication
 
-elmofire is designed as a modern PaaS with phishing-resistant, passwordless-by-default authentication:
+elmofire is designed as a modern PaaS with phishing-resistant, passwordless-by-default authentication. The **Passkey is mandatory for login**: a valid WebAuthn assertion alone opens the session. There is no password, and Email OTP alone never logs anyone in.
 
-| Factor | Mechanism | Details |
+| Role | Mechanism | Details |
 |---|---|---|
-| **1st Factor (Primary)** | **WebAuthn Passkey** | FIDO2/WebAuthn resident key (`discoverable credential`) using ES256 (P-256 verified via `blade.oidc.p256_verify`) or Ed25519. Supports multiple passkeys per user (laptop, YubiKey, phone) with sign-count replay detection and RP ID bound to the API origin. |
-| **2nd Factor (Required)** | **Email OTP** | 6-digit CSPRNG numeric code, SHA-256 hashed at rest, 10-minute TTL, max 5 verification attempts per challenge, per-email & per-IP rate limiting. Delivered via `elmofire-email` (SMTP / configured mail transport; logged to stdout in local dev mode). |
+| **Login Credential (Sole)** | **WebAuthn Passkey** | FIDO2/WebAuthn resident key (`discoverable credential`) using ES256 (P-256 verified via `blade.oidc.p256_verify`) or Ed25519. Supports multiple passkeys per user (laptop, YubiKey, phone) with sign-count replay detection and RP ID bound to the API origin. |
+| **Email-Ownership Proof** | **Email OTP** | 6-digit CSPRNG numeric code, SHA-256 hashed at rest, 10-minute TTL, max 5 verification attempts per challenge, per-email & per-IP rate limiting. Delivered via `elmofire-email` (SMTP / configured mail transport; logged to stdout in local dev mode). A valid OTP mints only a short-lived, single-use, email-bound **enrollment authorization** (`ee_...`, 10-minute TTL) that authorizes registering one new passkey — never a session. |
 | **Optional Federation** | **GitHub OAuth / OIDC** | Enabled via platform auth config (`github`, `oidc` login methods). Links GitHub identity for repo access and optionally allows federated sign-in subject to signup allowlist/admission policy. |
 
 **Login Flow:**
 1. User visits `/auth/login` (or is redirected there by `void auth login` / `/oauth/authorize`).
-2. **Step 1 (Passkey)**: User authenticates with Passkey (conditional UI / discoverable credential, or email lookup -> WebAuthn `navigator.credentials.get()`). For new users during onboarding/invitation, user first verifies email via OTP and registers their initial Passkey (`navigator.credentials.create()`).
-3. **Step 2 (Email OTP)**: After Passkey assertion succeeds, `elmofire-api` generates an Email OTP challenge and dispatches the 6-digit code to the user's verified email address.
-4. **Session Issuance**: Upon OTP verification, `elmofire-api` sets an `HttpOnly; Secure; SameSite=Lax` signed session cookie (`bxum.extra.PrivateCookieJar`) and completes any pending CLI callback or OAuth approval.
-5. **Recovery**: Passkey loss recovery requires verified Email OTP + either a pre-generated single-use recovery code or org/platform admin approval, followed by mandatory new Passkey enrollment.
+2. **Passkey**: User authenticates with Passkey (conditional UI / discoverable credential, or email lookup -> WebAuthn `navigator.credentials.get()`). `POST /auth/passkey/verify` checks the assertion (including sign-count replay detection) and immediately mints the session: an `HttpOnly; Secure; SameSite=Lax` signed session cookie (`bxum.extra.PrivateCookieJar`) plus the bearer form of the same token (cookie for browsers, bearer for the CLI), then completes any pending CLI callback or OAuth approval.
+3. **Signup**: For new users during onboarding/invitation, the user first proves email ownership via Email OTP (`POST /auth/otp/send` -> `POST /auth/otp/verify`, which returns the enrollment authorization), then registers their initial Passkey (`navigator.credentials.create()` -> `POST /auth/passkey/verify` with `kind: "registration"` + the grant), which enrolls the key and mints the first session.
+4. **Lost passkey / add key**: The user proves email ownership via Email OTP to obtain an enrollment authorization, then enrolls a new key with a WebAuthn registration ceremony: logged-out users call `POST /auth/recover` (existing accounts only — recovery never creates accounts, and mints no session; the user signs in with the new passkey next), while signed-in users enroll additional keys via `POST /auth/passkey/add` (session + grant, no new session minted).
+
+**Security tradeoff (by design):** whoever can read the mailbox can enroll a replacement passkey and take over the account. Email takeover equals account takeover. There are no pre-generated recovery codes and no admin-override login: the mailbox is the root of trust for key rotation, and rotation always requires a fresh WebAuthn ceremony — a grant alone never authenticates.
 
 ### 5.2 Void CLI & Programmatic Authentication
 
 - **Interactive CLI Login (`void auth login`)**:
   1. CLI fetches `GET /.well-known/void-platform` to discover `apiUrl` and enabled `authentication.methods`.
   2. CLI starts a local loopback callback server and opens `<apiUrl>/auth/login?redirect_uri=...&state=...&code_challenge=...` (or `/oauth/authorize` PKCE flow).
-  3. User completes Passkey + Email OTP in the minimal Inertia UI and clicks **Approve CLI Access** (`/oauth/approve` or `/auth/link/confirm`).
+  3. User completes Passkey sign-in in the minimal Inertia UI and clicks **Approve CLI Access** (`/oauth/approve` or `/auth/link/confirm`).
   4. CLI exchanges the authorization code via `POST /auth/exchange` or `POST /oauth/token` (or `POST /auth/cli/token`) to obtain a scoped bearer token.
 - **Headless CI/CD (`VOID_TOKEN`)**:
   - Project-scoped tokens (`POST /projects/:projectId/tokens`) with fine-grained scopes (`deploy`, `secrets:read`, `secrets:write`, `logs:read`, `admin`) and expiration/renewal (`POST /projects/:projectId/tokens/:credentialId/renew`).
@@ -214,8 +215,8 @@ elmofire intentionally avoids shipping a full web dashboard in v1. All project m
 | Route | Inertia Component | Purpose |
 |---|---|---|
 | `/setup` | `Auth/Bootstrap` | First-run platform initialization (bootstrap secret -> owner email -> OTP -> Passkey enrollment). |
-| `/auth/login` | `Auth/Login` | 2-step PaaS sign-in: Passkey assertion (1st factor) -> Email OTP verification (2nd factor), plus optional GitHub OAuth button. |
-| `/auth/register` | `Auth/Register` | Invite-gated or allowlisted signup: Email -> Email OTP -> Passkey registration. |
+| `/auth/login` | `Auth/Login` | Passkey-only PaaS sign-in, plus optional GitHub OAuth button. Lost passkeys recover through an in-page Email OTP -> replacement-key enrollment flow. |
+| `/auth/register` | `Auth/Register` | Invite-gated or allowlisted signup: Email -> Email OTP (enrollment grant) -> Passkey registration. |
 | `/auth/link` & `/oauth/authorize` | `Auth/CliApprove` | Displays requesting CLI/OAuth client, requested scopes, and Approve/Deny actions (`POST /auth/link/confirm`, `POST /oauth/approve`). |
 | `/invite` | `Auth/InviteAccept` | Displays project/org invitation details and accepts/declines after authentication. |
 | `/email/destinations/confirm` | `Auth/EmailConfirm` | Confirms a project email destination address. |
@@ -268,11 +269,13 @@ Standard platform error codes supported:
 
 | Method | Path | Description |
 |---|---|---|
-| `GET` | `/auth/login` | Inertia Passkey + Email OTP login page (supports CLI `redirect_uri` & `state`). |
+| `GET` | `/auth/login` | Inertia Passkey login page (supports CLI `redirect_uri` & `state`). |
 | `POST` | `/auth/passkey/options` | Issues WebAuthn assertion/registration challenge (`AuthChallengeStore` DO). |
-| `POST` | `/auth/passkey/verify` | Verifies P-256/Ed25519 WebAuthn assertion, advances session to Email OTP step. |
+| `POST` | `/auth/passkey/verify` | Verifies P-256/Ed25519 WebAuthn assertion (or registration + OTP-issued enrollment grant) and mints the session directly. |
+| `POST` | `/auth/passkey/add` | Enrolls an additional passkey for the signed-in user (session + OTP-issued enrollment grant); mints no session. |
+| `POST` | `/auth/recover` | Enrolls a replacement passkey for an existing account (OTP-issued enrollment grant + registration ceremony); mints no session. |
 | `POST` | `/auth/otp/send` | Sends 6-digit Email OTP (rate-limited). |
-| `POST` | `/auth/otp/verify` | Verifies Email OTP and finalizes authenticated session. |
+| `POST` | `/auth/otp/verify` | Verifies Email OTP and returns a short-lived, single-use, email-bound enrollment authorization — never a session. |
 | `GET` | `/auth/callback` | External OAuth (GitHub / OIDC) callback. |
 | `GET` / `POST` | `/auth/link`, `/auth/link/confirm` | CLI browser approval & account linking. |
 | `POST` | `/auth/exchange` | Exchanges CLI auth code for bearer token. |
@@ -434,7 +437,7 @@ All tables live in the control plane SQLite database (WAL mode, `foreign_keys = 
 - **Identity & Auth**:
   - `users (id, email, email_verified_at, display_name, role, status, created_at)`
   - `passkey_credentials (id, user_id, credential_id_b64u, public_key_cose, alg, sign_count, transports, label, created_at, last_used_at)`
-  - `sessions (id, user_id, token_hash, mfa_verified_at, ip, user_agent, expires_at, revoked_at)`
+  - `sessions (id, user_id, token_hash, passkey_verified_at, otp_verified_at, ip, user_agent, expires_at, revoked_at)`
   - `oauth_identities (id, user_id, provider, connection_id, subject, login, email, created_at)`
   - `oauth_clients (id, name, redirect_uris_json, scopes_json, created_at)`
   - `oauth_tokens (id, client_id, user_id, token_hash, refresh_hash, scopes_json, expires_at, revoked_at)`
@@ -497,7 +500,7 @@ All tables live in the control plane SQLite database (WAL mode, `foreign_keys = 
 │   │   ├── layouts/AuthLayout.tsx
 │   │   └── pages/
 │   │       ├── Bootstrap.tsx
-│   │       ├── Login.tsx        # Passkey (1st factor) + Email OTP (2nd factor)
+│   │       ├── Login.tsx        # Passkey-only sign-in + lost-passkey email recovery
 │   │       ├── Register.tsx
 │   │       ├── CliApprove.tsx
 │   │       ├── InviteAccept.tsx
@@ -540,7 +543,7 @@ v1 runs on a single node (SQLite + local disk), but every boundary is designed s
 | Milestone | Scope | Exit Criteria |
 |---|---|---|
 | **M0 — Skeleton & Stack Wiring** | Initialize `~/Developer/elmo` Blood workspace (`blade`, `bxum`, `bsqlite`), `elmofire-api` Blood Worker entrypoint, `migrations/`, `pkg/inertia`, and `ui/` (`@ilha/` + `coatx` + `@ilha/ui-sdk`). | `blood test` passes; `GET /health` & `GET /.well-known/void-platform` respond; Inertia shell renders `Auth/Bootstrap` with `coatx` styling. |
-| **M1 — PaaS Auth & CLI Login** | Implement Passkey (1st factor via `blade.oidc` P-256) + Email OTP (2nd factor), `/setup` bootstrap, `/auth/*`, `/oauth/*`, `/me`, `project_tokens`, and `POST /auth/github-oidc`. | `VOID_API_URL=... npx void connect <url>` and `npx void auth login` succeed end-to-end in a browser with Passkey + Email OTP; `VOID_TOKEN` works headlessly. |
+| **M1 — PaaS Auth & CLI Login** | Implement Passkey login (via `blade.oidc` P-256) + Email OTP as enrollment proof, `/setup` bootstrap, `/auth/*`, `/oauth/*`, `/me`, `project_tokens`, and `POST /auth/github-oidc`. | `VOID_API_URL=... npx void connect <url>` and `npx void auth login` succeed end-to-end in a browser with a Passkey; `VOID_TOKEN` works headlessly. |
 | **M2 — Core Deploy Loop & `blade.artifact`** | Implement `/projects/*`, `blade.artifact` worker module store & asset segment ingest, preflight, `POST /projects/:id/deploy`, SSE deployment events, rollback, and `elmofire-edge` subdomain routing. | `npx void deploy` builds and deploys a full-stack Void app (Worker + static assets) to elmofire; `<slug>.<app-domain>` serves live traffic; `npx void rollback` restores prior release. |
 | **M3 — Full BLADE Bindings & Observability** | Wire D1 + migrations, KV, R2, Durable Objects, Queues, Cron (`CronScheduler`), Workflows, Service bindings, Secrets (`ProjectSecret`), Custom Domains (DCV), and `elmofire-tail` logs/requests/analytics. | Deployed Void apps using D1, KV, R2, DOs, Queues, Cron, Workflows, and Secrets pass E2E tests; `npx void logs` streams live runtime logs. |
 | **M4 — GitHub Builds, AI Proxy, OIDC Federation & Email** | Implement GitHub OAuth + `/webhooks/github` + jailed `elmofire-builder`, `elmofire-proxy` (`env.AI.run()` + ISR revalidate), `blade.oidc` federated credentials, and `elmofire-email` gateway. | Git push triggers jailed remote build & auto-deploy; tenant Worker calls `env.AI.run()`, OIDC-federated cloud APIs, and inbound/outbound email. |

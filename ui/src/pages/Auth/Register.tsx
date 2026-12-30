@@ -30,6 +30,7 @@ const Register = () => {
   const displayName = atom("");
   const step = atom<"details" | "otp" | "passkey" | "done">("details");
   const otp = atom("");
+  const grant = atom("");
   const busy = atom(false);
   const statusError = atom("");
 
@@ -79,6 +80,12 @@ const Register = () => {
         statusError.set("Invalid or expired 6-digit code.");
         return;
       }
+      const out = await res.json();
+      if (!out.enrollment_token) {
+        statusError.set("Email verified but no enrollment grant was issued. Try again.");
+        return;
+      }
+      grant.set(out.enrollment_token);
       step.set("passkey");
     } finally {
       busy.set(false);
@@ -93,7 +100,7 @@ const Register = () => {
       const optRes = await fetch("/auth/passkey/options", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ email: email(), kind: "register" }),
+        body: JSON.stringify({ email: email(), kind: "registration" }),
       });
       if (!optRes.ok) {
         statusError.set("Could not start Passkey enrollment. Verify your email first.");
@@ -132,11 +139,13 @@ const Register = () => {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
-          mode: "registration",
+          kind: "registration",
           email: email(),
+          challenge: opts.challenge,
           credentialId: bufferToB64u(rawId),
           attestationObject: bufferToB64u(attestation.attestationObject),
-          clientDataJSON: bufferToB64u(attestation.clientDataJSON),
+          clientDataJson: bufferToB64u(attestation.clientDataJSON),
+          enrollmentToken: grant(),
         }),
       });
       if (!verifyRes.ok) {

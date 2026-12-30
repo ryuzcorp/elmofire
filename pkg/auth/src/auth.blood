@@ -74,6 +74,16 @@ pub fn constant_time_eq(a: str, b: str) -> bool {
     diff == 0
 }
 
+/// Short-lived, single-use, email-bound authorization to enroll a new passkey.
+/// Issued by Email OTP verification; consumed by passkey registration
+/// (signup, logged-in add-key, logged-out recovery). Never a session.
+@derive(std.Json, Eq, Show)
+pub struct EnrollGrant {
+    pub email: str,
+    pub expiresAtMs: u64,
+    pub used: bool = false,
+}
+
 @derive(std.Json, Eq, Show)
 pub struct OtpChallenge {
     pub email: str,
@@ -131,9 +141,15 @@ pub const CLI_TOKEN_TTL_MS: u64 = 2_592_000_000
 pub const OTP_MAX_SENDS_PER_WINDOW: u64 = 5
 pub const OTP_SEND_WINDOW_MS: u64 = 600_000
 pub const OTP_MAX_SENDS_PER_WINDOW_IP: u64 = 20
+
+/// Lifetime of an OTP-issued enrollment authorization: just long enough to
+/// complete a WebAuthn registration ceremony.
+pub const ENROLL_GRANT_TTL_MS: u64 = 600_000
+
+/// Prefix distinguishing enrollment authorizations from session/CLI tokens.
+pub const ENROLL_TOKEN_PREFIX: str = "ee_"
 pub const WEBAUTHN_TTL_MS: u64 = 300_000
 pub const CLI_CODE_TTL_MS: u64 = 600_000
-pub const PASSKEY_OK_TTL_MS: u64 = 300_000
 
 /// Name of the encrypted session cookie (`HttpOnly`, `Secure`, `SameSite=Lax`).
 pub const SESSION_COOKIE: str = "elmo_session"
@@ -191,7 +207,7 @@ pub fn bearer_token(header_value: str) -> Option<str> {
     .Some(token)
 }
 
-/// Paths that require a fully authenticated (MFA-verified) session or bearer token.
+/// Paths that require a fully authenticated (passkey-verified) session or bearer token.
 pub fn protected_path(path: str) -> bool {
     path == "/me" || path.starts_with("/me/") || path == "/projects" || path.starts_with("/projects/") || path == "/oauth/approve" || path == "/oauth/userinfo" || path == "/auth/link/confirm" || path == "/auth/cli/token"
 }
@@ -707,9 +723,9 @@ pub struct AuthStore {
     pub usersByEmail: Map<str, str> = Map.new<str, str>(),
     pub sessions: Map<str, SessionRecord> = Map.new<str, SessionRecord>(),
     pub passkeys: Map<str, Vec<PasskeyCredential>> = Map.new<str, Vec<PasskeyCredential>>(),
-    pub passkeyOk: Map<str, u64> = Map.new<str, u64>(),
     pub otp: Map<str, StoredOtp> = Map.new<str, StoredOtp>(),
     pub otpSends: Vec<OtpSendEntry> = [],
+    pub enrollGrants: Map<str, EnrollGrant> = Map.new<str, EnrollGrant>(),
     pub webauthn: Map<str, WebauthnChallenge> = Map.new<str, WebauthnChallenge>(),
     pub codes: Map<str, CliAuthCode> = Map.new<str, CliAuthCode>(),
     pub cookieSecret: Vec<u8> = [],
@@ -787,14 +803,14 @@ pub fn AuthStore.valid_session(auth: AuthStore, token: str, now_ms: u64) -> Opti
     .Some((user, session))
 }
 
-/// The MFA-verified user for `token`, or the 401 callers turn into the Void envelope.
+/// The passkey-verified user for `token`, or the 401 callers turn into the Void envelope.
 pub fn AuthStore.require_user(auth: AuthStore, token: str, now_ms: u64) -> Result<AuthUser, elmo.core.ApiError> {
     let .Some(found) = auth.valid_session(token, now_ms) else {
         return .Err(elmo.core.ApiError.new(.Unauthorized, "Valid authentication is required for this endpoint."))
     }
     let (user, session) = found
     if !session.mfaVerified {
-        return .Err(elmo.core.ApiError.new(.Unauthorized, "Second-factor verification is required for this endpoint."))
+        return .Err(elmo.core.ApiError.new(.Unauthorized, "A verified Passkey session is required for this endpoint."))
     }
     .Ok(user)
 }
@@ -926,6 +942,40 @@ pub fn AuthStore.verify_otp(mut auth: AuthStore, email: str, code: str, now_ms: 
     .Ok(())
 }
 
+/// Mints an `ee_`-prefixed enrollment authorization for `email` after its
+/// Email OTP was verified. The plaintext grant is returned for delivery; only
+/// its hash touches the store. Fails closed when the OS RNG is unavailable.
+pub fn AuthStore.issue_enroll_grant(mut auth: AuthStore, email: str, now_ms: u64) -> Result<str, elmo.core.ApiError> needs { std.sys.Random } {
+    let raw = match try std.sys.Random.bytes(32) {
+        .Ok(raw) => raw,
+        .Err(_) => return .Err(elmo.core.ApiError.new(.InternalError, "System random number generator is unavailable.")),
+    }
+    let token = "${ENROLL_TOKEN_PREFIX}${encode_challenge(raw)}"
+    auth.enrollGrants.insert(sha256_hex(token), EnrollGrant { email: email.trim(), expiresAtMs: now_ms + ENROLL_GRANT_TTL_MS, used: false })
+    .Ok(token)
+}
+
+/// Consumes an enrollment authorization exactly once. Rejects unknown,
+/// reused, or expired grants and grants issued for a different email, so a
+/// grant only ever enrolls a key for its own verified address.
+pub fn AuthStore.consume_enroll_grant(mut auth: AuthStore, token: str, email: str, now_ms: u64) -> Result<(), elmo.core.ApiError> {
+    let key = sha256_hex(token.trim())
+    let .Some(grant) = auth.enrollGrants.lookup(key.clone()) else {
+        return .Err(elmo.core.ApiError.new(.Unauthorized, "Passkey enrollment requires a verified Email OTP grant for this address."))
+    }
+    if grant.used {
+        return .Err(elmo.core.ApiError.new(.Unauthorized, "This enrollment grant was already used. Verify Email OTP again."))
+    }
+    if now_ms > grant.expiresAtMs {
+        return .Err(elmo.core.ApiError.new(.Unauthorized, "This enrollment grant has expired. Verify Email OTP again."))
+    }
+    if grant.email != email.trim() {
+        return .Err(elmo.core.ApiError.new(.Unauthorized, "This enrollment grant was issued for a different email."))
+    }
+    auth.enrollGrants.insert(key.clone(), EnrollGrant { used: true, ..grant })
+    .Ok(())
+}
+
 /// Issues a single-use WebAuthn ceremony challenge bound to email, kind, RP, and origin.
 /// Fails closed when the OS RNG is unavailable (M2).
 pub fn AuthStore.issue_webauthn(mut auth: AuthStore, email: str, kind: str, rp_id: str, origin: str, now_ms: u64) -> WebauthnChallenge needs { std.sys.Random } fails { elmo.core.ApiError } {
@@ -955,28 +1005,6 @@ pub fn AuthStore.consume_webauthn(mut auth: AuthStore, challenge: str, now_ms: u
     }
     auth.webauthn.insert(challenge.clone(), WebauthnChallenge { used: true, ..rec.clone() })
     .Some(rec)
-}
-
-/// Marks `email` as passkey-verified for the next few minutes (login step 1).
-pub fn AuthStore.note_passkey_ok(mut auth: AuthStore, email: str, now_ms: u64) {
-    auth.passkeyOk.insert(email.trim(), now_ms + PASSKEY_OK_TTL_MS)
-}
-
-/// Whether `email` completed the passkey step recently (or has no credential yet).
-pub fn AuthStore.passkey_ok(auth: AuthStore, user_id: str, email: str, now_ms: u64) -> bool {
-    if !(auth.passkeys.lookup(user_id.clone()) ?? []).is_empty() {
-        match auth.passkeyOk.lookup(email.trim()) {
-            .Some(exp) => now_ms <= exp,
-            .None => false,
-        }
-    } else {
-        true
-    }
-}
-
-/// Clears a consumed passkey approval.
-pub fn AuthStore.clear_passkey_ok(mut auth: AuthStore, email: str) {
-    auth.passkeyOk.insert(email.trim(), 0)
 }
 
 /// Enrolls (or replaces) a verified credential for `user_id`.
@@ -1098,7 +1126,7 @@ pub fn AuthStore.exchange_code(mut auth: AuthStore, code: str, redirect_uri: str
     .Ok((rec.userId.clone(), rec.scope.clone()))
 }
 
-/// The live MFA-verified user for a bearer token or session cookie value.
+/// The live passkey-verified user for a bearer token or session cookie value.
 pub fn AuthStore.check_token(auth: AuthStore, token: str, now_ms: u64) -> Option<AuthUser> {
     match auth.require_user(token, now_ms) {
         .Ok(user) => .Some(user),
