@@ -1,0 +1,12 @@
+/// `elmo.coordinators`: Stateful Blood Durable Objects running inside BLADE cells for `elmofire-api`.
+Package {
+    name: "elmo.coordinators"
+    src: "src"
+    caps: [.Clock, .Fs, .Net, .Random, .Scheduler, .Stdio]
+    deps: [
+        Dep { name: "worker", source: .Git { url: "https://github.com/ryuzcorp/blade.git", tag: "v0.1.0-beta.8", path: "pkg/worker" }, caps: [.Clock, .Fs, .Net, .Random, .Scheduler, .Stdio], allow_ffi: true }
+        Dep { name: "bxum", source: .Git { url: "https://github.com/ryuzcorp/bxum.git", tag: "v0.7.0", path: "pkg/bxum" }, caps: [.Fs, .Net, .Scheduler] }
+        Dep { name: "elmo.core", caps: [.Fs, .Net, .Scheduler] }
+        Dep { name: "elmo.builder", caps: [] }
+    ]
+}

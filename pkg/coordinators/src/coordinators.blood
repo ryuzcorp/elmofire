@@ -1,0 +1,1193 @@
+/// Durable Object coordinators matching `wrangler.json` (`AuthChallengeStore`, `CronScheduler`,
+/// `UsageCounter`, `BuildManager`, `BuildScheduler`, `ProjectSecret`, `ManagedWorkflowControl`).
+namespace elmo.coordinators
+
+pub struct AuthChallengeStore { state: worker.State, issued: u64 }
+pub fn AuthChallengeStore.new(state: worker.State) -> AuthChallengeStore { AuthChallengeStore { state, issued: 0 } }
+
+/// Lifetimes and issuance limits, mirroring `elmo.auth` for single-node parity.
+priv const AUTH_WEBAUTHN_TTL_MS: u64 = 300_000
+priv const AUTH_OTP_TTL_MS: u64 = 600_000
+priv const AUTH_CODE_TTL_MS: u64 = 600_000
+priv const AUTH_MAX_OTP_ATTEMPTS: u64 = 5
+priv const AUTH_MAX_SENDS_PER_WINDOW: u64 = 5
+priv const AUTH_MAX_SENDS_PER_WINDOW_IP: u64 = 20
+priv const AUTH_SEND_WINDOW_MS: u64 = 600_000
+
+/// An outstanding WebAuthn ceremony challenge (single-use, short TTL).
+@derive(std.Json, Eq, Show)
+pub struct StoredChallenge {
+    pub email: str,
+    pub kind: str,
+    pub rpId: str,
+    pub origin: str,
+    pub expiresAtMs: u64,
+    pub used: bool = false,
+}
+
+/// An issued Email OTP (code hashed with SHA-256; single-use).
+@derive(std.Json, Eq, Show)
+pub struct StoredOtp {
+    pub codeHash: str,
+    pub expiresAtMs: u64,
+    pub attempts: u64 = 0,
+    pub used: bool = false,
+}
+
+/// Delivery timestamps backing the sliding-window send gate.
+@derive(std.Json, Eq, Show)
+pub struct SendLog {
+    pub times: Vec<u64> = [],
+}
+
+/// A CLI/OAuth authorization code: single-use, PKCE-bound, redirect-locked.
+@derive(std.Json, Eq, Show)
+pub struct StoredCode {
+    pub userId: str,
+    pub scope: str,
+    pub redirectUri: str,
+    pub challenge: str = "",
+    pub method: str = "S256",
+    pub kind: str = "oauth",
+    pub expiresAtMs: u64,
+    pub used: bool = false,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct ChallengeIssueInput {
+    pub email: str,
+    pub kind: str,
+    pub rpId: str,
+    pub origin: str,
+    pub ttlMs: u64 = 0,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct ChallengeIssueOutput {
+    pub challenge: str,
+    pub expiresAtMs: u64,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct ChallengeConsumeInput {
+    pub challenge: str,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct ChallengeConsumeOutput {
+    pub found: bool,
+    pub email: str = "",
+    pub kind: str = "",
+    pub rpId: str = "",
+    pub origin: str = "",
+}
+
+@derive(std.Json, Eq, Show)
+pub struct OtpIssueInput {
+    pub email: str,
+    pub ip: str = "",
+}
+
+@derive(std.Json, Eq, Show)
+pub struct OtpIssueOutput {
+    pub allowed: bool,
+    pub code: str = "",
+    pub expiresAtMs: u64 = 0,
+    pub retryAfterS: u64 = 0,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct OtpVerifyInput {
+    pub email: str,
+    pub code: str,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct OtpVerifyOutput {
+    pub ok: bool,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct CodeIssueInput {
+    pub userId: str,
+    pub scope: str,
+    pub redirectUri: str = "",
+    pub challenge: str = "",
+    pub method: str = "S256",
+    pub kind: str = "oauth",
+    pub ttlMs: u64 = 0,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct CodeIssueOutput {
+    pub code: str,
+    pub expiresAtMs: u64,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct CodeExchangeInput {
+    pub code: str,
+    pub redirectUri: str = "",
+    pub verifier: str = "",
+}
+
+@derive(std.Json, Eq, Show)
+pub struct CodeExchangeOutput {
+    pub found: bool,
+    pub userId: str = "",
+    pub scope: str = "",
+}
+
+priv fn auth_key(prefix: str, id: str) -> str {
+    "auth:${prefix}:${id}"
+}
+
+/// Unpadded base64url, matching `oidc.b64u_encode` without the extra dependency.
+priv fn auth_b64u(data: [u8]) -> str {
+    std.enc.base64_str(data, .UrlNoPad)
+}
+
+priv fn auth_sha_hex(input: str) -> str {
+    std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(input).view_of()))
+}
+
+priv fn auth_random_bytes(len: u64) -> Vec<u8> needs { std.sys.Random } {
+    (try std.sys.Random.bytes(len)).ok() ?? Vec.filled<u8>(len, 0)
+}
+
+priv fn auth_otp_code() -> str needs { std.sys.Random } {
+    let raw = auth_random_bytes(8)
+    let n: u64 = 0
+    let b: u64 = 0
+    while b < raw.len() {
+        n = n * 256 + raw[b].to_u64()
+        b += 1
+    }
+    let code = n % 1_000_000
+    let text = "$code"
+    let out = ""
+    let p: u64 = 0
+    while p < 6 - text.len() {
+        out.push("0")
+        p += 1
+    }
+    out.push(text)
+    out
+}
+
+/// Constant-time ASCII comparison for OTP hashes (same shape as `elmo.auth`).
+priv fn auth_ct_eq(a: str, b: str) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    let diff: u8 = 0
+    let i: u64 = 0
+    while i < a.len() {
+        diff = diff | (a.byte(i) ^ b.byte(i))
+        i += 1
+    }
+    diff == 0
+}
+
+/// S256 PKCE check against a stored challenge.
+priv fn auth_pkce_ok(verifier: str, challenge: str) -> bool {
+    auth_ct_eq(auth_b64u(std.crypto.sha256(std.bytes.of_str(verifier).view_of())), challenge.trim())
+}
+
+/// Sliding-window gate: `.Ok(())` when another send may go out, otherwise the
+/// caller-visible `retry_after_s`.
+priv fn auth_send_gate(times: Vec<u64>, now_ms: u64, max: u64) -> Result<(), u64> {
+    let cutoff = if now_ms > AUTH_SEND_WINDOW_MS { now_ms - AUTH_SEND_WINDOW_MS } else { 0 }
+    let sends: u64 = 0
+    let oldest = now_ms
+    let i: u64 = 0
+    while i < times.len() {
+        if times[i] >= cutoff {
+            sends += 1
+            if times[i] < oldest {
+                oldest = times[i]
+            }
+        }
+        i += 1
+    }
+    if sends >= max {
+        let retry = if now_ms > oldest { (AUTH_SEND_WINDOW_MS - (now_ms - oldest)) / 1000 + 1 } else { 1 }
+        return .Err(retry)
+    }
+    .Ok(())
+}
+
+priv fn auth_prune_times(times: Vec<u64>, now_ms: u64) -> Vec<u64> {
+    let cutoff = if now_ms > AUTH_SEND_WINDOW_MS { now_ms - AUTH_SEND_WINDOW_MS } else { 0 }
+    let kept: Vec<u64> = []
+    let i: u64 = 0
+    while i < times.len() {
+        if times[i] >= cutoff {
+            kept.push(times[i])
+        }
+        i += 1
+    }
+    kept
+}
+
+priv fn auth_get_text(state: worker.State, key: str) -> Option<str> needs { worker.Host } fails { worker.Error } {
+    let stored = state.get(key)?
+    let .Some(v) = stored else { return .None }
+    v.as_text()
+}
+
+priv fn auth_put_json(state: worker.State, key: str, json: str) -> () needs { worker.Host } fails { worker.Error } {
+    state.put(key, worker.Value.text(json))?
+}
+
+priv fn auth_load_challenge(state: worker.State, challenge: str) -> Option<StoredChallenge> needs { worker.Host } fails { worker.Error } {
+    let stored = auth_get_text(state, auth_key("challenge", challenge))?
+    let .Some(text) = stored else { return .None }
+    (try std.json.decode<StoredChallenge>(text)).ok()
+}
+
+priv fn auth_load_otp(state: worker.State, email: str) -> Option<StoredOtp> needs { worker.Host } fails { worker.Error } {
+    let stored = auth_get_text(state, auth_key("otp", email))?
+    let .Some(text) = stored else { return .None }
+    (try std.json.decode<StoredOtp>(text)).ok()
+}
+
+priv fn auth_load_code(state: worker.State, code_hash: str) -> Option<StoredCode> needs { worker.Host } fails { worker.Error } {
+    let stored = auth_get_text(state, auth_key("code", code_hash))?
+    let .Some(text) = stored else { return .None }
+    (try std.json.decode<StoredCode>(text)).ok()
+}
+
+priv fn auth_load_log(state: worker.State, scope: str, id: str) -> SendLog needs { worker.Host } fails { worker.Error } {
+    let stored = auth_get_text(state, auth_key("sends", "${scope}:${id}"))?
+    let .Some(text) = stored else { return SendLog {} }
+    (try std.json.decode<SendLog>(text)).ok() ?? SendLog {}
+}
+
+priv fn auth_store_log(state: worker.State, scope: str, id: str, log: SendLog) -> () needs { worker.Host } fails { worker.Error } {
+    auth_put_json(state, auth_key("sends", "${scope}:${id}"), std.json.encode(log))?
+}
+
+pub struct CronScheduler { state: worker.State, ticks: u64 }
+pub fn CronScheduler.new(state: worker.State) -> CronScheduler { CronScheduler { state, ticks: 0 } }
+
+/// Per-scope metered counters (`org:<id>:<metric>`, `project:<id>:<metric>`)
+/// with plan-limit enforcement. `requests` preserves the original counter.
+pub struct UsageCounter { state: worker.State, requests: u64, ledger: UsageLedger }
+pub fn UsageCounter.new(state: worker.State) -> UsageCounter { UsageCounter { state, requests: 0, ledger: UsageLedger.new() } }
+
+/// Pure usage ledger shared by the `UsageCounter` DO and unit tests.
+pub struct UsageLedger { metered: Map<str, u64> }
+pub fn UsageLedger.new() -> UsageLedger { UsageLedger { metered: Map.new<str, u64>() } }
+
+/// Plan quota ceilings enforced by `UsageCounter.record_metered`.
+@derive(std.Json, Eq, Show)
+pub struct PlanLimits {
+    pub requests: u64,
+    pub cpuMs: u64,
+    pub storageBytes: u64,
+    pub aiTokens: u64,
+}
+
+pub fn PlanLimits.free() -> PlanLimits {
+    PlanLimits { requests: 100_000, cpuMs: 3_600_000, storageBytes: 1_073_741_824, aiTokens: 100_000 }
+}
+
+pub fn PlanLimits.pro() -> PlanLimits {
+    PlanLimits { requests: 10_000_000, cpuMs: 360_000_000, storageBytes: 107_374_182_400, aiTokens: 10_000_000 }
+}
+
+priv fn meter_key(scope: str, id: str, metric: str) -> str {
+    "${scope}:${id}:${metric}"
+}
+
+@derive(std.Json, Eq, Show)
+pub struct MeterOutcome {
+    pub total: u64,
+    pub overQuota: bool,
+}
+
+/// Adds `value` to a metered counter; `overQuota` is true once the total
+/// reaches the matching plan ceiling (the caller then rejects with 429).
+pub fn UsageLedger.record_metered(mut ledger: UsageLedger, scope: str, id: str, metric: str, value: u64, limits: PlanLimits) -> MeterOutcome {
+    let key = meter_key(scope, id, metric)
+    let total = (ledger.metered.lookup(key) ?? 0) + value
+    ledger.metered.insert(key, total)
+    let ceiling = if metric == "cpu_ms" {
+        limits.cpuMs
+    } else if metric == "storage_bytes" {
+        limits.storageBytes
+    } else if metric == "ai_tokens" {
+        limits.aiTokens
+    } else {
+        limits.requests
+    }
+    MeterOutcome { total, overQuota: total >= ceiling }
+}
+
+pub fn UsageLedger.metered_total(ledger: UsageLedger, scope: str, id: str, metric: str) -> u64 {
+    ledger.metered.lookup(meter_key(scope, id, metric)) ?? 0
+}
+
+pub struct BuildManager { state: worker.State, store: BuildStore }
+pub fn BuildManager.new(state: worker.State) -> BuildManager { BuildManager { state, store: BuildStore.new() } }
+
+/// Pure build registry + log chunks shared by the `BuildManager` DO and tests.
+pub struct BuildStore {
+    builds: Map<str, elmo.builder.BuildJob>,
+    logs: Map<str, Vec<elmo.builder.BuildLogChunk>>,
+}
+
+pub fn BuildStore.new() -> BuildStore {
+    BuildStore { builds: Map.new<str, elmo.builder.BuildJob>(), logs: Map.new<str, Vec<elmo.builder.BuildLogChunk>>() }
+}
+
+@derive(std.Json, Eq, Show)
+pub struct AppendLogInput {
+    pub stream: str,
+    pub text: str,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct BuildView {
+    pub found: bool,
+    pub job: Option<elmo.builder.BuildJob>,
+    pub logCount: u64,
+}
+
+/// Registers a queued build delivered by `BuildScheduler`.
+pub fn BuildStore.register(mut store: BuildStore, job: elmo.builder.BuildJob) -> BuildView {
+    store.builds.insert(job.id.clone(), job.clone())
+    store.logs.insert(job.id.clone(), Vec.new<elmo.builder.BuildLogChunk>())
+    BuildStore.view(store, job.id)
+}
+
+/// Appends one jailed-build output line; sequence numbers stay gapless per build.
+pub fn BuildStore.append_log(mut store: BuildStore, build_id: str, stream: str, text: str) -> Option<elmo.builder.BuildLogChunk> {
+    let .Some(list) = store.logs.lookup(build_id) else { return .None }
+    let chunk = elmo.builder.BuildLogChunk { seq: list.len() + 1, stream: stream.clone(), text: text.clone() }
+    list.push(chunk.clone())
+    store.logs.insert(build_id.clone(), list)
+    .Some(chunk)
+}
+
+pub fn BuildStore.logs_since(store: BuildStore, build_id: str, since_seq: u64) -> Vec<elmo.builder.BuildLogChunk> {
+    let out: Vec<elmo.builder.BuildLogChunk> = []
+    let .Some(list) = store.logs.lookup(build_id) else { return out }
+    for chunk in list {
+        if chunk.seq > since_seq {
+            out.push(chunk.clone())
+        }
+    }
+    out
+}
+
+pub fn BuildStore.view(store: BuildStore, build_id: str) -> BuildView {
+    let .Some(job) = store.builds.lookup(build_id) else {
+        return BuildView { found: false, job: .None, logCount: 0 }
+    }
+    let log_count = match store.logs.lookup(build_id) {
+        .Some(list) => list.len(),
+        .None => 0,
+    }
+    BuildView { found: true, job: .Some(job.clone()), logCount: log_count }
+}
+
+/// FIFO queue feeding jailed builds; at most one running build per project.
+pub struct BuildScheduler { state: worker.State, queue: BuildQueue }
+pub fn BuildScheduler.new(state: worker.State) -> BuildScheduler { BuildScheduler { state, queue: BuildQueue.new() } }
+
+/// Pure FIFO queue shared by the `BuildScheduler` DO and unit tests.
+pub struct BuildQueue { jobs: Vec<elmo.builder.BuildJob> }
+
+pub fn BuildQueue.new() -> BuildQueue { BuildQueue { jobs: Vec.new<elmo.builder.BuildJob>() } }
+
+@derive(std.Json, Eq, Show)
+pub struct EnqueueResult {
+    pub buildId: str,
+    pub position: u64,
+    pub depth: u64,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct DequeueResult {
+    pub found: bool,
+    pub job: Option<elmo.builder.BuildJob>,
+    pub depth: u64,
+}
+
+/// Enqueues a verified webhook build; duplicate commit SHAs for the same
+/// project collapse into the already-queued job id.
+pub fn BuildQueue.enqueue(mut queue: BuildQueue, job: elmo.builder.BuildJob) -> EnqueueResult {
+    let pos: u64 = 1
+    for queued in queue.jobs {
+        if queued.projectId == job.projectId && queued.commitSha == job.commitSha && !queued.is_terminal() {
+            return EnqueueResult { buildId: queued.id.clone(), position: pos, depth: queue.jobs.len() }
+        }
+        pos += 1
+    }
+    queue.jobs.push(job.clone())
+    EnqueueResult { buildId: job.id.clone(), position: queue.jobs.len(), depth: queue.jobs.len() }
+}
+
+/// Pops the oldest queued (non-terminal) job for a builder pickup.
+pub fn BuildQueue.dequeue(mut queue: BuildQueue) -> DequeueResult {
+    let i: u64 = 0
+    while i < queue.jobs.len() {
+        if !queue.jobs[i].is_terminal() {
+            let job = queue.jobs[i].clone()
+            let rest: Vec<elmo.builder.BuildJob> = []
+            let j: u64 = 0
+            while j < queue.jobs.len() {
+                if j != i {
+                    rest.push(queue.jobs[j].clone())
+                }
+                j += 1
+            }
+            queue.jobs = rest
+            return DequeueResult { found: true, job: .Some(job), depth: queue.jobs.len() }
+        }
+        i += 1
+    }
+    DequeueResult { found: false, job: .None, depth: queue.jobs.len() }
+}
+
+pub fn BuildQueue.pending(queue: BuildQueue) -> u64 {
+    queue.jobs.len()
+}
+
+pub struct ProjectSecret { state: worker.State }
+pub fn ProjectSecret.new(state: worker.State) -> ProjectSecret { ProjectSecret { state } }
+
+/// AES-256-GCM sealed bundle as stored by `ProjectSecret` (opaque to the DO: sealing and
+/// rotation happen control-plane-side; the object only enforces metadata-only reads and
+/// monotonic key versions). Never listed, never logged.
+@derive(std.Json, Eq, Show)
+pub struct SealedBundle {
+    pub name: str,
+    pub version: u64,
+    pub nonce_b64u: str,
+    pub sealed_b64u: str,
+    pub updatedAt: u64,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct SealedBundleInput {
+    pub version: u64,
+    pub nonce_b64u: str,
+    pub sealed_b64u: str,
+}
+
+/// What `GET /keys` returns: names + versions only, never ciphertext.
+@derive(std.Json, Eq, Show)
+pub struct KeySummary {
+    pub name: str,
+    pub version: u64,
+    pub updatedAt: u64,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct KeyVersionInput {
+    pub version: u64,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct KeyVersionResult {
+    pub version: u64,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct KeyDeleteResult {
+    pub deleted: bool,
+}
+
+priv fn secret_key(name: str) -> str {
+    "secret:${name}"
+}
+
+/// Names recorded under `secret:index` (a JSON string array), kept in insertion order.
+priv fn read_name_index(state: worker.State) -> Vec<str> needs { worker.Host } fails { worker.Error } {
+    let stored = state.get("secret:index")?
+    let .Some(v) = stored else { return [] }
+    let raw = v.as_text() ?? ""
+    if raw.is_empty() { return [] }
+    let doc = match try std.json.Value.parse(raw) {
+        .Ok(d) => d,
+        .Err(_) => return [],
+    }
+    if !doc.is_array() { return [] }
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while i < doc.len() {
+        match try doc.at(i) {
+            .Ok(item) => match item.as_str() {
+                .Some(name) => out.push(name.clone()),
+                .None => {},
+            },
+            .Err(_) => {},
+        }
+        i += 1
+    }
+    out
+}
+
+priv fn write_name_index(state: worker.State, names: Vec<str>) needs { worker.Host } fails { worker.Error } {
+    state.put("secret:index", worker.Value.text(std.json.encode(names)))?;
+}
+
+/// One tenant cron schedule: a 5-field expression plus the worker entrypoint to fire.
+/// `lastRunMinute` is whole minutes since epoch (`0` = never fired).
+@derive(std.Json, Eq, Show)
+pub struct CronEntry {
+    pub id: str,
+    pub schedule: str,
+    pub entrypoint: str,
+    pub enabled: bool,
+    pub lastRunMinute: u64,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct CronInput {
+    pub id: str,
+    pub schedule: str,
+    pub entrypoint: str,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct CronDeleteResult {
+    pub deleted: bool,
+}
+
+priv fn cron_key(id: str) -> str {
+    "cron:${id}"
+}
+
+priv fn parse_dec(part: str) -> Option<u64> {
+    if part.is_empty() { return .None }
+    let v: u64 = 0
+    let i: u64 = 0
+    while i < part.len() {
+        let b = part.byte(i)
+        if b < '0' || b > '9' { return .None }
+        v = v * 10 + (b - '0').to_u64()
+        i += 1
+    }
+    .Some(v)
+}
+
+priv fn split_commas(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if s.is_empty() { return out }
+    let start: u64 = 0
+    while start < s.len() {
+        let rel = match try s[start..s.len()].find(",") {
+            .Ok(i) => i,
+            .Err(_) => s.len() - start,
+        }
+        out.push(s[start..start + rel].clone())
+        start = start + rel + 1
+    }
+    out
+}
+
+priv fn split_fields(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let start: u64 = 0
+    while start < s.len() {
+        if s.byte(start) == ' ' {
+            start += 1
+        } else {
+            let rel = match try s[start..s.len()].find(" ") {
+                .Ok(i) => i,
+                .Err(_) => s.len() - start,
+            }
+            out.push(s[start..start + rel].clone())
+            start = start + rel
+        }
+    }
+    out
+}
+
+priv fn cron_field_ok(field: str, value: u64, max: u64) -> bool {
+    for atom in split_commas(field) {
+        if cron_atom_ok(atom, value, max) { return true }
+    }
+    false
+}
+
+priv fn cron_atom_ok(atom: str, value: u64, max: u64) -> bool {
+    let field = atom
+    if field == "*" { return true }
+    let slash = match try field.find("/") {
+        .Ok(i) => i,
+        .Err(_) => field.len(),
+    }
+    let step: u64 = 1
+    if slash != field.len() {
+        match parse_dec(field[slash + 1..field.len()].clone()) {
+            .Some(n) => step = n,
+            .None => return false,
+        }
+        if step == 0 || step > max { return false }
+    }
+    let base = field[0..slash].clone()
+    if base == "*" { return value % step == 0 }
+    let dash = match try base.find("-") {
+        .Ok(i) => i,
+        .Err(_) => base.len(),
+    }
+    if dash == base.len() {
+        match parse_dec(base) {
+            .Some(n) => return n <= max && n == value,
+            .None => return false,
+        }
+    }
+    let lo = match parse_dec(base[0..dash].clone()) {
+        .Some(n) => n,
+        .None => return false,
+    }
+    let hi = match parse_dec(base[dash + 1..base.len()].clone()) {
+        .Some(n) => n,
+        .None => return false,
+    }
+    lo <= hi && hi <= max && value >= lo && value <= hi && (value - lo) % step == 0
+}
+
+priv fn cron_field_hits_any(field: str, max: u64) -> bool {
+    let v: u64 = 0
+    while v <= max {
+        if cron_field_ok(field, v, max) { return true }
+        v += 1
+    }
+    false
+}
+
+/// Structural cron validation: 5 fields that each match at least one value.
+pub fn cron_valid(schedule: str) -> bool {
+    let parts = split_fields(schedule)
+    if parts.len() != 5 { return false }
+    cron_field_hits_any(parts[0].clone(), 59) && cron_field_hits_any(parts[1].clone(), 23)
+        && cron_field_hits_any(parts[2].clone(), 31) && cron_field_hits_any(parts[3].clone(), 12)
+        && cron_field_hits_any(parts[4].clone(), 6)
+}
+
+pub fn cron_matches(schedule: str, minute: u64, hour: u64, day: u64, month: u64, weekday: u64) -> bool {
+    let parts = split_fields(schedule)
+    if parts.len() != 5 { return false }
+    cron_field_ok(parts[0].clone(), minute, 59) && cron_field_ok(parts[1].clone(), hour, 23)
+        && cron_field_ok(parts[2].clone(), day, 31) && cron_field_ok(parts[3].clone(), month, 12)
+        && cron_field_ok(parts[4].clone(), weekday, 6)
+}
+
+/// Decodes one stored schedule; `.None` on shape drift (the entry is skipped, not fatal).
+priv fn as_cron_entry(v: worker.Value) -> Option<CronEntry> {
+    match try { v.to<CronEntry>()? } {
+        .Ok(e) => .Some(e),
+        .Err(_) => .None,
+    }
+}
+
+/// Decodes one stored sealed bundle; `.None` on shape drift.
+priv fn as_bundle(v: worker.Value) -> Option<SealedBundle> {
+    match try { v.to<SealedBundle>()? } {
+        .Ok(b) => .Some(b),
+        .Err(_) => .None,
+    }
+}
+
+/// Fires one schedule when its expression matches the current minute (once per minute).
+priv fn fire_if_due(mut sched: CronScheduler, id: str, current_minute: u64, parts: CronNow) -> bool needs { worker.Host } fails { worker.Error } {
+    let stored = sched.state.get(cron_key(id.clone()))?
+    let .Some(v) = stored else { return false }
+    let .Some(job) = as_cron_entry(v) else { return false }
+    if job.enabled && job.lastRunMinute != current_minute
+        && cron_matches(job.schedule.clone(), parts.minute, parts.hour, parts.day, parts.month, parts.weekday) {
+        worker.log("elmofire CronScheduler dispatch ${job.id} -> ${job.entrypoint}")
+        let next = CronEntry { lastRunMinute: current_minute, ..job.clone() }
+        sched.state.put(cron_key(next.id.clone()), worker.Value.of(next))?;
+        return true
+    }
+    false
+}
+
+priv struct CronNow {
+    pub minute: u64,
+    pub hour: u64,
+    pub day: u64,
+    pub month: u64,
+    pub weekday: u64,
+}
+
+/// Splits wall-clock milliseconds into cron fields (Howard Hinnant's civil date).
+pub fn cron_now_parts(now_ms: u64) -> CronNow {
+    let days = now_ms / 86_400_000
+    let z = days.to_i64() + 719468
+    let era = z / 146097
+    let doe = z - era * 146097
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let day = (doy - (153 * mp + 2) / 5 + 1).to_u64()
+    let month = (if mp < 10 { mp + 3 } else { mp - 9 }).to_u64()
+    CronNow {
+        minute: now_ms / 60_000 % 60,
+        hour: now_ms / 3_600_000 % 24,
+        day,
+        month,
+        weekday: (days + 4) % 7,
+    }
+}
+
+priv fn now_ms() -> u64 needs { std.sys.Clock } {
+    std.num.max(std.sys.Clock.wall().ns, 0).to_u64() / 1_000_000
+}
+
+priv fn is_entrypoint(entrypoint: str) -> bool {
+    if entrypoint.is_empty() || entrypoint.len() > 256 { return false }
+    let i: u64 = 0
+    while i < entrypoint.len() {
+        let b = entrypoint.byte(i)
+        let ok = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '.' || b == '/' || b == '-'
+        if !ok { return false }
+        i += 1
+    }
+    true
+}
+
+priv fn read_cron_index(state: worker.State) -> Vec<str> needs { worker.Host } fails { worker.Error } {
+    let stored = state.get("cron:index")?
+    let .Some(v) = stored else { return [] }
+    let raw = v.as_text() ?? ""
+    if raw.is_empty() { return [] }
+    let doc = match try std.json.Value.parse(raw) {
+        .Ok(d) => d,
+        .Err(_) => return [],
+    }
+    if !doc.is_array() { return [] }
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while i < doc.len() {
+        match try doc.at(i) {
+            .Ok(item) => match item.as_str() {
+                .Some(name) => out.push(name.clone()),
+                .None => {},
+            },
+            .Err(_) => {},
+        }
+        i += 1
+    }
+    out
+}
+
+priv fn write_cron_index(state: worker.State, ids: Vec<str>) needs { worker.Host } fails { worker.Error } {
+    state.put("cron:index", worker.Value.text(std.json.encode(ids)))?;
+}
+
+pub struct ManagedWorkflowControl { state: worker.State }
+pub fn ManagedWorkflowControl.new(state: worker.State) -> ManagedWorkflowControl { ManagedWorkflowControl { state } }
+
+@derive(bxum.Params)
+pub struct MeterQuery {
+    pub scope: str = "",
+    pub id: str = "",
+    pub metric: str = "",
+}
+
+/// Query-string sequence cursor for live log polling (`GET .../logs?since=41`);
+/// kept as `str` like `ResolveProjectQuery` and parsed in the handler.
+@derive(bxum.Params)
+pub struct SinceQuery {
+    pub since: str = "",
+}
+
+priv fn parse_since(raw: str) -> u64 {
+    (try std.num.parse_u64(raw.trim())).ok() ?? 0
+}
+
+@derive(std.Json, Eq, Show)
+pub struct MeterInput {
+    pub scope: str,
+    pub id: str,
+    pub metric: str,
+    pub value: u64 = 1,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct MeterResult {
+    pub total: u64,
+    pub overQuota: bool,
+}
+
+
+/// Registers all control-plane Durable Object classes on `w`.
+pub fn register_all(mut w: worker.Worker) needs { worker.Host, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random } {
+    w.object("AuthChallengeStore", AuthChallengeStore.new, { mut store, mut on =>
+        on.fetch { mut r =>
+            r.get0("/status", { => "{\"coordinator\":\"AuthChallengeStore\",\"issued\":${store.issued}}" })
+
+            r.post("/webauthn/issue", { (body: bxum.Json<ChallengeIssueInput>) -> Result<bxum.Json<ChallengeIssueOutput>, worker.Error> => try {
+                if body.value.email.clone().trim().len() == 0 || (body.value.kind != "login" && body.value.kind != "register") {
+                    fail worker.Error { name: "InvalidRequest", message: "WebAuthn challenge issuance needs an email and kind login|register." }
+                }
+                let now = now_ms()
+                let ttl = if body.value.ttlMs == 0 { AUTH_WEBAUTHN_TTL_MS } else { body.value.ttlMs }
+                let challenge = auth_b64u(auth_random_bytes(32))
+                auth_put_json(store.state, auth_key("challenge", challenge.clone()), std.json.encode(StoredChallenge {
+                    email: body.value.email.clone(),
+                    kind: body.value.kind.clone(),
+                    rpId: body.value.rpId.clone(),
+                    origin: body.value.origin.clone(),
+                    expiresAtMs: now + ttl,
+                    used: false,
+                }))?
+                store.issued += 1
+                bxum.Json { value: ChallengeIssueOutput { challenge, expiresAtMs: now + ttl } }
+            } })
+
+            r.post("/webauthn/consume", { (body: bxum.Json<ChallengeConsumeInput>) -> Result<bxum.Json<ChallengeConsumeOutput>, worker.Error> => try {
+                let now = now_ms()
+                let found = auth_load_challenge(store.state, body.value.challenge.clone())?
+                match found {
+                    .Some(rec) => if rec.used || now > rec.expiresAtMs {
+                        bxum.Json { value: ChallengeConsumeOutput { found: false } }
+                    } else {
+                        let email = rec.email.clone()
+                        let kind = rec.kind.clone()
+                        let rp_id = rec.rpId.clone()
+                        let origin = rec.origin.clone()
+                        auth_put_json(store.state, auth_key("challenge", body.value.challenge.clone()), std.json.encode(StoredChallenge { used: true, ..rec }))?
+                        bxum.Json {
+                            value: ChallengeConsumeOutput {
+                                found: true,
+                                email: email,
+                                kind: kind,
+                                rpId: rp_id,
+                                origin: origin,
+                            },
+                        }
+                    },
+                    .None => bxum.Json { value: ChallengeConsumeOutput { found: false } },
+                }
+            } })
+
+            r.post("/otp/issue", { (body: bxum.Json<OtpIssueInput>) -> Result<bxum.Json<OtpIssueOutput>, worker.Error> => try {
+                if !body.value.email.contains("@") {
+                    fail worker.Error { name: "InvalidRequest", message: "A valid email address is required for Email OTP." }
+                }
+                let now = now_ms()
+                let email_log = auth_load_log(store.state, "email", body.value.email.clone())?
+                let ip_log = auth_load_log(store.state, "ip", body.value.ip.clone())?
+                match auth_send_gate(email_log.times.clone(), now, AUTH_MAX_SENDS_PER_WINDOW) {
+                    .Err(retry) => return .Ok(bxum.Json { value: OtpIssueOutput { allowed: false, retryAfterS: retry } }),
+                    .Ok(_) => (),
+                }
+                match auth_send_gate(ip_log.times.clone(), now, AUTH_MAX_SENDS_PER_WINDOW_IP) {
+                    .Err(retry) => return .Ok(bxum.Json { value: OtpIssueOutput { allowed: false, retryAfterS: retry } }),
+                    .Ok(_) => (),
+                }
+                let code = auth_otp_code()
+                let key = auth_key("otp", body.value.email.clone())
+                auth_put_json(store.state, key, std.json.encode(StoredOtp {
+                    codeHash: auth_sha_hex(code.clone()),
+                    expiresAtMs: now + AUTH_OTP_TTL_MS,
+                    attempts: 0,
+                    used: false,
+                }))?
+                let email_times = email_log.times.clone()
+                email_times.push(now)
+                auth_store_log(store.state, "email", body.value.email.clone(), SendLog { times: auth_prune_times(email_times, now) })?
+                if body.value.ip.len() != 0 {
+                    let ip_times = ip_log.times.clone()
+                    ip_times.push(now)
+                    auth_store_log(store.state, "ip", body.value.ip.clone(), SendLog { times: auth_prune_times(ip_times, now) })?
+                }
+                store.issued += 1
+                bxum.Json { value: OtpIssueOutput { allowed: true, code, expiresAtMs: now + AUTH_OTP_TTL_MS, retryAfterS: 0 } }
+            } })
+
+            r.post("/otp/verify", { (body: bxum.Json<OtpVerifyInput>) -> Result<bxum.Json<OtpVerifyOutput>, worker.Error> => try {
+                let now = now_ms()
+                let key = auth_key("otp", body.value.email.clone())
+                let found = auth_load_otp(store.state, body.value.email.clone())?
+                match found {
+                    .Some(rec) => if rec.used || now > rec.expiresAtMs || rec.attempts >= AUTH_MAX_OTP_ATTEMPTS {
+                        bxum.Json { value: OtpVerifyOutput { ok: false } }
+                    } else if !auth_ct_eq(rec.codeHash, auth_sha_hex(body.value.code.trim())) {
+                        auth_put_json(store.state, key, std.json.encode(StoredOtp { attempts: rec.attempts + 1, ..rec }))?
+                        bxum.Json { value: OtpVerifyOutput { ok: false } }
+                    } else {
+                        auth_put_json(store.state, key, std.json.encode(StoredOtp { used: true, ..rec }))?
+                        bxum.Json { value: OtpVerifyOutput { ok: true } }
+                    },
+                    .None => bxum.Json { value: OtpVerifyOutput { ok: false } },
+                }
+            } })
+
+            r.post("/code/issue", { (body: bxum.Json<CodeIssueInput>) -> Result<bxum.Json<CodeIssueOutput>, worker.Error> => try {
+                if body.value.userId.len() == 0 {
+                    fail worker.Error { name: "InvalidRequest", message: "Code issuance needs a user id." }
+                }
+                let now = now_ms()
+                let ttl = if body.value.ttlMs == 0 { AUTH_CODE_TTL_MS } else { body.value.ttlMs }
+                let code = "ef_${auth_b64u(auth_random_bytes(24))}"
+                auth_put_json(store.state, auth_key("code", auth_sha_hex(code.clone())), std.json.encode(StoredCode {
+                    userId: body.value.userId.clone(),
+                    scope: body.value.scope.clone(),
+                    redirectUri: body.value.redirectUri.clone(),
+                    challenge: body.value.challenge.clone(),
+                    method: body.value.method.clone(),
+                    kind: body.value.kind.clone(),
+                    expiresAtMs: now + ttl,
+                    used: false,
+                }))?
+                store.issued += 1
+                bxum.Json { value: CodeIssueOutput { code, expiresAtMs: now + ttl } }
+            } })
+
+            r.post("/code/exchange", { (body: bxum.Json<CodeExchangeInput>) -> Result<bxum.Json<CodeExchangeOutput>, worker.Error> => try {
+                let now = now_ms()
+                let found = auth_load_code(store.state, auth_sha_hex(body.value.code.trim()))?
+                match found {
+                    .Some(rec) => if rec.used || now > rec.expiresAtMs {
+                        bxum.Json { value: CodeExchangeOutput { found: false } }
+                    } else if rec.redirectUri.len() != 0 && rec.redirectUri != body.value.redirectUri {
+                        bxum.Json { value: CodeExchangeOutput { found: false } }
+                    } else if rec.challenge.len() != 0 && (body.value.verifier.len() == 0 || !auth_pkce_ok(body.value.verifier.clone(), rec.challenge.clone())) {
+                        bxum.Json { value: CodeExchangeOutput { found: false } }
+                    } else {
+                        auth_put_json(store.state, auth_key("code", auth_sha_hex(body.value.code.trim())), std.json.encode(StoredCode { used: true, ..rec.clone() }))?
+                        bxum.Json { value: CodeExchangeOutput { found: true, userId: rec.userId.clone(), scope: rec.scope.clone() } }
+                    },
+                    .None => bxum.Json { value: CodeExchangeOutput { found: false } },
+                }
+            } })
+        }
+    })
+
+    w.object("CronScheduler", CronScheduler.new, { mut sched, mut on =>
+        on.fetch { mut r =>
+            r.get0("/status", { => "{\"coordinator\":\"CronScheduler\",\"ticks\":${sched.ticks}}" })
+            r.get0("/schedules", { => try {
+                let ids = read_cron_index(sched.state)?
+                let out: Vec<CronEntry> = []
+                for id in ids {
+                    let stored = sched.state.get(cron_key(id.clone()))?
+                    match stored {
+                        .Some(v) => match as_cron_entry(v) {
+                            .Some(entry) => out.push(entry),
+                            .None => {},
+                        },
+                        .None => {},
+                    }
+                }
+                std.json.encode(out)
+            } })
+            r.post("/schedules", { (body: bxum.Json<CronInput>) -> Result<str, worker.Error> => try {
+                if body.value.id.is_empty() || body.value.id.len() > 128 {
+                    fail worker.Error { name: "Error", message: "Schedule id must be 1..128 characters." }
+                }
+                if !cron_valid(body.value.schedule) {
+                    fail worker.Error { name: "Error", message: "Schedule '${body.value.schedule}' is not a valid 5-field cron expression." }
+                }
+                if !is_entrypoint(body.value.entrypoint) {
+                    fail worker.Error { name: "Error", message: "Entrypoint must be 1..256 characters of [A-Za-z0-9_./-]." }
+                }
+                let entry = CronEntry {
+                    id: body.value.id.clone(),
+                    schedule: body.value.schedule.clone(),
+                    entrypoint: body.value.entrypoint.clone(),
+                    enabled: true,
+                    lastRunMinute: 0,
+                }
+                sched.state.put(cron_key(entry.id.clone()), worker.Value.of(entry))?;
+                let ids = read_cron_index(sched.state)?
+                let seen = false
+                for known in ids {
+                    if known == entry.id { seen = true }
+                }
+                if !seen {
+                    ids.push(entry.id.clone())
+                    write_cron_index(sched.state, ids)?;
+                }
+                std.json.encode(entry)
+            } })
+            r.delete("/schedules/{id}", { (id: bxum.Path<str>) -> Result<str, worker.Error> => try {
+                let gone = sched.state.delete(cron_key(id.value.clone()))?
+                let ids = read_cron_index(sched.state)?
+                let kept: Vec<str> = []
+                for known in ids {
+                    if known != id.value { kept.push(known.clone()) }
+                }
+                write_cron_index(sched.state, kept)?;
+                std.json.encode(CronDeleteResult { deleted: gone })
+            } })
+        }
+        on.alarm { =>
+            sched.ticks += 1
+            let now = now_ms()
+            let current_minute = now / 60_000
+            let parts = cron_now_parts(now)
+            let fired: u64 = 0
+            let ids = match try { read_cron_index(sched.state)? } {
+                .Ok(list) => list,
+                .Err(_) => [],
+            }
+            for id in ids {
+                let did = match try { fire_if_due(mut sched, id.clone(), current_minute, parts.clone())? } {
+                    .Ok(fired_it) => fired_it,
+                    .Err(_) => false,
+                }
+                if did { fired += 1 }
+            }
+            let next_alarm = (current_minute + 1) * 60_000
+            let _ = try { sched.state.set_alarm(std.time.Timestamp { ns: (next_alarm * 1_000_000).to_i64() })? }
+            worker.log("elmofire CronScheduler tick ${sched.ticks} fired ${fired}")
+        }
+    })
+
+    w.object("UsageCounter", UsageCounter.new, { mut usage, mut on =>
+        on.fetch { mut r =>
+            r.get0("/count", { => "${usage.requests}" })
+            r.post0("/increment", { =>
+                usage.requests += 1
+                "${usage.requests}"
+            })
+            r.get("/usage", { (q: bxum.Query<MeterQuery>) -> bxum.Json<MeterResult> =>
+                bxum.Json {
+                    value: MeterResult {
+                        total: usage.ledger.metered_total(q.value.scope, q.value.id, q.value.metric),
+                        overQuota: false,
+                    },
+                }
+            })
+            r.post("/record", { (body: bxum.Json<MeterInput>) -> bxum.Json<MeterResult> =>
+                let outcome = usage.ledger.record_metered(body.value.scope, body.value.id, body.value.metric, body.value.value, PlanLimits.free())
+                bxum.Json { value: MeterResult { total: outcome.total, overQuota: outcome.overQuota } }
+            })
+        }
+    })
+
+    w.object("BuildManager", BuildManager.new, { mut mgr, mut on =>
+        on.fetch { mut r =>
+            r.get0("/status", { => "{\"coordinator\":\"BuildManager\"}" })
+            r.put("/builds", { (body: bxum.Json<elmo.builder.BuildJob>) -> bxum.Json<BuildView> =>
+                bxum.Json { value: mgr.store.register(body.value) }
+            })
+            r.get("/builds/{id}", { (p: bxum.Path<str>) -> bxum.Json<BuildView> =>
+                bxum.Json { value: mgr.store.view(p.value) }
+            })
+            r.post2("/builds/{id}/logs", { (p: bxum.Path<str>, body: bxum.Json<AppendLogInput>) -> bxum.Json<BuildView> =>
+                let _ = mgr.store.append_log(p.value, body.value.stream, body.value.text)
+                bxum.Json { value: mgr.store.view(p.value) }
+            })
+            r.get2("/builds/{id}/logs", { (p: bxum.Path<str>, q: bxum.Query<SinceQuery>) -> bxum.Json<Vec<elmo.builder.BuildLogChunk>> =>
+                bxum.Json { value: mgr.store.logs_since(p.value, parse_since(q.value.since)) }
+            })
+        }
+    })
+
+    w.object("BuildScheduler", BuildScheduler.new, { mut sched, mut on =>
+        on.fetch { mut r =>
+            r.get0("/status", { => "{\"coordinator\":\"BuildScheduler\"}" })
+            r.get0("/pending", { => "${sched.queue.pending()}" })
+            r.post("/enqueue", { (body: bxum.Json<elmo.builder.BuildJob>) -> bxum.Json<EnqueueResult> =>
+                bxum.Json { value: sched.queue.enqueue(body.value) }
+            })
+            r.post0("/dequeue", { =>
+                let res = sched.queue.dequeue()
+                std.json.encode(res)
+            })
+        }
+    })
+
+    w.object("ProjectSecret", ProjectSecret.new, { mut sec, mut on =>
+        on.fetch { mut r =>
+            r.get0("/status", { => try {
+                let version = match sec.state.get("meta:key_version")? {
+                    .Some(v) => v.as_i64() ?? 0,
+                    .None => 0,
+                }
+                "{\"coordinator\":\"ProjectSecret\",\"keyVersion\":${version}}"
+            } })
+            r.get0("/keys", { => try {
+                let names = read_name_index(sec.state)?
+                let out: Vec<KeySummary> = []
+                for name in names {
+                    let stored = sec.state.get(secret_key(name.clone()))?
+                    match stored {
+                        .Some(v) => match as_bundle(v) {
+                            .Some(bundle) => out.push(KeySummary { name: bundle.name.clone(), version: bundle.version, updatedAt: bundle.updatedAt }),
+                            .None => {},
+                        },
+                        .None => {},
+                    }
+                }
+                std.json.encode(out)
+            } })
+            r.get("/keys/{name}", { (name: bxum.Path<str>) -> Result<str, worker.Error> => try {
+                let stored = sec.state.get(secret_key(name.value.clone()))?
+                let .Some(v) = stored else {
+                    fail worker.Error { name: "Error", message: "Secret '${name.value}' was not found." }
+                }
+                match as_bundle(v) {
+                    .Some(bundle) => std.json.encode(KeySummary { name: bundle.name.clone(), version: bundle.version, updatedAt: bundle.updatedAt }),
+                    .None => fail worker.Error { name: "Error", message: "Secret '${name.value}' is undecodable." },
+                }
+            } })
+            r.put2("/keys/{name}", { (name: bxum.Path<str>, body: bxum.Json<SealedBundleInput>) -> Result<str, worker.Error> => try {
+                if name.value.is_empty() || name.value.len() > 128 {
+                    fail worker.Error { name: "Error", message: "Secret name must be 1..128 characters." }
+                }
+                if body.value.version == 0 || body.value.nonce_b64u.is_empty() || body.value.sealed_b64u.is_empty() {
+                    fail worker.Error { name: "Error", message: "Sealed bundle needs version, nonce_b64u and sealed_b64u." }
+                }
+                let bundle = SealedBundle {
+                    name: name.value.clone(),
+                    version: body.value.version,
+                    nonce_b64u: body.value.nonce_b64u.clone(),
+                    sealed_b64u: body.value.sealed_b64u.clone(),
+                    updatedAt: now_ms(),
+                }
+                sec.state.put(secret_key(bundle.name.clone()), worker.Value.of(bundle))?;
+                let names = read_name_index(sec.state)?
+                let seen = false
+                for known in names {
+                    if known == bundle.name { seen = true }
+                }
+                if !seen {
+                    names.push(bundle.name.clone())
+                    write_name_index(sec.state, names)?;
+                }
+                std.json.encode(KeySummary { name: bundle.name.clone(), version: bundle.version, updatedAt: bundle.updatedAt })
+            } })
+            r.delete("/keys/{name}", { (name: bxum.Path<str>) -> Result<str, worker.Error> => try {
+                let gone = sec.state.delete(secret_key(name.value.clone()))?
+                let names = read_name_index(sec.state)?
+                let kept: Vec<str> = []
+                for known in names {
+                    if known != name.value { kept.push(known.clone()) }
+                }
+                write_name_index(sec.state, kept)?;
+                std.json.encode(KeyDeleteResult { deleted: gone })
+            } })
+            r.post("/rotate", { (body: bxum.Json<KeyVersionInput>) -> Result<str, worker.Error> => try {
+                if body.value.version == 0 {
+                    fail worker.Error { name: "Error", message: "Rotation version must be positive and monotonic." }
+                }
+                let current = match sec.state.get("meta:key_version")? {
+                    .Some(v) => v.as_i64() ?? 0,
+                    .None => 0,
+                }
+                if body.value.version.to_i64() <= current {
+                    fail worker.Error { name: "Error", message: "Rotation version must increase." }
+                }
+                sec.state.put("meta:key_version", worker.Value.int(body.value.version.to_i64()))?;
+                std.json.encode(KeyVersionResult { version: body.value.version })
+            } })
+        }
+    })
+
+    w.object("ManagedWorkflowControl", ManagedWorkflowControl.new, { mut _wf, mut on =>
+        on.fetch { mut r => r.get0("/status", { => "{\"coordinator\":\"ManagedWorkflowControl\"}" }) }
+    })
+}

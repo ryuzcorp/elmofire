@@ -1,0 +1,201 @@
+/// Runtime log entries and HTTP request telemetry ingested by `elmofire-tail` from BLADE
+/// cell tail producers (`pkg/cell` tail protocol: one `tail` event per finished trace).
+///
+/// A tail delivery body is the JSON object `cell` builds per trace: `scriptName`,
+/// `entrypoint`, `eventTimestamp`, `event` (either `{"request": ..., "response"?}` for HTTP
+/// invocations or the triggering event value), `executionModel`, `outcome` (`ok`,
+/// `exceededCpu`, `exceededMemory`, `exception`, `canceled`), `truncated`, `cpuTime` /
+/// `wallTime` (milliseconds), `logs` (console payloads), `exceptions`, and
+/// `diagnosticsChannelEvents`.
+namespace elmo.tail
+
+@derive(std.Json, Eq, Show)
+pub struct RuntimeLogEntry {
+    pub projectId: str,
+    pub deploymentId: str,
+    pub timestampMs: u64,
+    pub level: str,
+    pub outcome: str,
+    pub cpuMs: u64,
+    pub wallMs: u64,
+    pub message: str,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct RequestLogEntry {
+    pub projectId: str,
+    pub deploymentId: str,
+    pub timestampMs: u64,
+    pub method: str,
+    pub path: str,
+    pub status: u16,
+    pub durationMs: u64,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct LogsResponse {
+    pub logs: Vec<RuntimeLogEntry>,
+}
+
+pub fn empty_logs() -> LogsResponse {
+    LogsResponse { logs: [] }
+}
+
+@derive(std.Json, Eq, Show)
+pub struct RequestsResponse {
+    pub requests: Vec<RequestLogEntry>,
+}
+
+/// One ingested BLADE tail delivery: console/error entries plus an optional HTTP summary.
+pub struct IngestedTail {
+    pub entries: Vec<RuntimeLogEntry>,
+    pub request: Option<RequestLogEntry>,
+}
+
+priv fn num_field(body: std.json.Value, key: str) -> u64 {
+    match body.get_view(key) {
+        .Some(v) => v.as_u64() ?? v.as_i64().map { move i => if i < 0 { 0 } else { i.to_u64() } } ?? 0,
+        .None => 0,
+    }
+}
+
+priv fn str_field(body: std.json.Value, key: str) -> str {
+    match body.get_view(key) {
+        .Some(v) => v.as_str() ?? "",
+        .None => "",
+    }
+}
+
+priv fn outcome_of(raw: str) -> str {
+    match raw {
+        "ok" => "ok",
+        "exceededCpu" => "exceededCpu",
+        "exceededMemory" => "exceededMemory",
+        "exception" => "exception",
+        "canceled" => "canceled",
+        _ => if raw.is_empty() { "ok" } else { "exception" },
+    }
+}
+
+/// Extracts the origin-form path (`/hook?x=1` -> `/hook`) from a full or partial request URL.
+pub fn request_path(url: str) -> str {
+    let rest = match try url.find("://") {
+        .Ok(scheme_end) => url[scheme_end + 3..url.len()].clone(),
+        .Err(_) => url.clone(),
+    }
+    let path = match try rest.find("/") {
+        .Ok(slash) => rest[slash..rest.len()].clone(),
+        .Err(_) => "/",
+    }
+    match try path.find("?") {
+        .Ok(q) => path[0..q].clone(),
+        .Err(_) => path,
+    }
+}
+
+/// Parses one BLADE tail delivery body for `project_id`/`deployment_id` into runtime entries
+/// and, for HTTP invocations, a request summary. Never fails on shape drift: unknown fields
+/// decode to empty/zero and each `logs`/`exceptions` item stringifies as-is.
+pub fn ingest(project_id: str, deployment_id: str, raw: str) -> IngestedTail {
+    let doc = match try std.json.Value.parse(raw) {
+        .Ok(v) => v,
+        .Err(_) => match try std.json.Value.parse("{}") {
+            .Ok(v) => v,
+            .Err(_) => return IngestedTail { entries: [], request: .None },
+        },
+    }
+    let ts = num_field(doc.clone(), "eventTimestamp")
+    let outcome = outcome_of(str_field(doc.clone(), "outcome"))
+    let cpu = num_field(doc.clone(), "cpuTime")
+    let wall = num_field(doc.clone(), "wallTime")
+    let request = extract_request(project_id, deployment_id, ts, wall, doc.clone())
+    let entries = collect_items(project_id, deployment_id, ts, outcome.clone(), cpu, wall, doc.clone(), "logs", "log")
+    for extra in collect_items(project_id, deployment_id, ts, outcome.clone(), cpu, wall, doc, "exceptions", "error") {
+        entries.push(extra.clone())
+    }
+    if entries.is_empty() && outcome != "ok" {
+        entries.push(RuntimeLogEntry {
+            projectId: project_id.clone(),
+            deploymentId: deployment_id.clone(),
+            timestampMs: ts,
+            level: "error",
+            outcome: outcome.clone(),
+            cpuMs: cpu,
+            wallMs: wall,
+            message: "{\"outcome\":\"${outcome}\"}",
+        })
+    }
+    IngestedTail { entries, request }
+}
+
+/// Pulls the HTTP request summary out of a tail `event` object (`{"request": ...,
+/// "response"?}`); `.None` for non-HTTP invocations or shape drift.
+priv fn extract_request(project_id: str, deployment_id: str, ts: u64, wall: u64, doc: std.json.Value) -> Option<RequestLogEntry> {
+    let .Some(event) = doc.get_view("event") else { return .None }
+    let .Some(req) = event.clone().get_view("request") else { return .None }
+    let url = match req.clone().get_view("url") { .Some(u) => u.as_str() ?? "", .None => "" }
+    let method = match req.clone().get_view("method") { .Some(m) => m.as_str() ?? "GET", .None => "GET" }
+    let status = match event.clone().get_view("response") {
+        .Some(resp) => match resp.clone().get_view("status") {
+            .Some(s) => (s.as_u64() ?? 200).to_u16(),
+            .None => 200,
+        },
+        .None => 200,
+    }
+    .Some(RequestLogEntry {
+        projectId: project_id.clone(),
+        deploymentId: deployment_id.clone(),
+        timestampMs: ts,
+        method,
+        path: request_path(url),
+        status,
+        durationMs: wall,
+    })
+}
+
+/// Collects one tail array field (`logs` or `exceptions`) into runtime entries.
+priv fn collect_items(
+    project_id: str,
+    deployment_id: str,
+    ts: u64,
+    outcome: str,
+    cpu: u64,
+    wall: u64,
+    body: std.json.Value,
+    field: str,
+    level: str,
+) -> Vec<RuntimeLogEntry> {
+    let out: Vec<RuntimeLogEntry> = []
+    let .Some(items) = body.get_view(field) else { return out }
+    if !items.is_array() { return out }
+    let i: u64 = 0
+    while i < items.len() {
+        match try items.at(i) {
+            .Ok(v) => out.push(RuntimeLogEntry {
+                projectId: project_id.clone(),
+                deploymentId: deployment_id.clone(),
+                timestampMs: ts,
+                level: level.clone(),
+                outcome: outcome.clone(),
+                cpuMs: cpu,
+                wallMs: wall,
+                message: v.encode(),
+            }),
+            .Err(_) => {},
+        }
+        i += 1
+    }
+    out
+}
+
+/// Filters already-stored entries newest-first by exact `level` (empty matches all).
+pub fn select_levels(entries: [RuntimeLogEntry], level: str, limit: u64) -> Vec<RuntimeLogEntry> {
+    let cap = if limit == 0 || limit > 1000 { 100 } else { limit }
+    let out: Vec<RuntimeLogEntry> = []
+    let i = entries.len()
+    while i > 0 && out.len() < cap {
+        i -= 1
+        if level.is_empty() || entries[i].level == level { out.push(entries[i].clone()) }
+    }
+    out
+}

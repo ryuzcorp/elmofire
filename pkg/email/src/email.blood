@@ -1,0 +1,165 @@
+/// Email OTP template generation, inbound tenant routing, outbound gating,
+/// destination confirmations, and SMTP envelopes for `elmofire-email`.
+namespace elmo.email
+
+pub const OTP_SUBJECT_PREFIX: str = "Your verification code"
+pub const CONFIRM_TTL_MS: u64 = 86_400_000
+pub const MAX_RECIPIENTS_PER_SEND: u64 = 50
+
+@derive(std.Json, Eq, Show)
+pub struct OutboundEmail {
+    pub to: str,
+    pub subject: str,
+    pub textBody: str,
+}
+
+pub fn build_otp_email(platform_name: str, recipient: str, code: str) -> OutboundEmail {
+    OutboundEmail {
+        to: recipient.clone(),
+        subject: "[${platform_name}] Your verification code: ${code}",
+        textBody: "Your ${platform_name} 2nd-factor verification code is ${code}.\n\nIt expires in 10 minutes. Never share this code.",
+    }
+}
+
+/// Parsed inbound recipient (`local@domain`, domain lowercased).
+@derive(Eq, Show)
+pub struct InboundTarget {
+    pub localPart: str,
+    pub domain: str,
+}
+
+/// Splits `to` into local part and lowercased domain; `.None` when malformed.
+pub fn parse_recipient(to: str) -> Option<InboundTarget> {
+    let at = match try to.find("@") {
+        .Ok(idx) => idx,
+        .Err(_) => return .None,
+    }
+    let local = to[0..at].clone()
+    let domain_raw = to[at + 1..to.len()].clone()
+    if local.is_empty() || domain_raw.is_empty() || domain_raw.contains("@") {
+        return .None
+    }
+    .Some(InboundTarget { localPart: local, domain: std.text.lower(domain_raw) })
+}
+
+/// True when the recipient domain is the platform's shared inbound domain.
+pub fn is_platform_alias(target: InboundTarget, platform_domain: str) -> bool {
+    target.domain == std.text.lower(platform_domain)
+}
+
+/// One verified alias (`support` in `support@mail.elmo.example`) routing to a project.
+@derive(Eq, Show)
+pub struct AliasLink {
+    pub alias: str,
+    pub projectId: str,
+}
+
+/// Resolves an inbound local part to its project; `.None` when unmapped.
+pub fn resolve_alias(local: str, links: [AliasLink]) -> Option<str> {
+    for link in links {
+        if link.alias == local {
+            return .Some(link.projectId.clone())
+        }
+    }
+    .None
+}
+
+/// Outbound gating: the recipient must exactly match a verified destination
+/// or sit under a verified sending domain.
+pub fn is_send_allowed(to: str, verified_destinations: [str], verified_domains: [str]) -> bool {
+    let .Some(target) = parse_recipient(to) else { return false }
+    for dest in verified_destinations {
+        if target.localPart == dest || "${target.localPart}@${target.domain}" == dest {
+            return true
+        }
+    }
+    for domain in verified_domains {
+        let bare = std.text.lower(domain)
+        if target.domain == bare || target.domain.ends_with(".${bare}") {
+            return true
+        }
+    }
+    false
+}
+
+/// Destination confirmation challenge: SHA-256 of the code is stored, the
+/// plaintext code travels in the confirmation link.
+@derive(std.Json, Eq, Show)
+pub struct DestinationConfirm {
+    pub email: str,
+    pub codeHash: str,
+    pub expiresAtMs: u64,
+}
+
+pub fn DestinationConfirm.new(email: str, code: str, now_ms: u64) -> DestinationConfirm {
+    DestinationConfirm {
+        email: email.clone(),
+        codeHash: hex_of_code(code),
+        expiresAtMs: now_ms + CONFIRM_TTL_MS,
+    }
+}
+
+priv fn hex_of_code(code: str) -> str {
+    let digest = std.crypto.sha256(std.bytes.of_str(code).view_of())
+    let digits = "0123456789abcdef"
+    let out = ""
+    let i: u64 = 0
+    while i < digest.len() {
+        let hi = digest[i].to_u64() / 16
+        let lo = digest[i].to_u64() % 16
+        out.push(digits[hi..hi + 1].clone())
+        out.push(digits[lo..lo + 1].clone())
+        i += 1
+    }
+    out
+}
+
+/// Constant-time confirmation check; false when expired or mismatched.
+pub fn DestinationConfirm.verify(challenge: DestinationConfirm, code: str, now_ms: u64) -> bool {
+    if now_ms > challenge.expiresAtMs {
+        return false
+    }
+    let candidate = hex_of_code(code)
+    if candidate.len() != challenge.codeHash.len() {
+        return false
+    }
+    let diff: u8 = 0
+    let i: u64 = 0
+    while i < candidate.len() {
+        diff = diff | (candidate.byte(i) ^ challenge.codeHash.byte(i))
+        i += 1
+    }
+    diff == 0
+}
+
+/// Minimal SMTP envelope (`MAIL FROM` / `RCPT TO` / `DATA`). `.None` when the
+/// subject or addresses carry CR/LF header-injection bytes.
+@derive(Eq, Show)
+pub struct SmtpEnvelope {
+    pub mailFrom: str,
+    pub rcptTo: Vec<str>,
+    pub data: str,
+}
+
+pub fn build_envelope(from: str, to: [str], subject: str, body: str) -> Option<SmtpEnvelope> {
+    if from.contains("\r") || from.contains("\n") || subject.contains("\r") || subject.contains("\n") {
+        return .None
+    }
+    if to.len() == 0 || to.len() > MAX_RECIPIENTS_PER_SEND {
+        return .None
+    }
+    for addr in to {
+        if addr.contains("\r") || addr.contains("\n") || addr.contains(" ") {
+            return .None
+        }
+    }
+    let rcpts: Vec<str> = []
+    for addr in to {
+        rcpts.push(addr.clone())
+    }
+    .Some(SmtpEnvelope {
+        mailFrom: from.clone(),
+        rcptTo: rcpts,
+        data: "From: ${from}\r\nTo: ${std.text.join(rcpts, ", ")}\r\nSubject: ${subject}\r\n\r\n${body}",
+    })
+}

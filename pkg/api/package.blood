@@ -1,0 +1,24 @@
+/// `elmo.api`: Void Platform HTTP API router built on `bxum` + `elmo.ui` (`bxum.inertia`).
+Package {
+    name: "elmo.api"
+    src: "src"
+    caps: [.Clock, .Env, .Fs, .Net, .Random, .Scheduler, .Stdio]
+    test_caps: [.Clock, .Env, .Fs, .Net, .Random, .Scheduler, .Stdio]
+    deps: [
+        Dep { name: "bxum", source: .Git { url: "https://github.com/ryuzcorp/bxum.git", tag: "v0.7.0", path: "pkg/bxum" }, caps: [.Fs, .Net, .Scheduler] }
+        Dep { name: "bxum.inertia", source: .Git { url: "https://github.com/ryuzcorp/bxum.git", tag: "v0.7.0", path: "pkg/inertia" }, caps: [.Clock, .Fs, .Net, .Random, .Scheduler, .Stdio] }
+        Dep { name: "bxum.extra", source: .Git { url: "https://github.com/ryuzcorp/bxum.git", tag: "v0.7.0", path: "pkg/extra" }, caps: [.Fs, .Net, .Random, .Scheduler] }
+        Dep { name: "elmo.core", caps: [.Fs, .Net, .Scheduler] }
+        Dep { name: "elmo.db", caps: [.Clock, .Fs, .Net, .Scheduler, .Stdio] }
+        Dep { name: "elmo.artifacts", caps: [.Clock, .Env, .Fs, .Net, .Random, .Scheduler] }
+        Dep { name: "elmo.auth", caps: [.Clock, .Env, .Fs, .Net, .Random, .Scheduler] }
+        Dep { name: "elmo.ui", caps: [.Clock, .Fs, .Net, .Random, .Scheduler, .Stdio] }
+        Dep { name: "elmo.edge", caps: [.Clock, .Env, .Fs, .Net, .Random, .Scheduler] }
+        Dep { name: "elmo.proxy", caps: [.Fs, .Net, .Scheduler] }
+        Dep { name: "elmo.tail", caps: [] }
+        Dep { name: "elmo.email", caps: [] }
+        Dep { name: "elmo.builder", caps: [] }
+        Dep { name: "oidc", caps: [.Clock, .Env, .Fs, .Random] }
+        Dep { name: "worker", source: .Git { url: "https://github.com/ryuzcorp/blade.git", tag: "v0.1.0-beta.8", path: "pkg/worker" }, caps: [.Clock, .Fs, .Net, .Random, .Scheduler, .Stdio], allow_ffi: true }
+    ]
+}

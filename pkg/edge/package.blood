@@ -1,0 +1,11 @@
+/// `elmo.edge`: Multi-tenant hostname routing, preview dispatch, and Zero Trust gate resolution.
+Package {
+    name: "elmo.edge"
+    src: "src"
+    caps: [.Clock, .Env, .Fs, .Net, .Random, .Scheduler]
+    test_caps: [.Clock, .Env, .Fs, .Net, .Random, .Scheduler]
+    deps: [
+        Dep { name: "elmo.core", caps: [.Fs, .Net, .Scheduler] }
+        Dep { name: "elmo.artifacts", caps: [.Clock, .Env, .Fs, .Net, .Random, .Scheduler] }
+    ]
+}

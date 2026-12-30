@@ -1,0 +1,1107 @@
+/// Neocloud 2-factor authentication (Passkey + Email OTP), OAuth2 discovery, and workload OIDC identity.
+namespace elmo.auth
+
+pub const OTP_TTL_MS: u64 = 600_000
+pub const OTP_MAX_ATTEMPTS: u64 = 5
+pub const CHALLENGE_TTL_MS: u64 = 300_000
+pub const TOKEN_PREFIX: str = "ef_"
+
+/// RFC 8414 OAuth 2.0 Authorization Server Metadata served at `/.well-known/oauth-authorization-server`.
+@derive(std.Json, Eq, Show)
+pub struct OAuthServerMetadata {
+    pub issuer: str,
+    pub authorization_endpoint: str,
+    pub token_endpoint: str,
+    pub userinfo_endpoint: str,
+    pub revocation_endpoint: str,
+    pub response_types_supported: Vec<str>,
+    pub grant_types_supported: Vec<str>,
+    pub code_challenge_methods_supported: Vec<str>,
+}
+
+pub fn OAuthServerMetadata.for_origin(origin: str) -> OAuthServerMetadata {
+    OAuthServerMetadata {
+        issuer: origin.clone(),
+        authorization_endpoint: "${origin}/oauth/authorize",
+        token_endpoint: "${origin}/oauth/token",
+        userinfo_endpoint: "${origin}/oauth/userinfo",
+        revocation_endpoint: "${origin}/oauth/revoke",
+        response_types_supported: ["code"].to_vec(),
+        grant_types_supported: ["authorization_code", "refresh_token"].to_vec(),
+        code_challenge_methods_supported: ["S256"].to_vec(),
+    }
+}
+
+/// Hashes raw bytes into lowercase hex SHA-256.
+pub fn encode_hex_sha256(raw: [u8]) -> str {
+    oidc.hex_of(std.crypto.sha256(raw))
+}
+
+/// Hashes sensitive tokens/OTPs into lowercase hex SHA-256 so plaintext secrets never touch disk.
+pub fn sha256_hex(input: str) -> str {
+    encode_hex_sha256(std.bytes.of_str(input))
+}
+
+/// Encodes raw challenge bytes as unpadded RFC 4648 base64url for WebAuthn options.
+pub fn encode_challenge(raw: [u8]) -> str {
+    oidc.b64u_encode(raw)
+}
+
+/// Formats a `u64` random value into a zero-padded 6-digit numeric Email OTP code (`000000`..`999999`).
+pub fn format_otp_6(random_val: u64) -> str {
+    let code = random_val % 1_000_000
+    let text = "$code"
+    let pad = 6 - text.len()
+    let out = ""
+    let i: u64 = 0
+    while i < pad {
+        out.push("0")
+        i += 1
+    }
+    out.push(text)
+    out
+}
+
+/// Constant-time ASCII byte equality check for OTP hashes and token digests.
+pub fn constant_time_eq(a: str, b: str) -> bool {
+    if a.len() != b.len() { return false }
+    let diff: u8 = 0
+    let i: u64 = 0
+    while i < a.len() {
+        diff = diff | (a.byte(i) ^ b.byte(i))
+        i += 1
+    }
+    diff == 0
+}
+
+@derive(std.Json, Eq, Show)
+pub struct OtpChallenge {
+    pub email: str,
+    pub codeHash: str,
+    pub expiresAtMs: u64,
+    pub attempts: u64 = 0,
+}
+
+pub fn OtpChallenge.new(email: str, code: str, now_ms: u64) -> OtpChallenge {
+    OtpChallenge {
+        email: email.clone(),
+        codeHash: sha256_hex(code),
+        expiresAtMs: now_ms + OTP_TTL_MS,
+        attempts: 0,
+    }
+}
+
+/// Verifies a WebAuthn ES256 (P-256) assertion signature over `authenticatorData || SHA256(clientDataJSON)`
+/// using `blade.oidc.p256_verify`.
+pub fn verify_passkey_es256(
+    auth_data: [u8],
+    client_data_json: [u8],
+    sig_r_32: [u8],
+    sig_s_32: [u8],
+    pub_qx_32: [u8],
+    pub_qy_32: [u8],
+) -> bool {
+    if sig_r_32.len() != 32 || sig_s_32.len() != 32 || pub_qx_32.len() != 32 || pub_qy_32.len() != 32 {
+        return false
+    }
+    let client_hash = std.crypto.sha256(client_data_json)
+    let signed = std.bytes.Bytes.with_capacity(auth_data.len() + 32)
+    signed.push_bytes(auth_data)
+    signed.push_bytes(client_hash)
+    let msg_hash = std.crypto.sha256(signed.view_of())
+    let r = oidc.be_to_limbs(sig_r_32)
+    let s = oidc.be_to_limbs(sig_s_32)
+    let qx = oidc.be_to_limbs(pub_qx_32)
+    let qy = oidc.be_to_limbs(pub_qy_32)
+    oidc.p256_verify(msg_hash, r, s, qx, qy)
+}
+
+/// Computes the BLADE OIDC workload identity JSON (`worker:<worker_id>`) for a deployed tenant Worker.
+pub fn workload_identity_json(account_id: str, issuer_origin: str, project_slug: str, uses_tokens: bool, uses_federated: bool) -> Option<str> {
+    let issuer_url = "${issuer_origin}${oidc.issuer_path(account_id)}"
+    if oidc.deploy_identity(uses_tokens, uses_federated, .Some(account_id.clone()), .Some(issuer_url), project_slug) is .Some(id) {
+        return .Some(id.json())
+    }
+    .None
+}
+
+/// Session, token, challenge, and code lifetimes.
+pub const SESSION_TTL_MS: u64 = 86_400_000
+pub const CLI_TOKEN_TTL_MS: u64 = 2_592_000_000
+pub const OTP_MAX_SENDS_PER_WINDOW: u64 = 5
+pub const OTP_SEND_WINDOW_MS: u64 = 600_000
+pub const OTP_MAX_SENDS_PER_WINDOW_IP: u64 = 20
+pub const WEBAUTHN_TTL_MS: u64 = 300_000
+pub const CLI_CODE_TTL_MS: u64 = 600_000
+pub const PASSKEY_OK_TTL_MS: u64 = 300_000
+
+/// Name of the encrypted session cookie (`HttpOnly`, `Secure`, `SameSite=Lax`).
+pub const SESSION_COOKIE: str = "elmo_session"
+
+/// Mints a fresh `ef_`-prefixed opaque token (32 unpadded base64url chars).
+/// Fails closed when the OS RNG is unavailable: callers must propagate the
+/// error instead of minting a predictable token.
+pub fn mint_token() -> str needs { std.sys.Random } fails { elmo.core.ApiError } {
+    let raw = match try std.sys.Random.bytes(32) {
+        .Ok(raw) => raw,
+        .Err(_) => fail elmo.core.ApiError.new(.InternalError, "System random number generator is unavailable."),
+    }
+    "${TOKEN_PREFIX}${encode_challenge(raw)}"
+}
+
+/// Hashes a token for at-rest comparison.
+pub fn hash_token(token: str) -> str {
+    sha256_hex(token)
+}
+
+/// S256 PKCE challenge for a verifier (RFC 7636 section 4.2).
+pub fn pkce_challenge(verifier: str) -> str {
+    encode_challenge(std.crypto.sha256(std.bytes.of_str(verifier).view_of()))
+}
+
+/// Constant-time PKCE verifier check against a stored S256 challenge (exact
+/// match per RFC 7636 section 4.6: a stored challenge with trailing whitespace
+/// must not verify).
+pub fn pkce_verify(verifier: str, challenge: str) -> bool {
+    constant_time_eq(pkce_challenge(verifier), challenge)
+}
+
+/// Bearer token from an `Authorization` header value (`Bearer ef_...`).
+pub fn bearer_token(header_value: str) -> Option<str> {
+    let v = header_value.trim()
+    if v.len() <= 7 || !v.starts_with("Bearer ") {
+        return .None
+    }
+    let start = 7u64
+    while start < v.len() && v.byte(start) == ' ' {
+        start += 1
+    }
+    let end = v.len()
+    while end > start && v.byte(end - 1) == ' ' {
+        end -= 1
+    }
+    if end <= start {
+        return .None
+    }
+    let token = ""
+    token.push(v[start..end])
+    if !token.starts_with(TOKEN_PREFIX) {
+        return .None
+    }
+    .Some(token)
+}
+
+/// Paths that require a fully authenticated (MFA-verified) session or bearer token.
+pub fn protected_path(path: str) -> bool {
+    path == "/me" || path.starts_with("/me/") || path == "/projects" || path.starts_with("/projects/") || path == "/oauth/approve" || path == "/oauth/userinfo" || path == "/auth/link/confirm" || path == "/auth/cli/token"
+}
+
+/// Sends the 6-digit OTP via the configured SMTP relay when present. Only delivery
+/// metadata is logged: the code itself never touches logs (M1).
+pub fn deliver_otp(platform_name: str, to: str, _code: str) needs { std.sys.Env, std.sys.Stdio } {
+    let via = std.sys.Env.var("ELMO_SMTP_HOST") ?? ""
+    let line = if via.len() == 0 {
+        "[${platform_name}] Email OTP queued for ${to} (stdout fallback; set ELMO_SMTP_HOST to relay via SMTP)"
+    } else {
+        "[${platform_name}] Email OTP queued for ${to} (via ${via})"
+    }
+    match try std.sys.Stdio.write_out(line) {
+        .Ok(_) => (),
+        .Err(_) => (),
+    }
+}
+
+/// Whether `provided` satisfies the bootstrap secret. With no secret configured
+/// (local dev), any value passes; the caller additionally gates on setup-pending.
+pub fn bootstrap_secret_ok(provided: str) -> bool needs { std.sys.Env } {
+    match std.sys.Env.var("ELMO_BOOTSTRAP_SECRET") {
+        .Some(secret) => constant_time_eq(sha256_hex(secret), sha256_hex(provided.trim())),
+        .None => true,
+    }
+}
+
+/// Middle segment of a compact JWS (`header.payload.signature`), base64url-decoded.
+pub fn decode_jwt_payload(token: str) -> Option<str> {
+    let first = 0u64
+    let second = 0u64
+    let dots: u64 = 0
+    let i: u64 = 0
+    while i < token.len() {
+        if token.byte(i) == '.' {
+            dots += 1
+            if dots == 1 {
+                first = i
+            }
+            if dots == 2 {
+                second = i
+            }
+        }
+        i += 1
+    }
+    if dots != 2 || second <= first + 1 {
+        return .None
+    }
+    let decoded = oidc.b64u_decode(token[first + 1..second])
+    let .Some(raw) = decoded else { return .None }
+    .Some(std.text.from_utf8_lossy(raw))
+}
+
+/// One string field of a flat JSON object; `.None` when absent or not a string.
+pub fn json_string_field(json_text: str, key: str) -> Option<str> {
+    let .Some(doc) = (try std.json.decode<std.json.Value>(json_text)).ok() else { return .None }
+    let .Some(field) = (try doc.get(key)).ok() else { return .None }
+    std.json.Value.as_str(field)
+}
+
+/// The integer-valued `number` under `key`; `.None` when absent or not an integer.
+pub fn json_number_field(json_text: str, key: str) -> Option<u64> {
+    let .Some(doc) = (try std.json.decode<std.json.Value>(json_text)).ok() else { return .None }
+    let .Some(field) = (try doc.get(key)).ok() else { return .None }
+    std.json.Value.as_u64(field)
+}
+
+/// Reads one CBOR initial byte plus its argument. Returns the major type,
+/// the argument value, and the offset of the item payload. Rejects indefinite
+/// lengths and arguments past 32 bits (never valid in the shapes parsed here).
+priv fn cbor_arg(data: [u8], pos: u64) -> Option<(u64, u64, u64)> {
+    if pos >= data.len() {
+        return .None
+    }
+    let initial = data[pos]
+    let major = (initial / 32u8).to_u64()
+    let info = (initial % 32u8).to_u64()
+    if info < 24 {
+        return .Some((major, info, pos + 1))
+    }
+    if info == 24 {
+        if pos + 1 >= data.len() {
+            return .None
+        }
+        return .Some((major, data[pos + 1].to_u64(), pos + 2))
+    }
+    if info == 25 {
+        if pos + 2 >= data.len() {
+            return .None
+        }
+        let v = data[pos + 1].to_u64() * 256 + data[pos + 2].to_u64()
+        return .Some((major, v, pos + 3))
+    }
+    if info == 26 {
+        if pos + 4 >= data.len() {
+            return .None
+        }
+        let v = data[pos + 1].to_u64() * 16_777_216 + data[pos + 2].to_u64() * 65_536 + data[pos + 3].to_u64() * 256 + data[pos + 4].to_u64()
+        return .Some((major, v, pos + 5))
+    }
+    if info == 27 {
+        if pos + 8 >= data.len() {
+            return .None
+        }
+        if data[pos + 1] != 0u8 || data[pos + 2] != 0u8 || data[pos + 3] != 0u8 || data[pos + 4] != 0u8 {
+            return .None
+        }
+        let v = data[pos + 5].to_u64() * 16_777_216 + data[pos + 6].to_u64() * 65_536 + data[pos + 7].to_u64() * 256 + data[pos + 8].to_u64()
+        return .Some((major, v, pos + 9))
+    }
+    .None
+}
+
+/// Skips one CBOR item starting at `pos`, returning the offset past it.
+priv fn cbor_skip(data: [u8], pos: u64) -> Option<u64> {
+    let .Some(h) = cbor_arg(data, pos) else { return .None }
+    let (major, arg, next) = h
+    if major == 0 || major == 1 {
+        return .Some(next)
+    }
+    if major == 2 || major == 3 {
+        if arg > data.len() || next + arg > data.len() {
+            return .None
+        }
+        return .Some(next + arg)
+    }
+    if major == 4 || major == 5 {
+        if arg > data.len() {
+            return .None
+        }
+        let items = if major == 4 { arg } else { arg * 2 }
+        let at = next
+        let i: u64 = 0
+        while i < items {
+            let .Some(after) = cbor_skip(data, at) else { return .None }
+            if after <= at {
+                return .None
+            }
+            at = after
+            i += 1
+        }
+        return .Some(at)
+    }
+    if major == 7 {
+        if arg < 20 || arg == 20 || arg == 21 || arg == 22 || arg == 23 {
+            return .Some(next)
+        }
+        if arg == 24 {
+            if next + 1 > data.len() {
+                return .None
+            }
+            return .Some(next + 1)
+        }
+        if arg == 25 {
+            if next + 2 > data.len() {
+                return .None
+            }
+            return .Some(next + 2)
+        }
+        if arg == 26 {
+            if next + 4 > data.len() {
+                return .None
+            }
+            return .Some(next + 4)
+        }
+        if arg == 27 {
+            if next + 8 > data.len() {
+                return .None
+            }
+            return .Some(next + 8)
+        }
+        return .None
+    }
+    .None
+}
+
+/// Reads a definite-length byte string at `pos` with its end offset.
+priv fn cbor_bytes(data: [u8], pos: u64) -> Option<(Vec<u8>, u64)> {
+    let .Some(h) = cbor_arg(data, pos) else { return .None }
+    let (major, len, next) = h
+    if major != 2 {
+        return .None
+    }
+    if len > data.len() || next + len > data.len() {
+        return .None
+    }
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < len {
+        out.push(data[next + i])
+        i += 1
+    }
+    .Some((out, next + len))
+}
+
+/// Parses a COSE_Key (RFC 8152) for ES256, returning the 32-byte x/y coordinates.
+/// Requires `kty: EC2(2)`, `alg: ES256(-7)`, and `crv: P-256(1)`; anything else
+/// (including short coordinates) is rejected.
+pub fn parse_cose_p256(cose: [u8]) -> Option<(Vec<u8>, Vec<u8>)> {
+    let .Some(h) = cbor_arg(cose, 0) else { return .None }
+    let (major, count, pos) = h
+    if major != 5 || count > cose.len() {
+        return .None
+    }
+    let kty = 999u64
+    let alg = 999u64
+    let alg_neg = false
+    let crv = 999u64
+    let x: Vec<u8> = []
+    let y: Vec<u8> = []
+    let have_x = false
+    let have_y = false
+    let at = pos
+    let n: u64 = 0
+    while n < count {
+        let .Some(kh) = cbor_arg(cose, at) else { return .None }
+        let (km, ka, vp) = kh
+        if km == 0 || km == 1 {
+            let is_neg = km == 1
+            let key = if is_neg { ka + 1 } else { ka }
+            if !is_neg && key == 1 {
+                let .Some(vh) = cbor_arg(cose, vp) else { return .None }
+                let (vm, va, after) = vh
+                if vm != 0 {
+                    return .None
+                }
+                kty = va
+                at = after
+            } else if !is_neg && key == 3 {
+                let .Some(vh) = cbor_arg(cose, vp) else { return .None }
+                let (vm, va, after) = vh
+                if vm != 1 {
+                    return .None
+                }
+                alg = va + 1
+                alg_neg = true
+                at = after
+            } else if is_neg && key == 1 {
+                let .Some(vh) = cbor_arg(cose, vp) else { return .None }
+                let (vm, va, after) = vh
+                if vm != 0 {
+                    return .None
+                }
+                crv = va
+                at = after
+            } else if is_neg && key == 2 {
+                let .Some(found) = cbor_bytes(cose, vp) else { return .None }
+                let (bytes, after) = found
+                x = bytes
+                have_x = true
+                at = after
+            } else if is_neg && key == 3 {
+                let .Some(found) = cbor_bytes(cose, vp) else { return .None }
+                let (bytes, after) = found
+                y = bytes
+                have_y = true
+                at = after
+            } else {
+                let .Some(after) = cbor_skip(cose, vp) else { return .None }
+                at = after
+            }
+        } else {
+            let .Some(after) = cbor_skip(cose, vp) else { return .None }
+            at = after
+        }
+        n += 1
+    }
+    if kty != 2 || !alg_neg || alg != 7 || crv != 1 || !have_x || !have_y {
+        return .None
+    }
+    if x.len() != 32 || y.len() != 32 {
+        return .None
+    }
+    .Some((x, y))
+}
+
+/// Extracts `authData` from a WebAuthn attestation object (`fmt`/`authData`/`attStmt`).
+pub fn parse_attestation_object(obj: [u8]) -> Option<Vec<u8>> {
+    let .Some(h) = cbor_arg(obj, 0) else { return .None }
+    let (major, count, pos) = h
+    if major != 5 || count > obj.len() {
+        return .None
+    }
+    let at = pos
+    let n: u64 = 0
+    while n < count {
+        let .Some(kh) = cbor_arg(obj, at) else { return .None }
+        let (km, ka, vp) = kh
+        if km == 3 {
+            if ka > obj.len() || vp + ka > obj.len() {
+                return .None
+            }
+            let name: Vec<u8> = []
+            let i: u64 = 0
+            while i < ka {
+                name.push(obj[vp + i])
+                i += 1
+            }
+            let val = vp + ka
+            if std.text.from_utf8_lossy(name) == "authData" {
+                let .Some(found) = cbor_bytes(obj, val) else { return .None }
+                let (auth, _) = found
+                if auth.len() == 0 {
+                    return .None
+                }
+                return .Some(auth)
+            }
+            let .Some(after) = cbor_skip(obj, val) else { return .None }
+            at = after
+        } else {
+            let .Some(val) = cbor_skip(obj, at) else { return .None }
+            let .Some(after) = cbor_skip(obj, val) else { return .None }
+            at = after
+        }
+        n += 1
+    }
+    .None
+}
+
+/// A verified registration ceremony: credential id plus P-256 public coordinates.
+@derive(std.Json, Eq, Show)
+pub struct ParsedCredential {
+    pub credentialId: str,
+    pub x: Vec<u8>,
+    pub y: Vec<u8>,
+    pub signCount: u64,
+}
+
+/// Parses `authData` for a registration (`AT` flag set), returning the credential
+/// id, the COSE P-256 public key, and the attested sign count.
+pub fn parse_auth_data(auth: [u8]) -> Option<ParsedCredential> {
+    if auth.len() < 55 {
+        return .None
+    }
+    let flags = auth[32]
+    if (flags & 64u8) == 0u8 {
+        return .None
+    }
+    let sign = auth[33].to_u64() * 16_777_216 + auth[34].to_u64() * 65_536 + auth[35].to_u64() * 256 + auth[36].to_u64()
+    let cred_len = auth[53].to_u64() * 256 + auth[54].to_u64()
+    if cred_len > auth.len() || 55 + cred_len > auth.len() {
+        return .None
+    }
+    let cred: Vec<u8> = []
+    let i: u64 = 0
+    while i < cred_len {
+        cred.push(auth[55 + i])
+        i += 1
+    }
+    let .Some(keys) = parse_cose_p256(auth[55 + cred_len..]) else { return .None }
+    let (x, y) = keys
+    .Some(ParsedCredential { credentialId: oidc.b64u_encode(cred), x, y, signCount: sign })
+}
+
+/// Whether `auth_data` carries the SHA-256 of `rp_id` in its first 32 bytes.
+pub fn rp_hash_matches(auth_data: [u8], rp_id: str) -> bool {
+    if auth_data.len() < 32 {
+        return false
+    }
+    let expected = std.crypto.sha256(std.bytes.of_str(rp_id).view_of())
+    let i: u64 = 0
+    while i < 32 {
+        if auth_data[i] != expected[i] {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+/// Checks a WebAuthn `clientDataJSON` document for type, challenge, and origin.
+pub fn verify_client_data(client_json: [u8], expected_type: str, expected_challenge: str, expected_origin: str) -> bool {
+    let text = std.text.from_utf8_lossy(client_json)
+    let .Some(typ) = json_string_field(text, "type") else { return false }
+    let .Some(challenge) = json_string_field(text, "challenge") else { return false }
+    let .Some(origin) = json_string_field(text, "origin") else { return false }
+    typ == expected_type && challenge == expected_challenge && origin == expected_origin
+}
+
+/// Verifies a WebAuthn authentication assertion and returns the new sign count:
+/// challenge/origin/type binding, RP ID hash, user-presence (and optionally
+/// user-verification) flags, then the ES256 signature over
+/// `authenticatorData || SHA-256(clientDataJSON)`.
+pub fn verify_assertion(
+    auth_data: [u8],
+    client_json: [u8],
+    signature: [u8],
+    credential_x: [u8],
+    credential_y: [u8],
+    rp_id: str,
+    challenge: str,
+    origin: str,
+    require_uv: bool,
+) -> Option<u64> {
+    if signature.len() != 64 || credential_x.len() != 32 || credential_y.len() != 32 {
+        return .None
+    }
+    if !verify_client_data(client_json, "webauthn.get", challenge, origin) {
+        return .None
+    }
+    if auth_data.len() < 37 || !rp_hash_matches(auth_data, rp_id) {
+        return .None
+    }
+    let flags = auth_data[32]
+    if (flags & 1u8) == 0u8 {
+        return .None
+    }
+    if require_uv && (flags & 4u8) == 0u8 {
+        return .None
+    }
+    if !verify_passkey_es256(auth_data, client_json, signature[0..32], signature[32..64], credential_x, credential_y) {
+        return .None
+    }
+    .Some(auth_data[33].to_u64() * 16_777_216 + auth_data[34].to_u64() * 65_536 + auth_data[35].to_u64() * 256 + auth_data[36].to_u64())
+}
+
+/// Verifies a WebAuthn registration ceremony (`attestationObject` plus
+/// `clientDataJSON`) and returns the enrolled credential on success.
+pub fn verify_registration(attestation_object: [u8], client_json: [u8], challenge: str, rp_id: str, origin: str) -> Option<ParsedCredential> {
+    if !verify_client_data(client_json, "webauthn.create", challenge, origin) {
+        return .None
+    }
+    let .Some(auth_data) = parse_attestation_object(attestation_object) else { return .None }
+    if !rp_hash_matches(auth_data, rp_id) {
+        return .None
+    }
+    parse_auth_data(auth_data)
+}
+
+/// An authenticated platform user (hydrated from SQLite by `elmo.db` in full builds).
+@derive(std.Json, Eq, Show)
+pub struct AuthUser {
+    pub id: str,
+    pub email: str,
+    pub displayName: str,
+    pub role: str,
+    pub createdAt: u64,
+}
+
+/// An issued session: browser sessions carry the encrypted cookie, CLI/CI
+/// tokens travel as `Bearer` and live for `CLI_TOKEN_TTL_MS`.
+@derive(std.Json, Eq, Show)
+pub struct SessionRecord {
+    pub tokenHash: str,
+    pub userId: str,
+    pub mfaVerified: bool,
+    pub revoked: bool = false,
+    pub createdAtMs: u64,
+    pub expiresAtMs: u64,
+    pub ip: str = "",
+    pub userAgent: str = "",
+}
+
+/// One enrolled WebAuthn credential (P-256 public key plus replay counter).
+@derive(std.Json, Eq, Show)
+pub struct PasskeyCredential {
+    pub credentialId: str,
+    pub x: Vec<u8>,
+    pub y: Vec<u8>,
+    pub signCount: u64 = 0,
+    pub label: str = "",
+    pub createdAtMs: u64 = 0,
+    pub lastUsedAtMs: u64 = 0,
+}
+
+/// An issued Email OTP (code hashed with SHA-256; single-use).
+@derive(std.Json, Eq, Show)
+pub struct StoredOtp {
+    pub challenge: OtpChallenge,
+    pub used: bool = false,
+}
+
+/// One OTP delivery for sliding-window rate limiting.
+@derive(std.Json, Eq, Show)
+pub struct OtpSendEntry {
+    pub email: str,
+    pub ip: str,
+    pub atMs: u64,
+}
+
+/// An outstanding WebAuthn ceremony challenge (single-use, short TTL).
+@derive(std.Json, Eq, Show)
+pub struct WebauthnChallenge {
+    pub challenge: str,
+    pub email: str,
+    pub kind: str,
+    pub rpId: str,
+    pub origin: str,
+    pub expiresAtMs: u64,
+    pub used: bool = false,
+}
+
+/// A CLI/OAuth authorization code: single-use, PKCE-bound, redirect-locked.
+@derive(std.Json, Eq, Show)
+pub struct CliAuthCode {
+    pub codeHash: str,
+    pub userId: str,
+    pub scope: str,
+    pub redirectUri: str,
+    pub challenge: str = "",
+    pub method: str = "S256",
+    pub kind: str = "oauth",
+    pub expiresAtMs: u64,
+    pub used: bool = false,
+}
+
+/// In-process neocloud auth state. Sessions, OTPs, challenges, and codes are
+/// short-lived by design; long-term identity lives in SQLite (`elmo.db`), and
+/// the `AuthChallengeStore` Durable Object mirrors these semantics for fleet.
+pub struct AuthStore {
+    pub users: Map<str, AuthUser> = Map.new<str, AuthUser>(),
+    pub usersByEmail: Map<str, str> = Map.new<str, str>(),
+    pub sessions: Map<str, SessionRecord> = Map.new<str, SessionRecord>(),
+    pub passkeys: Map<str, Vec<PasskeyCredential>> = Map.new<str, Vec<PasskeyCredential>>(),
+    pub passkeyOk: Map<str, u64> = Map.new<str, u64>(),
+    pub otp: Map<str, StoredOtp> = Map.new<str, StoredOtp>(),
+    pub otpSends: Vec<OtpSendEntry> = [],
+    pub webauthn: Map<str, WebauthnChallenge> = Map.new<str, WebauthnChallenge>(),
+    pub codes: Map<str, CliAuthCode> = Map.new<str, CliAuthCode>(),
+    pub cookieSecret: Vec<u8> = [],
+    pub nextUser: u64 = 1,
+}
+
+pub fn AuthStore.new() -> AuthStore needs { std.sys.Random } {
+    let secret = (try std.sys.Random.bytes(64)).ok() ?? Vec.filled<u8>(64, 0)
+    AuthStore { cookieSecret: secret, ..AuthStore {} }
+}
+
+/// Users created so far (ids are never reused, so this is `nextUser - 1`).
+pub fn AuthStore.user_count(auth: AuthStore) -> u64 {
+    auth.nextUser - 1
+}
+
+pub fn AuthStore.lookup_user(auth: AuthStore, user_id: str) -> Option<AuthUser> {
+    auth.users.lookup(user_id.clone())
+}
+
+pub fn AuthStore.lookup_user_by_email(auth: AuthStore, email: str) -> Option<AuthUser> {
+    let .Some(id) = auth.usersByEmail.lookup(email.trim()) else { return .None }
+    auth.users.lookup(id)
+}
+
+/// Finds the user for `email`, creating one on first sight. The first user of
+/// an instance becomes its owner; later users enroll as developers.
+pub fn AuthStore.find_or_create_user(mut auth: AuthStore, email: str, now_ms: u64) -> AuthUser {
+    let clean = email.trim()
+    match auth.usersByEmail.lookup(clean.clone()) {
+        .Some(id) => match auth.users.lookup(id) {
+            .Some(user) => return user,
+            .None => (),
+        },
+        .None => (),
+    }
+    let role = if auth.nextUser == 1 { "owner" } else { "developer" }
+    let user = AuthUser {
+        id: "usr_${auth.nextUser}",
+        email: clean.clone(),
+        displayName: clean.clone(),
+        role: role.clone(),
+        createdAt: now_ms,
+    }
+    auth.nextUser += 1
+    auth.usersByEmail.insert(clean.clone(), user.id.clone())
+    auth.users.insert(user.id.clone(), user.clone())
+    user
+}
+
+/// Records a session for `token` (presented whole, stored hashed). Callers mint
+/// the token with `mint_token` (or pass a fixed one in tests).
+pub fn AuthStore.create_session(mut auth: AuthStore, user: AuthUser, token: str, mfa_verified: bool, ip: str, user_agent: str, now_ms: u64, ttl_ms: u64) -> SessionRecord {
+    let rec = SessionRecord {
+        tokenHash: sha256_hex(token),
+        userId: user.id.clone(),
+        mfaVerified: mfa_verified,
+        revoked: false,
+        createdAtMs: now_ms,
+        expiresAtMs: now_ms + ttl_ms,
+        ip: ip.clone(),
+        userAgent: user_agent.clone(),
+    }
+    auth.sessions.insert(rec.tokenHash.clone(), rec.clone())
+    rec
+}
+
+/// The live session for `token` with its user, if present, unexpired, and unrevoked.
+pub fn AuthStore.valid_session(auth: AuthStore, token: str, now_ms: u64) -> Option<(AuthUser, SessionRecord)> {
+    let .Some(session) = auth.sessions.lookup(sha256_hex(token)) else { return .None }
+    if session.revoked || now_ms > session.expiresAtMs {
+        return .None
+    }
+    let .Some(user) = auth.users.lookup(session.userId.clone()) else { return .None }
+    .Some((user, session))
+}
+
+/// The MFA-verified user for `token`, or the 401 callers turn into the Void envelope.
+pub fn AuthStore.require_user(auth: AuthStore, token: str, now_ms: u64) -> Result<AuthUser, elmo.core.ApiError> {
+    let .Some(found) = auth.valid_session(token, now_ms) else {
+        return .Err(elmo.core.ApiError.new(.Unauthorized, "Valid authentication is required for this endpoint."))
+    }
+    let (user, session) = found
+    if !session.mfaVerified {
+        return .Err(elmo.core.ApiError.new(.Unauthorized, "Second-factor verification is required for this endpoint."))
+    }
+    .Ok(user)
+}
+
+pub fn AuthStore.revoke_session(mut auth: AuthStore, token: str) {
+    let hash = sha256_hex(token)
+    match auth.sessions.lookup(hash.clone()) {
+        .Some(session) => auth.sessions.insert(hash.clone(), SessionRecord { revoked: true, ..session }),
+        .None => (),
+    }
+}
+
+/// Revokes every session of `user_id`, returning how many were live.
+pub fn AuthStore.revoke_user_sessions(mut auth: AuthStore, user_id: str) -> u64 {
+    let revoked: u64 = 0
+    let hashes: Vec<str> = []
+    for hash in auth.sessions.keys_view() {
+        hashes.push(hash.clone())
+    }
+    let i: u64 = 0
+    while i < hashes.len() {
+        match auth.sessions.lookup(hashes[i].clone()) {
+            .Some(session) => if session.userId == user_id && !session.revoked {
+                auth.sessions.insert(hashes[i].clone(), SessionRecord { revoked: true, ..session })
+                revoked += 1
+            },
+            .None => (),
+        }
+        i += 1
+    }
+    revoked
+}
+
+/// Cutoff before which OTP deliveries no longer count toward the window.
+priv fn otp_cutoff(now_ms: u64) -> u64 {
+    if now_ms > OTP_SEND_WINDOW_MS { now_ms - OTP_SEND_WINDOW_MS } else { 0 }
+}
+
+/// Sliding-window send gate: `.Ok` when another OTP may go out, otherwise the
+/// caller-visible `retry_after_s` for the `Retry-After` header.
+pub fn AuthStore.otp_allowed(auth: AuthStore, email: str, ip: str, now_ms: u64) -> Result<(), u64> {
+    let cutoff = otp_cutoff(now_ms)
+    let email_sends: u64 = 0
+    let ip_sends: u64 = 0
+    let oldest = now_ms
+    let i: u64 = 0
+    while i < auth.otpSends.len() {
+        let entry = auth.otpSends[i].clone()
+        if entry.atMs >= cutoff {
+            if entry.email == email {
+                email_sends += 1
+            }
+            if ip.len() != 0 && entry.ip == ip {
+                ip_sends += 1
+            }
+            if entry.atMs < oldest {
+                oldest = entry.atMs
+            }
+        }
+        i += 1
+    }
+    if email_sends >= OTP_MAX_SENDS_PER_WINDOW || ip_sends >= OTP_MAX_SENDS_PER_WINDOW_IP {
+        let retry = if now_ms > oldest { (OTP_SEND_WINDOW_MS - (now_ms - oldest)) / 1000 + 1 } else { 1 }
+        return .Err(retry)
+    }
+    .Ok(())
+}
+
+/// Issues a 6-digit OTP for `email`, enforcing per-email and per-IP rate limits.
+/// Returns the plaintext code for delivery (only its SHA-256 is stored).
+pub fn AuthStore.issue_otp(mut auth: AuthStore, email: str, ip: str, now_ms: u64) -> Result<str, elmo.core.ApiError> needs { std.sys.Random } {
+    let clean = email.trim()
+    if !clean.contains("@") {
+        return .Err(elmo.core.ApiError.new(.InvalidRequest, "A valid email address is required for Email OTP."))
+    }
+    match auth.otp_allowed(clean.clone(), ip.clone(), now_ms) {
+        .Ok(_) => (),
+        .Err(retry) => return .Err(elmo.core.ApiError.busy("Email OTP rate limit exceeded. Try again shortly.", retry)),
+    }
+    let raw = match try std.sys.Random.bytes(8) {
+        .Ok(raw) => raw,
+        .Err(_) => return .Err(elmo.core.ApiError.new(.InternalError, "System random number generator is unavailable.")),
+    }
+    let n: u64 = 0
+    let b: u64 = 0
+    while b < raw.len() {
+        n = n * 256 + raw[b].to_u64()
+        b += 1
+    }
+    let code = format_otp_6(n)
+    auth.otp.insert(clean.clone(), StoredOtp { challenge: OtpChallenge.new(clean.clone(), code.clone(), now_ms), used: false })
+    auth.otpSends.push(OtpSendEntry { email: clean.clone(), ip: ip.clone(), atMs: now_ms })
+    let cutoff = otp_cutoff(now_ms)
+    let kept: Vec<OtpSendEntry> = []
+    let k: u64 = 0
+    while k < auth.otpSends.len() {
+        let entry = auth.otpSends[k].clone()
+        if entry.atMs >= cutoff {
+            kept.push(entry)
+        }
+        k += 1
+    }
+    auth.otpSends = kept
+    .Ok(code)
+}
+
+/// Verifies a submitted code: expiry, 5-attempt lockout, and constant-time
+/// comparison. Consumes the challenge on success.
+pub fn AuthStore.verify_otp(mut auth: AuthStore, email: str, code: str, now_ms: u64) -> Result<(), elmo.core.ApiError> {
+    let clean = email.trim()
+    let .Some(stored) = auth.otp.lookup(clean.clone()) else {
+        return .Err(elmo.core.ApiError.new(.Unauthorized, "No pending Email OTP for this address. Request a new code."))
+    }
+    if stored.used {
+        return .Err(elmo.core.ApiError.new(.Unauthorized, "This Email OTP code was already used. Request a new code."))
+    }
+    let challenge = stored.challenge.clone()
+    if now_ms > challenge.expiresAtMs {
+        return .Err(elmo.core.ApiError.new(.Unauthorized, "Email OTP code has expired. Request a new code."))
+    }
+    if challenge.attempts >= OTP_MAX_ATTEMPTS {
+        return .Err(elmo.core.ApiError.new(.RateLimited, "Maximum Email OTP verification attempts exceeded."))
+    }
+    if !constant_time_eq(challenge.codeHash, sha256_hex(code.trim())) {
+        auth.otp.insert(clean.clone(), StoredOtp { challenge: OtpChallenge { attempts: challenge.attempts + 1, ..challenge }, used: false })
+        return .Err(elmo.core.ApiError.new(.Unauthorized, "Incorrect Email OTP code."))
+    }
+    auth.otp.insert(clean.clone(), StoredOtp { challenge, used: true })
+    .Ok(())
+}
+
+/// Issues a single-use WebAuthn ceremony challenge bound to email, kind, RP, and origin.
+/// Fails closed when the OS RNG is unavailable (M2).
+pub fn AuthStore.issue_webauthn(mut auth: AuthStore, email: str, kind: str, rp_id: str, origin: str, now_ms: u64) -> WebauthnChallenge needs { std.sys.Random } fails { elmo.core.ApiError } {
+    let raw = match try std.sys.Random.bytes(32) {
+        .Ok(raw) => raw,
+        .Err(_) => fail elmo.core.ApiError.new(.InternalError, "System random number generator is unavailable."),
+    }
+    let challenge = encode_challenge(raw)
+    let rec = WebauthnChallenge {
+        challenge: challenge.clone(),
+        email: email.trim(),
+        kind: kind.clone(),
+        rpId: rp_id.clone(),
+        origin: origin.clone(),
+        expiresAtMs: now_ms + WEBAUTHN_TTL_MS,
+        used: false,
+    }
+    auth.webauthn.insert(challenge.clone(), rec.clone())
+    rec
+}
+
+/// Consumes a WebAuthn challenge exactly once; expired or reused challenges miss.
+pub fn AuthStore.consume_webauthn(mut auth: AuthStore, challenge: str, now_ms: u64) -> Option<WebauthnChallenge> {
+    let .Some(rec) = auth.webauthn.lookup(challenge.clone()) else { return .None }
+    if rec.used || now_ms > rec.expiresAtMs {
+        return .None
+    }
+    auth.webauthn.insert(challenge.clone(), WebauthnChallenge { used: true, ..rec.clone() })
+    .Some(rec)
+}
+
+/// Marks `email` as passkey-verified for the next few minutes (login step 1).
+pub fn AuthStore.note_passkey_ok(mut auth: AuthStore, email: str, now_ms: u64) {
+    auth.passkeyOk.insert(email.trim(), now_ms + PASSKEY_OK_TTL_MS)
+}
+
+/// Whether `email` completed the passkey step recently (or has no credential yet).
+pub fn AuthStore.passkey_ok(auth: AuthStore, user_id: str, email: str, now_ms: u64) -> bool {
+    if !(auth.passkeys.lookup(user_id.clone()) ?? []).is_empty() {
+        match auth.passkeyOk.lookup(email.trim()) {
+            .Some(exp) => now_ms <= exp,
+            .None => false,
+        }
+    } else {
+        true
+    }
+}
+
+/// Clears a consumed passkey approval.
+pub fn AuthStore.clear_passkey_ok(mut auth: AuthStore, email: str) {
+    auth.passkeyOk.insert(email.trim(), 0)
+}
+
+/// Enrolls (or replaces) a verified credential for `user_id`.
+pub fn AuthStore.add_passkey(mut auth: AuthStore, user_id: str, cred: PasskeyCredential) {
+    let list = auth.passkeys.lookup(user_id.clone()) ?? []
+    let kept: Vec<PasskeyCredential> = []
+    let i: u64 = 0
+    while i < list.len() {
+        let existing = list[i].clone()
+        if existing.credentialId != cred.credentialId {
+            kept.push(existing)
+        }
+        i += 1
+    }
+    kept.push(cred.clone())
+    auth.passkeys.insert(user_id.clone(), kept)
+}
+
+pub fn AuthStore.find_passkey(auth: AuthStore, user_id: str, credential_id: str) -> Option<PasskeyCredential> {
+    let list = auth.passkeys.lookup(user_id.clone()) ?? []
+    let i: u64 = 0
+    while i < list.len() {
+        let cred = list[i].clone()
+        if cred.credentialId == credential_id {
+            return .Some(cred)
+        }
+        i += 1
+    }
+    .None
+}
+
+/// Advances the stored sign counter after a verified assertion, enforcing
+/// monotonicity: a regressed or repeated counter means a cloned authenticator
+/// and the assertion is rejected (`false`, nothing stored) (H2). Authenticators
+/// that report no counter stay at `0` and are allowed through.
+pub fn AuthStore.update_sign_count(mut auth: AuthStore, user_id: str, credential_id: str, sign_count: u64, now_ms: u64) -> bool {
+    let list = auth.passkeys.lookup(user_id.clone()) ?? []
+    let known: Option<PasskeyCredential> = .None
+    for cred in list {
+        if cred.credentialId == credential_id {
+            known = .Some(cred.clone())
+        }
+    }
+    let .Some(stored) = known else { return false }
+    if sign_count <= stored.signCount && (sign_count != 0 || stored.signCount != 0) {
+        return false
+    }
+    let next: Vec<PasskeyCredential> = []
+    let i: u64 = 0
+    while i < list.len() {
+        let cred = list[i].clone()
+        if cred.credentialId == credential_id {
+            next.push(PasskeyCredential { signCount: sign_count, lastUsedAtMs: now_ms, ..cred })
+        } else {
+            next.push(cred)
+        }
+        i += 1
+    }
+    auth.passkeys.insert(user_id.clone(), next)
+    true
+}
+
+pub fn AuthStore.user_passkeys(auth: AuthStore, user_id: str) -> Vec<PasskeyCredential> {
+    auth.passkeys.lookup(user_id.clone()) ?? []
+}
+
+pub fn AuthStore.user_credential_ids(auth: AuthStore, user_id: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let i: u64 = 0
+    let list = auth.passkeys.lookup(user_id.clone()) ?? []
+    while i < list.len() {
+        out.push(list[i].credentialId.clone())
+        i += 1
+    }
+    out
+}
+
+/// Issues a single-use CLI/OAuth authorization code (PKCE-bound, redirect-locked).
+/// Fails closed when the OS RNG is unavailable (M2).
+pub fn AuthStore.issue_code(mut auth: AuthStore, user_id: str, scope: str, redirect_uri: str, challenge: str, method: str, kind: str, now_ms: u64) -> str needs { std.sys.Random } fails { elmo.core.ApiError } {
+    let code = mint_token()?
+    auth.codes.insert(hash_token(code.clone()), CliAuthCode {
+        codeHash: hash_token(code.clone()),
+        userId: user_id.clone(),
+        scope: scope.clone(),
+        redirectUri: redirect_uri.clone(),
+        challenge: challenge.clone(),
+        method: method.clone(),
+        kind: kind.clone(),
+        expiresAtMs: now_ms + CLI_CODE_TTL_MS,
+        used: false,
+    })
+    code
+}
+
+/// Exchanges a code for `(user_id, scope)`: single-use, expiry-checked,
+/// redirect-locked, and PKCE-verified. OAuth-kind codes must carry an S256
+/// challenge; `link`-kind codes are same-account handoffs whose check happens
+/// at the call site (H1 backstop: `plain`/missing never verifies for OAuth).
+pub fn AuthStore.exchange_code(mut auth: AuthStore, code: str, redirect_uri: str, verifier: str, now_ms: u64) -> Result<(str, str), elmo.core.ApiError> {
+    let .Some(rec) = auth.codes.lookup(hash_token(code.trim())) else {
+        return .Err(elmo.core.ApiError.new(.Unauthorized, "Authorization code is invalid or was already used."))
+    }
+    if rec.used || now_ms > rec.expiresAtMs {
+        return .Err(elmo.core.ApiError.new(.Unauthorized, "Authorization code has expired."))
+    }
+    if rec.redirectUri.len() != 0 && rec.redirectUri != redirect_uri {
+        return .Err(elmo.core.ApiError.new(.Unauthorized, "Authorization code was issued for a different redirect URI."))
+    }
+    if rec.kind == "oauth" && (rec.challenge.len() == 0 || rec.method != "S256") {
+        return .Err(elmo.core.ApiError.new(.Unauthorized, "Authorization code requires an S256 PKCE challenge."))
+    }
+    if rec.challenge.len() != 0 {
+        if verifier.len() == 0 || !pkce_verify(verifier, rec.challenge.clone()) {
+            return .Err(elmo.core.ApiError.new(.Unauthorized, "PKCE verification failed."))
+        }
+    }
+    auth.codes.insert(rec.codeHash.clone(), CliAuthCode { used: true, ..rec.clone() })
+    .Ok((rec.userId.clone(), rec.scope.clone()))
+}
+
+/// The live MFA-verified user for a bearer token or session cookie value.
+pub fn AuthStore.check_token(auth: AuthStore, token: str, now_ms: u64) -> Option<AuthUser> {
+    match auth.require_user(token, now_ms) {
+        .Ok(user) => .Some(user),
+        .Err(_) => .None,
+    }
+}

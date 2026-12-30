@@ -1,0 +1,6 @@
+/// `elmo.tail`: Runtime log and trace ingestion models from BLADE cell tail producers.
+Package {
+    name: "elmo.tail"
+    src: "src"
+    caps: []
+}

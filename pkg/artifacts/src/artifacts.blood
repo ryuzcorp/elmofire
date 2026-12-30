@@ -1,0 +1,312 @@
+/// Content-addressed code, asset segment, and release pack layout backed by `blade.artifact`.
+namespace elmo.artifacts
+
+/// Sanitizes an identifier so it fits `artifact.validate_namespace` (alphanumeric, `.`, `_`, `-`).
+priv fn clean_id(id: str) -> str {
+    let out = ""
+    let i: u64 = 0
+    while i < id.len() {
+        let b = id.byte(i)
+        let ok = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '.' || b == '_' || b == '-'
+        if ok {
+            out.push(id[i..i + 1].clone())
+        } else {
+            out.push("-")
+        }
+        i += 1
+    }
+    out
+}
+
+pub fn workers_namespace(project_id: str) -> str fails { elmo.core.ApiError } {
+    let ns = "sys-workers-${clean_id(project_id)}"
+    if artifact.validate_namespace(ns) is .Some(reason) {
+        fail elmo.core.ApiError.new(.InvalidRequest, "Invalid worker artifact namespace: ${reason}")
+    }
+    ns
+}
+
+pub fn assets_namespace(project_id: str) -> str fails { elmo.core.ApiError } {
+    let ns = "sys-assets-${clean_id(project_id)}"
+    if artifact.validate_namespace(ns) is .Some(reason) {
+        fail elmo.core.ApiError.new(.InvalidRequest, "Invalid asset artifact namespace: ${reason}")
+    }
+    ns
+}
+
+pub fn releases_namespace(project_id: str) -> str fails { elmo.core.ApiError } {
+    let ns = "sys-releases-${clean_id(project_id)}"
+    if artifact.validate_namespace(ns) is .Some(reason) {
+        fail elmo.core.ApiError.new(.InvalidRequest, "Invalid release artifact namespace: ${reason}")
+    }
+    ns
+}
+
+/// Returns the BLADE `$D1` system store name (`artifacts/<ns>`) for a validated namespace.
+pub fn store_object_name(ns: str) -> str {
+    artifact.store_name(ns)
+}
+
+/// Validates a deployment or Git reference (`refs/deployments/<id>`, `refs/heads/prod`) via `blade.artifact`.
+pub fn check_release_ref(reference: str) -> () fails { elmo.core.ApiError } {
+    if artifact.validate_ref(reference) is .Some(reason) {
+        fail elmo.core.ApiError.new(.InvalidRequest, "Invalid artifact ref '${reference}': ${reason}")
+    }
+}
+
+@derive(std.Json, Eq, Show)
+pub struct ModuleDescriptor {
+    pub path: str,
+    pub sha256: str,
+    pub size: u64,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct PresignedUpload {
+    pub path: str,
+    pub sha256: str,
+    pub uploadUrl: str,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct UploadPlan {
+    pub namespaceStore: str,
+    pub uploads: Vec<PresignedUpload>,
+    pub cachedCount: u64,
+}
+
+/// Deduplicates incoming Worker modules or asset segments against `known_blobs` (`artifact_blobs`)
+/// and returns presigned streaming upload URLs only for missing SHA-256 digests.
+pub fn plan_uploads(
+    api_origin: str,
+    kind: str,
+    project_id: str,
+    modules: [ModuleDescriptor],
+    known_blobs: Set<str>,
+) -> UploadPlan fails { elmo.core.ApiError } {
+    let ns = if kind == "worker" { workers_namespace(project_id)? } else { assets_namespace(project_id)? }
+    let uploads: Vec<PresignedUpload> = []
+    let cached: u64 = 0
+    for m in modules {
+        if artifact.validate_path(m.path) is .Some(reason) {
+            fail elmo.core.ApiError.new(.InvalidRequest, "Invalid module path '${m.path}': ${reason}")
+        }
+        if !elmo.core.is_valid_sha256(m.sha256) {
+            fail elmo.core.ApiError.new(.InvalidRequest, "Invalid module sha256 '${m.sha256}'")
+        }
+        if m.size > artifact.BUNDLE_MAX {
+            fail elmo.core.ApiError.new(.InvalidRequest, "Module '${m.path}' exceeds artifact.BUNDLE_MAX")
+        }
+        if known_blobs.contains(m.sha256) {
+            cached += 1
+        } else {
+            uploads.push(PresignedUpload {
+                path: m.path.clone(),
+                sha256: m.sha256.clone(),
+                uploadUrl: "${api_origin}/internal/upload/${kind}/${project_id}/${m.sha256}",
+            })
+        }
+    }
+    UploadPlan {
+        namespaceStore: store_object_name(ns),
+        uploads,
+        cachedCount: cached,
+    }
+}
+
+/// One content-addressed blob row, mirroring `artifact_blobs` in `artifacts/<ns>`: the raw bytes
+/// plus the chunk count the BLADE host slice spills at once the blob exceeds `CONTENT_MAX`.
+@derive(std.Json, Eq, Show)
+pub struct BlobRecord {
+    pub sha256: str,
+    pub size: u64,
+    pub chunks: u64,
+    pub store: str,
+    pub data: Vec<u8>,
+}
+
+/// One immutable release pack, mirroring `artifact_refs` + `artifact_blobs` in
+/// `artifacts/sys-releases-<project_id>`: the resolved module/asset digests behind
+/// `refs/deployments/<deployment_id>`. Retained after cutover so rollback is instant.
+@derive(std.Json, Eq, Show)
+pub struct ReleasePack {
+    pub projectId: str,
+    pub deploymentId: str,
+    pub releaseRef: str,
+    pub workerSha256: Option<str> = .None,
+    pub assetSha256s: Vec<str> = [],
+    pub createdAt: u64,
+}
+
+/// Largest single blob the streaming ingest accepts (mirrors `artifact.BUNDLE_MAX`).
+pub const MAX_BLOB_BYTES: u64 = artifact.BUNDLE_MAX
+
+/// Process-local mirror of the three `$D1` artifact tables (`artifact_repos` incarnations are the
+/// per-kind namespaces themselves; `artifact_refs` are the release refs; `artifact_blobs` are the
+/// chunked blobs). Keyed by `project_id` so one instance serves every project.
+pub struct ArtifactIndex {
+    pub blobs: Map<str, BlobRecord> = Map.new<str, BlobRecord>(),
+    pub releases: Map<str, ReleasePack> = Map.new<str, ReleasePack>(),
+    pub prod: Map<str, str> = Map.new<str, str>(),
+}
+
+pub fn ArtifactIndex.new() -> ArtifactIndex {
+    ArtifactIndex {}
+}
+
+/// Content-address key for a blob inside one `$D1` namespace store.
+pub fn blob_key(ns: str, sha256: str) -> str {
+    "${ns}/${sha256}"
+}
+
+/// Content-address key for a staged release pack.
+pub fn release_key(project_id: str, deployment_id: str) -> str {
+    "${project_id}/${deployment_id}"
+}
+
+/// How many `CONTENT_MAX` chunks a blob of `size` bytes spills into (empty blobs take one row).
+pub fn chunk_count(size: u64) -> u64 {
+    if size == 0 { return 1 }
+    (size + artifact.CONTENT_MAX - 1) / artifact.CONTENT_MAX
+}
+
+/// Streams an uploaded blob into `artifact_blobs`, verifying the SHA-256 digest on completion the
+/// way the BLADE host slice does. Fails when the digest or size is invalid, the blob exceeds
+/// `BUNDLE_MAX`, or the bytes do not hash to `expected_sha256`.
+pub fn ArtifactIndex.ingest_blob(
+    mut idx: ArtifactIndex,
+    ns: str,
+    expected_sha256: str,
+    data: Vec<u8>,
+) -> BlobRecord fails { elmo.core.ApiError } {
+    if artifact.validate_namespace(ns) is .Some(reason) {
+        fail elmo.core.ApiError.new(.InvalidRequest, "Invalid artifact namespace: ${reason}")
+    }
+    if !elmo.core.is_valid_sha256(expected_sha256) {
+        fail elmo.core.ApiError.new(.InvalidRequest, "Invalid blob sha256 '${expected_sha256}'")
+    }
+    let size = data.len()
+    if size > artifact.BUNDLE_MAX {
+        fail elmo.core.ApiError.new(.InvalidRequest, "Blob '${expected_sha256}' exceeds artifact.BUNDLE_MAX")
+    }
+    let actual = elmo.auth.encode_hex_sha256(data)
+    if actual != expected_sha256 {
+        fail elmo.core.ApiError.new(.InvalidRequest, "SHA-256 mismatch for blob '${expected_sha256}'")
+    }
+    let record = BlobRecord {
+        sha256: expected_sha256.clone(),
+        size,
+        chunks: chunk_count(size),
+        store: artifact.store_name(ns),
+        data: data.clone(),
+    }
+    idx.blobs.insert(blob_key(ns, expected_sha256), record.clone())
+    record
+}
+
+/// Whether the blob `sha256` is already stored in namespace `ns`.
+pub fn ArtifactIndex.has_blob(idx: view ArtifactIndex, ns: str, sha256: str) -> bool {
+    idx.blobs.lookup(blob_key(ns, sha256)) is .Some
+}
+
+/// Fails with the first digest of `digests` that is missing from namespace `ns`.
+pub fn ArtifactIndex.verify_digests(idx: view ArtifactIndex, ns: str, digests: [str]) -> () fails { elmo.core.ApiError } {
+    for digest in digests {
+        if !idx.has_blob(ns, digest) {
+            fail elmo.core.ApiError.new(.InvalidRequest, "Blob '${digest}' was not uploaded to '${ns}'")
+        }
+    }
+}
+
+/// The CAS ref naming one deployment's immutable release pack.
+pub fn release_ref_for(deployment_id: str) -> str {
+    "refs/deployments/${deployment_id}"
+}
+
+/// Stages an immutable release pack after `POST /projects/:id/deploy` verified every digest:
+/// CAS-inserts `refs/deployments/<deployment_id>` pointing at the resolved worker/asset blobs.
+pub fn ArtifactIndex.stage_release(
+    mut idx: ArtifactIndex,
+    project_id: str,
+    deployment_id: str,
+    worker_sha256: Option<str>,
+    asset_sha256s: [str],
+    created_at: u64,
+) -> ReleasePack fails { elmo.core.ApiError } {
+    let reference = release_ref_for(deployment_id)
+    check_release_ref(reference)?
+    let worker_ns = workers_namespace(project_id)?
+    if worker_sha256 is .Some(sha) {
+        idx.verify_digests(worker_ns, [sha.clone()])?
+    }
+    let assets_ns = assets_namespace(project_id)?
+    idx.verify_digests(assets_ns, asset_sha256s)?
+    let pack = ReleasePack {
+        projectId: project_id.clone(),
+        deploymentId: deployment_id.clone(),
+        releaseRef: reference,
+        workerSha256: worker_sha256.clone(),
+        assetSha256s: asset_sha256s.to_vec(),
+        createdAt: created_at,
+    }
+    idx.releases.insert(release_key(project_id, deployment_id), pack.clone())
+    pack
+}
+
+/// Atomically switches the live pointer at `refs/heads/prod` to a retained release pack.
+/// Fails when no pack was staged for the deployment (packs are never deleted on cutover).
+pub fn ArtifactIndex.activate_release(
+    mut idx: ArtifactIndex,
+    project_id: str,
+    deployment_id: str,
+) -> ReleasePack fails { elmo.core.ApiError } {
+    let .Some(pack) = idx.releases.lookup(release_key(project_id, deployment_id)) else {
+        fail elmo.core.ApiError.new(.InvalidRequest, "No retained release pack for deployment '${deployment_id}'")
+    }
+    idx.prod.insert(project_id.clone(), deployment_id.clone())
+    pack
+}
+
+/// The currently live (activated) release pack for a project, if any deployment went live.
+pub fn ArtifactIndex.active_release(idx: view ArtifactIndex, project_id: str) -> Option<ReleasePack> {
+    if idx.prod.lookup(project_id) is .Some(deployment_id) {
+        return idx.releases.lookup(release_key(project_id, deployment_id))
+    }
+    .None
+}
+
+/// One SSE deployment event frame (`GET /projects/:id/deployments/:deploymentId/events`).
+@derive(std.Json, Eq, Show)
+pub struct DeployEvent {
+    pub deploymentId: str,
+    pub phase: str,
+    pub seq: u64,
+}
+
+/// Real deployment phases, replayed in order on the SSE stream (`staging`, `migrating`,
+/// `activating`, then terminal `live`).
+pub fn deploy_phases() -> Vec<str> {
+    ["staging", "migrating", "activating", "live"].to_vec()
+}
+
+/// The phase prefix to replay for a stored deployment `status`: live deployments replay every
+/// phase, failed deployments replay through `failed`, in-flight deployments through their phase,
+/// and unknown statuses replay just `staging` (the run restarts from the beginning).
+pub fn phases_for_status(status: str) -> Vec<str> {
+    if status == "live" { return deploy_phases() }
+    if status == "failed" { return ["staging", "migrating", "activating", "failed"].to_vec() }
+    let phases = deploy_phases()
+    let out: Vec<str> = []
+    for phase in phases {
+        out.push(phase.clone())
+        if phase == status { break }
+    }
+    if out.is_empty() || out[out.len() - 1] != status {
+        return ["staging"].to_vec()
+    }
+    out
+}
+
+pub fn deploy_event(deployment_id: str, phase: str, seq: u64) -> DeployEvent {
+    DeployEvent { deploymentId: deployment_id.clone(), phase: phase.clone(), seq }
+}

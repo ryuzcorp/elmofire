@@ -1,0 +1,26 @@
+namespace elmo.core
+
+test "slug validation enforces lowercase DNS-safe labels" {
+    assert is_valid_slug("my-app")
+    assert is_valid_slug("a1")
+    assert !is_valid_slug("")
+    assert !is_valid_slug("-bad")
+    assert !is_valid_slug("bad-")
+    assert !is_valid_slug("BadUpper")
+    assert !is_valid_slug("bad_underscore")
+}
+
+test "sha256 validation checks 64 lowercase hex digits" {
+    assert is_valid_sha256("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
+    assert !is_valid_sha256("e3b0c442")
+    assert !is_valid_sha256("E3B0C44298FC1C149AFBF4C8996FB92427AE41E4649B934CA495991B7852B855")
+}
+
+test "discovery document serializes Void CLI capability flags" {
+    let doc = DiscoveryDocument.from_config(PlatformConfig.local())
+    let json = std.json.encode(doc)
+    assert json.contains("\"directWorkerUpload\":true")
+    assert json.contains("\"workerModuleStore\":true")
+    assert json.contains("\"assetSegments\":true")
+    assert json.contains("\"passkey-otp\"")
+}

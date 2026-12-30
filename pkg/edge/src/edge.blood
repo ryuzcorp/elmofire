@@ -1,0 +1,370 @@
+/// Multi-tenant Host header parser and deployment routing resolver for `elmofire-edge`.
+namespace elmo.edge
+
+@derive(Eq, Show)
+pub enum HostTarget {
+    /// Production project subdomain: `<slug>.<app_domain>`.
+    Production { slug: str },
+    /// Preview deployment subdomain: `<deploy_id>--<slug>.<app_domain>`.
+    Preview { deployment_id: str, slug: str },
+    /// Attached custom domain: `<hostname>`.
+    CustomDomain { hostname: str },
+}
+
+/// Strips an optional `:port` suffix and lowercases ASCII letters in `host`.
+pub fn normalize_host(host: str) -> str {
+    let trimmed = host.trim()
+    let end = match try trimmed.find(":") {
+        .Ok(idx) => idx,
+        .Err(_) => trimmed.len(),
+    }
+    let out = ""
+    let i: u64 = 0
+    while i < end {
+        let b = trimmed.byte(i)
+        if b >= 'A' && b <= 'Z' {
+            let lower = [b + 32]
+            out.push((try std.text.from_utf8_slice(lower)).ok() ?? "")
+        } else {
+            out.push(trimmed[i..i + 1].clone())
+        }
+        i += 1
+    }
+    out
+}
+
+/// One tenant binding mapped onto a BLADE `$` actor: `target` names the physical
+/// coordinate (`<actor>:<store>` for `$D1`/`$KV`/`$R2`/`$Queue`, `do:<Class>/<id>`
+/// for Durable Objects, `artifact:<ns>` for `blade.artifact` stores).
+@derive(std.Json, Eq, Show)
+pub struct TenantBinding {
+    pub kind: str,
+    pub name: str,
+    pub target: str,
+}
+
+/// One cell environment variable contributed by the bindings plane.
+@derive(std.Json, Eq, Show)
+pub struct EnvVar {
+    pub name: str,
+    pub value: str,
+}
+
+priv fn clean_ns(id: str) -> str {
+    let out = ""
+    let i: u64 = 0
+    while i < id.len() {
+        let b = id.byte(i)
+        let ok = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '.' || b == '_' || b == '-'
+        if ok {
+            out.push(id[i..i + 1].clone())
+        } else {
+            out.push("-")
+        }
+        i += 1
+    }
+    out
+}
+
+priv fn clean_class(name: str) -> str {
+    let out = ""
+    let i: u64 = 0
+    while i < name.len() {
+        let b = name.byte(i)
+        let ok = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_'
+        if ok {
+            out.push(name[i..i + 1].clone())
+        } else {
+            out.push("_")
+        }
+        i += 1
+    }
+    if out.is_empty() { "DO" } else { out }
+}
+
+/// `<project_id>_<Class>` Durable Object class prefixing so tenants can never
+/// collide on (or squat) each other's classes.
+pub fn do_class_name(project_id: str, class: str) -> str {
+    "${clean_ns(project_id)}_${clean_class(class)}"
+}
+
+/// Canonical tenant bindings for a project: D1/KV/R2/Queue/Cron/Workflow `$` actors,
+/// asset + artifact stores, and one `do` binding per declared Durable Object class
+/// (class name prefixed with the project id). Cron lands on the per-project
+/// `CronScheduler` instance; workflows on `ManagedWorkflowControl`.
+pub fn bindings_for(project_id: str, do_classes: [str]) -> Vec<TenantBinding> {
+    let clean = clean_ns(project_id)
+    let out = [
+        TenantBinding { kind: "d1", name: "DB", target: "d1:sys-d1-${clean}" },
+        TenantBinding { kind: "kv", name: "KV", target: "kv:sys-kv-${clean}" },
+        TenantBinding { kind: "r2", name: "BUCKET", target: "r2:sys-r2-${clean}" },
+        TenantBinding { kind: "queue", name: "QUEUE", target: "queue:sys-queue-${clean}" },
+        TenantBinding { kind: "cron", name: "CRON", target: "do:CronScheduler/${project_id}" },
+        TenantBinding { kind: "workflow", name: "WORKFLOWS", target: "do:ManagedWorkflowControl/${project_id}" },
+        TenantBinding { kind: "assets", name: "ASSETS", target: "artifact:sys-assets-${clean}" },
+        TenantBinding { kind: "artifacts", name: "ARTIFACTS", target: "artifact:${clean}" },
+    ]
+    for class in do_classes {
+        out.push(TenantBinding {
+            kind: "do",
+            name: class.clone(),
+            target: "do:${do_class_name(project_id, class)}",
+        })
+    }
+    out
+}
+
+/// Cell environment contributed by the bindings plane: binding targets, project identity,
+/// and the secrets epoch (bumped on every secret set/delete/rotate so a cutover picks up
+/// fresh env). Decrypted secret values are merged in by the control plane at deploy time;
+/// only names and the epoch travel here, never plaintext.
+pub fn binding_env(project_id: str, slug: str, epoch: u64, bindings: [TenantBinding]) -> Vec<EnvVar> {
+    let out = [
+        EnvVar { name: "ELMO_PROJECT_ID", value: project_id.clone() },
+        EnvVar { name: "ELMO_PROJECT_SLUG", value: slug.clone() },
+        EnvVar { name: "ELMO_SECRETS_EPOCH", value: "$epoch" },
+    ]
+    for b in bindings {
+        out.push(EnvVar { name: "ELMO_BINDING_${b.name}", value: b.target.clone() })
+    }
+    out
+}
+
+/// Challenge path the customer serves the DCV token at (`/.well-known/elmo-dcv/<token>`).
+pub fn dcv_path(token: str) -> str {
+    "/.well-known/elmo-dcv/${token}"
+}
+
+/// Full HTTP URL the control plane fetches for DCV verification (port 80, no TLS:
+/// the token is a bearer proof only when served from the claimed hostname).
+pub fn dcv_url(hostname: str, token: str) -> str {
+    "http://${hostname}/.well-known/elmo-dcv/${token}"
+}
+
+/// Accepts the served body when it is exactly the token (surrounding whitespace tolerated).
+pub fn check_dcv_body(token: str, body: str) -> bool {
+    body.trim() == token
+}
+
+/// DNS TXT fallback (`_elmo-dcv.<host>` -> `elmo-dcv=<token>`).
+pub fn dcv_txt_name(hostname: str) -> str {
+    "_elmo-dcv.${hostname}"
+}
+
+pub fn dcv_txt_value(token: str) -> str {
+    "elmo-dcv=${token}"
+}
+
+priv fn is_hostname_label(label: str) -> bool {
+    if label.is_empty() || label.len() > 63 { return false }
+    if label.byte(0) == '-' || label.byte(label.len() - 1) == '-' { return false }
+    let i: u64 = 0
+    while i < label.len() {
+        let b = label.byte(i)
+        if !((b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-') { return false }
+        i += 1
+    }
+    true
+}
+
+/// Custom hostname syntax: 2+ dot-separated lowercase labels of 1..63 `[a-z0-9-]`
+/// (no leading/trailing hyphen or dot), at most 253 chars, and never the app domain
+/// itself or one of its subdomains (those route automatically).
+pub fn is_valid_custom_hostname(host: str, app_domain: str) -> bool {
+    let h = normalize_host(host)
+    let base = normalize_host(app_domain)
+    if h.is_empty() || h.len() > 253 { return false }
+    if h.ends_with(".") { return false }
+    if h == base || h.ends_with(".${base}") { return false }
+    let start: u64 = 0
+    let count: u64 = 0
+    while start < h.len() {
+        let end = match try h[start..h.len()].find(".") {
+            .Ok(rel) => start + rel,
+            .Err(_) => h.len(),
+        }
+        if !is_hostname_label(h[start..end].clone()) { return false }
+        count += 1
+        start = if end == h.len() { h.len() } else { end + 1 }
+    }
+    count >= 2
+}
+
+/// Resolves an incoming HTTP `Host` header against `app_domain` (`apps.elmo.example.com`).
+pub fn classify_host(raw_host: str, app_domain: str) -> Option<HostTarget> {
+    let host = normalize_host(raw_host)
+    let base = normalize_host(app_domain)
+    if host.is_empty() || host == base { return .None }
+    let suffix = ".${base}"
+    if host.ends_with(suffix) {
+        let label = host[0..host.len() - suffix.len()].clone()
+        if label.contains(".") || label.is_empty() { return .None }
+        if (try label.find("--")) is .Ok(sep) {
+            let dep_id = label[0..sep].clone()
+            let slug = label[sep + 2..label.len()].clone()
+            if !dep_id.is_empty() && elmo.core.is_valid_slug(slug) {
+                return .Some(.Preview { deployment_id: dep_id, slug })
+            }
+            return .None
+        }
+        if elmo.core.is_valid_slug(label) {
+            return .Some(.Production { slug: label })
+        }
+        return .None
+    }
+    .Some(.CustomDomain { hostname: host })
+}
+
+/// One tenant route: the project serving a hostname plus the deployment pinned to it (`.None`
+/// tracks the project's live pointer instead of a frozen preview).
+@derive(Eq, Show)
+pub struct ResolvedRoute {
+    pub projectId: str,
+    pub deploymentId: Option<str> = .None,
+}
+
+/// Minimal project routing snapshot the control plane hands to the edge (built from `Repository`
+/// projects + active deployments + verified custom domains, so the table never duplicates it).
+@derive(Eq, Show)
+pub struct ProjectRoute {
+    pub slug: str,
+    pub projectId: str,
+    pub activeDeploymentId: Option<str> = .None,
+    pub customHostnames: Vec<str> = [],
+}
+
+/// Multi-tenant routing table for `elmofire-edge`: production `<slug>.<app_domain>` entries,
+/// `<deploy_id>--<slug>.<app_domain>` previews, and verified custom domains. Pushed on every
+/// deploy/rollback cutover; keyed by `project_id` so two projects never share a cell.
+pub struct RoutingTable {
+    pub production: Map<str, str> = Map.new<str, str>(),
+    pub previews: Map<str, str> = Map.new<str, str>(),
+    pub custom: Map<str, str> = Map.new<str, str>(),
+}
+
+pub fn RoutingTable.new() -> RoutingTable {
+    RoutingTable {}
+}
+
+/// Rebuilds the table from the control-plane snapshot: one production entry per project slug,
+/// one preview entry per active deployment, one entry per verified custom domain.
+pub fn RoutingTable.rebuild_table(mut table: RoutingTable, projects: [ProjectRoute]) {
+    table.production = Map.new<str, str>()
+    table.previews = Map.new<str, str>()
+    table.custom = Map.new<str, str>()
+    for entry in projects {
+        table.production.insert(entry.slug.clone(), entry.projectId.clone())
+        if entry.activeDeploymentId is .Some(dep_id) {
+            table.previews.insert("${dep_id}--${entry.slug}", entry.projectId.clone())
+        }
+        for hostname in entry.customHostnames {
+            table.custom.insert(normalize_host(hostname), entry.projectId.clone())
+        }
+    }
+}
+
+/// Atomically switches `<slug>.<app_domain>` (and its preview alias) to `deployment_id` after the
+/// release pack is staged: the instant-cutover half of deploy/rollback.
+pub fn RoutingTable.cutover_production(mut table: RoutingTable, slug: str, project_id: str, deployment_id: str) {
+    table.production.insert(slug.clone(), project_id.clone())
+    table.previews.insert("${deployment_id}--${slug}", project_id.clone())
+}
+
+/// Drops every route for a deleted project so drained cells can never be re-addressed.
+pub fn RoutingTable.drop_project(mut table: RoutingTable, slug: str, project_id: str) {
+    let production: Map<str, str> = Map.new<str, str>()
+    for key in table.production.keys_view() {
+        if table.production.lookup(key) is .Some(owner) {
+            if key.clone() != slug || owner.clone() != project_id {
+                production.insert(key.clone(), owner.clone())
+            }
+        }
+    }
+    table.production = production
+    let previews: Map<str, str> = Map.new<str, str>()
+    for key in table.previews.keys_view() {
+        if table.previews.lookup(key) is .Some(owner) && owner.clone() != project_id {
+            previews.insert(key.clone(), owner.clone())
+        }
+    }
+    table.previews = previews
+    let custom: Map<str, str> = Map.new<str, str>()
+    for host in table.custom.keys_view() {
+        if table.custom.lookup(host) is .Some(owner) && owner.clone() != project_id {
+            custom.insert(host.clone(), owner.clone())
+        }
+    }
+    table.custom = custom
+}
+
+/// Resolves an incoming `Host` header to the project (and frozen preview deployment, if any)
+/// that owns it. Production and preview hosts dispatch into jailed BLADE cells; anything else is
+/// either a custom domain or unroutable (`.None`).
+pub fn resolve_route(raw_host: str, app_domain: str, table: RoutingTable) -> Option<ResolvedRoute> {
+    let host = normalize_host(raw_host)
+    match classify_host(raw_host, app_domain) {
+        .Some(.Production { slug }) => {
+            if table.production.lookup(slug) is .Some(project_id) {
+                return .Some(ResolvedRoute { projectId: project_id, deploymentId: .None })
+            }
+            .None
+        },
+        .Some(.Preview { deployment_id, slug }) => {
+            if table.previews.lookup("${deployment_id}--${slug}") is .Some(project_id) {
+                return .Some(ResolvedRoute { projectId: project_id, deploymentId: .Some(deployment_id.clone()) })
+            }
+            .None
+        },
+        .Some(.CustomDomain { hostname }) => {
+            if table.custom.lookup(hostname) is .Some(project_id) {
+                return .Some(ResolvedRoute { projectId: project_id, deploymentId: .None })
+            }
+            // Unlisted external hosts are unroutable: never dispatch them to a tenant cell.
+            .None
+        },
+        .None => .None,
+    }
+}
+
+/// Preview hostname for a deployment: `<deploy_id>--<slug>.<app_domain>`.
+pub fn preview_host(deployment_id: str, slug: str, app_domain: str) -> str {
+    "${deployment_id}--${slug}.${app_domain}"
+}
+
+/// One materialized file of an active release pack: the blob bytes the cell bind-mounts
+/// read-only at `/assets` (or executes as the Worker module), resolved from `blade.artifact`.
+@derive(Eq, Show)
+pub struct MaterializedFile {
+    pub path: str,
+    pub sha256: str,
+    pub size: u64,
+    pub bytes: Vec<u8>,
+}
+
+/// Materializes the active release pack for a jailed BLADE cell: resolves the worker module plus
+/// every asset segment through the artifact index the way `blade.artifact` content reads do.
+/// Missing blobs fail instead of serving half a release.
+pub fn materialize_pack(
+    idx: elmo.artifacts.ArtifactIndex,
+    pack: elmo.artifacts.ReleasePack,
+    module_path: str,
+) -> Vec<MaterializedFile> fails { elmo.core.ApiError } {
+    let out: Vec<MaterializedFile> = []
+    let worker_ns = elmo.artifacts.workers_namespace(pack.projectId)?
+    let assets_ns = elmo.artifacts.assets_namespace(pack.projectId)?
+    if pack.workerSha256 is .Some(sha) {
+        let .Some(blob) = idx.blobs.lookup(elmo.artifacts.blob_key(worker_ns, sha)) else {
+            fail elmo.core.ApiError.new(.NotFound, "Worker blob '${sha}' of release '${pack.releaseRef}' is missing")
+        }
+        out.push(MaterializedFile { path: module_path.clone(), sha256: sha.clone(), size: blob.size, bytes: blob.data.clone() })
+    }
+    let n: u64 = 0
+    for sha in pack.assetSha256s {
+        let .Some(blob) = idx.blobs.lookup(elmo.artifacts.blob_key(assets_ns, sha)) else {
+            fail elmo.core.ApiError.new(.NotFound, "Asset blob '${sha}' of release '${pack.releaseRef}' is missing")
+        }
+        out.push(MaterializedFile { path: "assets/segment-${n}", sha256: sha.clone(), size: blob.size, bytes: blob.data.clone() })
+        n += 1
+    }
+    out
+}

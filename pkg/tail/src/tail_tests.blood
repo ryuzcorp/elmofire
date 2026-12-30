@@ -1,0 +1,53 @@
+namespace elmo.tail
+
+test "empty_logs encodes empty array" {
+    assert std.json.encode(empty_logs()) == "{\"logs\":[]}"
+}
+
+test "ingest extracts console entries and the HTTP request summary" {
+    let raw = "{\"scriptName\":\"worker.js\",\"entrypoint\":\"\",\"eventTimestamp\":1700000000000,\"event\":{\"request\":{\"url\":\"https://my-app.apps.elmo.dev/hook?x=1\",\"method\":\"POST\",\"headers\":[]},\"response\":{\"status\":201}},\"executionModel\":\"stateless\",\"outcome\":\"ok\",\"truncated\":false,\"cpuTime\":5,\"wallTime\":12,\"logs\":[{\"level\":\"log\",\"message\":\"hi\"}],\"exceptions\":[],\"diagnosticsChannelEvents\":[]}"
+    let ingested = ingest("prj_demo", "dpl_demo_1", raw)
+    assert ingested.entries.len() == 1
+    assert ingested.entries[0].level == "log"
+    assert ingested.entries[0].outcome == "ok"
+    assert ingested.entries[0].timestampMs == 1700000000000
+    assert ingested.entries[0].cpuMs == 5
+    assert ingested.entries[0].wallMs == 12
+    assert ingested.entries[0].message.contains("hi")
+    let .Some(req) = ingested.request else {
+        assert false
+        return
+    }
+    assert req.method == "POST"
+    assert req.path == "/hook"
+    assert req.status == 201
+    assert req.durationMs == 12
+}
+
+test "ingest maps exceptions to error entries and synthesizes failures" {
+    let raw = "{\"scriptName\":\"worker.js\",\"entrypoint\":\"\",\"eventTimestamp\":7,\"event\":null,\"executionModel\":\"stateless\",\"outcome\":\"exception\",\"truncated\":false,\"cpuTime\":1,\"wallTime\":2,\"logs\":[],\"exceptions\":[\"boom\"],\"diagnosticsChannelEvents\":[]}"
+    let ingested = ingest("prj_demo", "dpl_demo_1", raw)
+    assert ingested.entries.len() == 1
+    assert ingested.entries[0].level == "error"
+    assert ingested.entries[0].message.contains("boom")
+    assert ingested.request is .None
+
+    let canceled = ingest("prj_demo", "dpl_demo_1", "{\"eventTimestamp\":9,\"outcome\":\"canceled\",\"cpuTime\":0,\"wallTime\":0,\"logs\":[],\"exceptions\":[]}")
+    assert canceled.entries.len() == 1
+    assert canceled.entries[0].level == "error"
+}
+
+test "ingest tolerates shape drift and garbage" {
+    let bad = ingest("prj_demo", "dpl_demo_1", "not json{")
+    assert bad.entries.is_empty()
+    assert bad.request is .None
+    let empty_event = ingest("prj_demo", "dpl_demo_1", "{}")
+    assert empty_event.entries.is_empty()
+    assert empty_event.request is .None
+}
+
+test "request_path strips origin and query" {
+    assert request_path("https://my-app.apps.elmo.dev/hook?x=1") == "/hook"
+    assert request_path("/just-path") == "/just-path"
+    assert request_path("https://example.com") == "/"
+}

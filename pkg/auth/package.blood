@@ -1,0 +1,11 @@
+/// `elmo.auth`: Passkey (1st factor via `blade.oidc` P-256), Email OTP (2nd factor), OAuth2 & workload OIDC.
+Package {
+    name: "elmo.auth"
+    src: "src"
+    caps: [.Clock, .Env, .Fs, .Net, .Random, .Scheduler]
+    test_caps: [.Clock, .Env, .Fs, .Net, .Random, .Scheduler]
+    deps: [
+        Dep { name: "oidc", caps: [.Clock, .Env, .Fs, .Random] }
+        Dep { name: "elmo.core", caps: [.Fs, .Net, .Scheduler] }
+    ]
+}

@@ -1,0 +1,234 @@
+/// Remote GitHub webhook build job models, HMAC verification, `bwrap` sandbox
+/// argv, log chunks, and release publish plans (`elmofire-builder`).
+namespace elmo.builder
+
+pub const STATUS_QUEUED: str = "queued"
+pub const STATUS_RUNNING: str = "running"
+pub const STATUS_SUCCEEDED: str = "succeeded"
+pub const STATUS_FAILED: str = "failed"
+pub const STATUS_CANCELED: str = "canceled"
+
+pub const BUILD_CMD_DEFAULT: str = "npx void build"
+
+/// GitHub webhook headers consumed by `POST /webhooks/github`.
+pub const WEBHOOK_SIGNATURE_HEADER: str = "x-hub-signature-256"
+pub const WEBHOOK_EVENT_HEADER: str = "x-github-event"
+pub const WEBHOOK_SIGNATURE_PREFIX: str = "sha256="
+
+@derive(std.Json, Eq, Show)
+pub struct BuildJob {
+    pub id: str,
+    pub projectId: str,
+    pub repoFullName: str,
+    pub branch: str,
+    pub commitSha: str,
+    pub buildCommand: str,
+    pub status: str,
+}
+
+pub fn BuildJob.queued(id: str, project_id: str, repo: str, branch: str, sha: str) -> BuildJob {
+    BuildJob {
+        id: id.clone(),
+        projectId: project_id.clone(),
+        repoFullName: repo.clone(),
+        branch: branch.clone(),
+        commitSha: sha.clone(),
+        buildCommand: BUILD_CMD_DEFAULT.clone(),
+        status: STATUS_QUEUED.clone(),
+    }
+}
+
+/// Moves a job to a new lifecycle status (queue -> run -> terminal).
+pub fn BuildJob.transition(job: BuildJob, status: str) -> BuildJob {
+    BuildJob { status: status.clone(), ..job.clone() }
+}
+
+pub fn BuildJob.is_terminal(job: BuildJob) -> bool {
+    job.status == STATUS_SUCCEEDED || job.status == STATUS_FAILED || job.status == STATUS_CANCELED
+}
+
+/// Push delivery distilled from a GitHub `push` webhook payload.
+@derive(Eq, Show)
+pub struct GithubPushEvent {
+    pub repoFullName: str,
+    pub branch: str,
+    pub commitSha: str,
+}
+
+/// Strips `refs/heads/<branch>` to `<branch>`; returns `""` for non-branch refs.
+pub fn branch_of_ref(git_ref: str) -> str {
+    let prefix = "refs/heads/"
+    if git_ref.starts_with(prefix) {
+        return git_ref[prefix.len()..git_ref.len()].clone()
+    }
+    ""
+}
+
+priv fn json_str(value: std.json.Value, key: str) -> str {
+    match value.get_view(key) {
+        .Some(v) => v.as_str() ?? "",
+        .None => "",
+    }
+}
+
+/// Parses a GitHub `push` payload (`repository.full_name`, `ref`, `after`);
+/// returns `.None` when the payload is not valid JSON or lacks push fields.
+/// Uses `std.json.Value` so unknown GitHub fields never break decoding.
+pub fn parse_push_event(raw: [u8]) -> Option<GithubPushEvent> {
+    let parsed: Option<std.json.Value> = (try std.json.Value.parse(std.text.from_utf8_lossy(raw))).ok()
+    let .Some(root) = parsed else { return .None }
+    let repo = match root.get_view("repository") {
+        .Some(r) => json_str(r, "full_name"),
+        .None => "",
+    }
+    let git_ref = json_str(root, "ref")
+    let sha = json_str(root, "after")
+    if repo.is_empty() || git_ref.is_empty() || sha.is_empty() {
+        return .None
+    }
+    let branch = branch_of_ref(git_ref)
+    if branch.is_empty() {
+        return .None
+    }
+    .Some(GithubPushEvent { repoFullName: repo, branch, commitSha: sha })
+}
+
+/// Decides whether a push should trigger a remote build: the branch must be
+/// the linked production branch or one of the preview branch patterns, where
+/// a trailing `*` matches any suffix (`preview/*`).
+pub fn should_build(event_branch: str, prod_branch: str, preview_branches: [str]) -> bool {
+    if event_branch == prod_branch {
+        return true
+    }
+    for pattern in preview_branches {
+        if pattern.ends_with("*") {
+            let stem = pattern[0..pattern.len() - 1].clone()
+            if event_branch.starts_with(stem) {
+                return true
+            }
+        } else if event_branch == pattern {
+            return true
+        }
+    }
+    false
+}
+
+priv fn constant_time_eq(a: str, b: str) -> bool {
+    if a.len() != b.len() { return false }
+    let diff: u8 = 0
+    let i: u64 = 0
+    while i < a.len() {
+        diff = diff | (a.byte(i) ^ b.byte(i))
+        i += 1
+    }
+    diff == 0
+}
+
+priv fn hex_of(bytes: [u8]) -> str {
+    let digits = "0123456789abcdef"
+    let out = ""
+    let i: u64 = 0
+    while i < bytes.len() {
+        let hi = bytes[i].to_u64() / 16
+        let lo = bytes[i].to_u64() % 16
+        out.push(digits[hi..hi + 1].clone())
+        out.push(digits[lo..lo + 1].clone())
+        i += 1
+    }
+    out
+}
+
+/// Verifies `X-Hub-Signature-256: sha256=<hex hmac-sha256(secret, payload)>`
+/// with a constant-time digest comparison. Any malformed header fails closed.
+pub fn verify_webhook_signature(secret: str, payload: [u8], signature_header: str) -> bool {
+    if !signature_header.starts_with(WEBHOOK_SIGNATURE_PREFIX) {
+        return false
+    }
+    let presented = signature_header[WEBHOOK_SIGNATURE_PREFIX.len()..signature_header.len()].clone()
+    if presented.len() != 64 {
+        return false
+    }
+    let key: [u8] = secret
+    let mac = std.crypto.HmacSha256.new(key)
+    mac.update(payload)
+    let digest = mac.finish()
+    let raw = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < 32 {
+        raw.push_byte(digest[i])
+        i += 1
+    }
+    constant_time_eq(hex_of(raw.view_of()), presented)
+}
+
+/// Builds the jailed `bwrap` argv for a remote build: read-only host binds,
+/// a private `/tmp`, no network (`--unshare-all`), dying with the parent,
+/// running the project's build command in the checked-out repo snapshot.
+pub fn sandbox_argv(job: BuildJob, repo_dir: str, work_tmp: str) -> Vec<str> {
+    [
+        "bwrap",
+        "--ro-bind", "/usr", "/usr",
+        "--ro-bind", "/bin", "/bin",
+        "--ro-bind", repo_dir.clone(), "/src",
+        "--tmpfs", "/tmp",
+        "--tmpfs", work_tmp.clone(),
+        "--unshare-all",
+        "--die-with-parent",
+        "--chdir", "/src",
+        "--", "sh", "-c", job.buildCommand.clone(),
+    ].to_vec()
+}
+
+/// One build log line captured from the jailed build (`stdout`/`stderr`).
+@derive(std.Json, Eq, Show)
+pub struct BuildLogChunk {
+    pub seq: u64,
+    pub stream: str,
+    pub text: str,
+}
+
+/// In-memory ordered log buffer; `BuildManager` persists these chunks in DO
+/// SQLite and serves `chunks_since` to live `GET .../builds/:id/logs` polls.
+@derive(Eq, Show)
+pub struct BuildLog {
+    pub chunks: Vec<BuildLogChunk> = [],
+}
+
+pub fn BuildLog.new() -> BuildLog { BuildLog {} }
+
+pub fn BuildLog.push(mut log: BuildLog, stream: str, text: str) -> BuildLogChunk {
+    let chunk = BuildLogChunk { seq: log.chunks.len() + 1, stream: stream.clone(), text: text.clone() }
+    log.chunks.push(chunk.clone())
+    chunk
+}
+
+/// Returns chunks with `seq > since_seq` for incremental log streaming.
+pub fn BuildLog.chunks_since(log: BuildLog, since_seq: u64) -> Vec<BuildLogChunk> {
+    let out: Vec<BuildLogChunk> = []
+    for chunk in log.chunks {
+        if chunk.seq > since_seq {
+            out.push(chunk.clone())
+        }
+    }
+    out
+}
+
+/// Release pointer staged by a finished build for `blade.artifact` publish.
+@derive(Eq, Show)
+pub struct ReleasePublish {
+    pub namespaceStore: str,
+    pub releaseRef: str,
+    pub workerSha256: str,
+}
+
+/// Plans the `blade.artifact` release publish for a finished build. The caller
+/// supplies the validated `artifacts/<ns>` store name (see
+/// `elmo.artifacts.store_object_name`); the ref layout matches
+/// `refs/deployments/<deployment_id>`.
+pub fn plan_publish(namespace_store: str, deployment_id: str, worker_sha256: str) -> ReleasePublish {
+    ReleasePublish {
+        namespaceStore: namespace_store.clone(),
+        releaseRef: "refs/deployments/${deployment_id}",
+        workerSha256: worker_sha256.clone(),
+    }
+}

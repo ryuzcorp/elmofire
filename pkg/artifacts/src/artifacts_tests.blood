@@ -1,0 +1,92 @@
+namespace elmo.artifacts
+
+test "namespaces validate against blade.artifact rules and map to artifacts/<ns>" {
+    let .Ok(ns) = try workers_namespace("prj_1") else { assert false; return }
+    assert ns == "sys-workers-prj_1"
+    assert store_object_name(ns) == "artifacts/sys-workers-prj_1"
+    assert (try check_release_ref("refs/deployments/dpl_1")).is_ok()
+}
+
+test "plan_uploads deduplicates modules already present in artifact_blobs" {
+    let sha_a = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    let sha_b = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    let known = Set.new<str>()
+    known.insert(sha_a.clone())
+    let items = [
+        ModuleDescriptor { path: "index.js", sha256: sha_a, size: 120 },
+        ModuleDescriptor { path: "chunks/db.js", sha256: sha_b.clone(), size: 450 },
+    ]
+    let .Ok(plan) = try plan_uploads("http://localhost:8787", "worker", "prj_1", items, known) else { assert false; return }
+    assert plan.cachedCount == 1
+    assert plan.uploads.len() == 1
+    assert plan.uploads[0].sha256 == sha_b
+}
+
+test "ingest stores namespaced blobs and verifies sha256 on completion" {
+    let idx = ArtifactIndex.new()
+    let data = [104u8, 105].to_vec()
+    let sha = elmo.auth.encode_hex_sha256(data.clone())
+    let .Ok(rec) = try idx.ingest_blob("sys-workers-prj_1", sha.clone(), data) else { assert false; return }
+    assert rec.size == 2
+    assert rec.chunks == 1
+    assert rec.store == "artifacts/sys-workers-prj_1"
+    assert idx.has_blob("sys-workers-prj_1", sha.clone())
+    assert !idx.has_blob("sys-assets-prj_1", sha.clone())
+    assert chunk_count(0) == 1
+    assert chunk_count(artifact.CONTENT_MAX) == 1
+    assert chunk_count(artifact.CONTENT_MAX + 1) == 2
+    assert release_ref_for("dpl_7") == "refs/deployments/dpl_7"
+}
+
+test "ingest rejects mismatched digests, bad namespaces, and unknown blobs" {
+    let idx = ArtifactIndex.new()
+    let data = [1u8, 2, 3].to_vec()
+    let wrong = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    assert (try idx.ingest_blob("sys-workers-prj_1", wrong, data.clone())) is .Err
+    assert (try idx.ingest_blob("!!!", elmo.auth.encode_hex_sha256(data.clone()), data.clone())) is .Err
+    assert (try idx.verify_digests("sys-workers-prj_1", [wrong])) is .Err
+}
+
+test "stage and activate switch the live pointer, rollback re-activates retained packs" {
+    let idx = ArtifactIndex.new()
+    let worker = [104u8, 105].to_vec()
+    let wsha = elmo.auth.encode_hex_sha256(worker.clone())
+    let .Ok(_) = try idx.ingest_blob("sys-workers-prj_1", wsha.clone(), worker) else { assert false; return }
+    let asset = [106u8].to_vec()
+    let asha = elmo.auth.encode_hex_sha256(asset.clone())
+    let .Ok(_) = try idx.ingest_blob("sys-assets-prj_1", asha.clone(), asset) else { assert false; return }
+    let no_assets: Vec<str> = []
+    let .Ok(pack1) = try idx.stage_release("prj_1", "dpl_1", .Some(wsha.clone()), [asha.clone()], 1000) else { assert false; return }
+    assert pack1.releaseRef == "refs/deployments/dpl_1"
+    assert pack1.assetSha256s.len() == 1
+    let .Ok(_) = try idx.activate_release("prj_1", "dpl_1") else { assert false; return }
+    assert idx.active_release("prj_1") is .Some(live) && live.deploymentId == "dpl_1"
+    let worker2 = [107u8].to_vec()
+    let wsha2 = elmo.auth.encode_hex_sha256(worker2.clone())
+    let .Ok(_) = try idx.ingest_blob("sys-workers-prj_1", wsha2.clone(), worker2) else { assert false; return }
+    let .Ok(_) = try idx.stage_release("prj_1", "dpl_2", .Some(wsha2.clone()), no_assets, 2000) else { assert false; return }
+    let .Ok(_) = try idx.activate_release("prj_1", "dpl_2") else { assert false; return }
+    assert idx.active_release("prj_1") is .Some(live) && live.deploymentId == "dpl_2"
+    let .Ok(_) = try idx.activate_release("prj_1", "dpl_1") else { assert false; return }
+    assert idx.active_release("prj_1") is .Some(live) && live.deploymentId == "dpl_1"
+    assert (try idx.activate_release("prj_1", "dpl_9")) is .Err
+    assert (try idx.stage_release("prj_1", "dpl_3", .Some(wsha2.clone()), [asha.clone()], 3000)) is .Ok
+}
+
+test "events replay real phases per deployment status" {
+    let live = deploy_phases()
+    assert live.len() == 4
+    assert live[0] == "staging"
+    assert live[3] == "live"
+    let failed = phases_for_status("failed")
+    assert failed.len() == 4
+    assert failed[3] == "failed"
+    let partial = phases_for_status("migrating")
+    assert partial.len() == 2
+    assert partial[1] == "migrating"
+    assert phases_for_status("mystery").len() == 1
+    let encoded = std.json.encode(deploy_event("dpl_7", "live", 3))
+    assert encoded.contains("\"deploymentId\":\"dpl_7\"")
+    assert encoded.contains("\"phase\":\"live\"")
+    assert encoded.contains("\"seq\":3")
+}

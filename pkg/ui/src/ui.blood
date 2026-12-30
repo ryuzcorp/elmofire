@@ -1,0 +1,116 @@
+/// Minimal browser auth, Passkey + Email OTP login, CLI approval, invite, and bootstrap pages over `bxum.inertia`.
+namespace elmo.ui
+
+@derive(bxum.Params)
+pub struct CliLoginQuery {
+    pub redirect_uri: str = "",
+    pub state: str = "",
+    pub client_id: str = "void-cli",
+    pub scope: str = "deploy projects:read projects:write",
+}
+
+@derive(bxum.Params)
+pub struct InviteQuery {
+    pub token: str = "",
+    pub project: str = "",
+}
+
+@derive(bxum.Params)
+pub struct ConfirmEmailQuery {
+    pub token: str = "",
+    pub email: str = "",
+}
+
+/// Builds a `bxum.inertia.Config` from a Vite production build directory (`ui/dist/client`) or a Vite dev origin.
+pub fn config_from_fs(dist: str, vite_origin: Option<str>) -> bxum.inertia.Config needs { std.sys.Fs } fails { bxum.inertia.ConfigError } {
+    let entry = "src/main.tsx"
+    let assets = match vite_origin {
+        .Some(origin) => bxum.inertia.Assets.vite_dev(origin, entry),
+        .None => if (try std.sys.Fs.exists("$dist/.vite/manifest.json")).ok() ?? false {
+            bxum.inertia.Assets.vite(dist, entry)?
+        } else {
+            bxum.inertia.Assets.vite_dev("http://localhost:5173", entry)
+        },
+    }
+    bxum.inertia.Config.new(assets)
+}
+
+/// Worker-safe `bxum.inertia.Config` (requires no `std.sys.Fs`; static assets are served by BLADE's `/assets`).
+pub fn worker_config(vite_origin: str) -> bxum.inertia.Config {
+    let origin = if vite_origin.is_empty() { "http://localhost:5173" } else { vite_origin.clone() }
+    let c = bxum.inertia.Config.new(bxum.inertia.Assets.vite_dev(origin, "src/main.tsx"))
+    c.version = elmo.core.PLATFORM_VERSION
+    c
+}
+
+/// Mounts only the minimal browser-mandatory neocloud auth & approval pages.
+pub fn routes(mut r: bxum.Router, inertia_cfg: bxum.inertia.Config, platform: elmo.core.PlatformConfig) needs { bxum.inertia.Rendering } {
+    bxum.inertia.layer(mut r, inertia_cfg) { mut r =>
+        bxum.inertia.share(mut r, { _req, mut shared =>
+            shared.prop("platformName", platform.display_name.clone())
+            shared.prop("apiUrl", platform.api_url.clone())
+            shared.prop("setupPending", platform.setup_pending)
+        }) { mut r =>
+            r.get("/setup", { (inertia: bxum.inertia.Inertia) -> bxum.inertia.Page =>
+                let page = inertia.render("Auth/Bootstrap")
+                page.prop("appDomain", platform.app_domain.clone())
+                page.prop("installationId", platform.installation_id.clone())
+                page
+            })
+
+            r.get2("/auth/login", { (inertia: bxum.inertia.Inertia, q: bxum.Query<CliLoginQuery>) -> bxum.inertia.Page =>
+                let page = inertia.render("Auth/Login")
+                page.prop("redirectUri", q.value.redirect_uri)
+                page.prop("state", q.value.state)
+                page.prop("factors", ["passkey", "email_otp"].to_vec())
+                page.prop("githubEnabled", true)
+                page
+            })
+
+            r.get("/auth/register", { (inertia: bxum.inertia.Inertia) -> bxum.inertia.Page =>
+                let page = inertia.render("Auth/Register")
+                page.prop("factors", ["email_otp", "passkey"].to_vec())
+                page
+            })
+
+            r.get2("/auth/link", { (inertia: bxum.inertia.Inertia, q: bxum.Query<CliLoginQuery>) -> bxum.inertia.Page =>
+                let page = inertia.render("Auth/CliApprove")
+                page.prop("clientId", q.value.client_id)
+                page.prop("scope", q.value.scope)
+                page.prop("redirectUri", q.value.redirect_uri)
+                page.prop("state", q.value.state)
+                page
+            })
+
+            r.get2("/oauth/authorize", { (inertia: bxum.inertia.Inertia, q: bxum.Query<CliLoginQuery>) -> bxum.inertia.Page =>
+                let page = inertia.render("Auth/CliApprove")
+                page.prop("clientId", q.value.client_id)
+                page.prop("scope", q.value.scope)
+                page.prop("redirectUri", q.value.redirect_uri)
+                page.prop("state", q.value.state)
+                page
+            })
+
+            r.get2("/invite", { (inertia: bxum.inertia.Inertia, q: bxum.Query<InviteQuery>) -> bxum.inertia.Page =>
+                let page = inertia.render("Auth/InviteAccept")
+                page.prop("token", q.value.token)
+                page.prop("project", q.value.project)
+                page
+            })
+
+            r.get("/signup-restricted", { (inertia: bxum.inertia.Inertia) -> (bxum.StatusCode, bxum.inertia.Page) =>
+                let page = inertia.render("Auth/Error")
+                page.prop("code", "signup_restricted")
+                page.prop("message", "Signups on this elmofire installation require an invitation or allowlist entry.")
+                (.Forbidden, page)
+            })
+
+            r.get("/auth/error", { (inertia: bxum.inertia.Inertia) -> (bxum.StatusCode, bxum.inertia.Page) =>
+                let page = inertia.render("Auth/Error")
+                page.prop("code", "auth_error")
+                page.prop("message", "Authentication could not be completed.")
+                (.BadRequest, page)
+            })
+        }
+    }
+}

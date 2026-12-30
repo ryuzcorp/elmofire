@@ -1,0 +1,391 @@
+namespace elmo.auth
+
+test "format_otp_6 pads short numbers to 6 digits" {
+    assert format_otp_6(42) == "000042"
+    assert format_otp_6(0) == "000000"
+    assert format_otp_6(987654) == "987654"
+    assert format_otp_6(1_000_007) == "000007"
+}
+
+test "otp challenge verifies matching code and enforces expiry and attempt limits" {
+    let auth = AuthStore {}
+    auth.otp.insert("dev@elmo.cloud", StoredOtp { challenge: OtpChallenge.new("dev@elmo.cloud", "123456", 1000), used: false })
+    assert auth.verify_otp("dev@elmo.cloud", "000000", 2000).is_err()
+    assert auth.verify_otp("dev@elmo.cloud", "123456", 2000) == .Ok(())
+    assert auth.verify_otp("dev@elmo.cloud", "123456", 2001).is_err()
+    auth.otp.insert("old@elmo.cloud", StoredOtp { challenge: OtpChallenge.new("old@elmo.cloud", "123456", 1000), used: false })
+    assert auth.verify_otp("old@elmo.cloud", "123456", 900_000).is_err()
+}
+
+test "pkce S256 matches the RFC 7636 appendix B vector" {
+    assert pkce_challenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk") == "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+    assert pkce_verify("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk", "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM")
+    assert !pkce_verify("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk", "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM ")
+    assert !pkce_verify("wrong-verifier", "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM")
+}
+
+test "bearer token parsing accepts only ef_ bearer credentials" {
+    assert bearer_token("Bearer ef_abc123") is .Some(t) && t == "ef_abc123"
+    assert bearer_token("Bearer   ef_abc123  ") is .Some(t) && t == "ef_abc123"
+    assert bearer_token("bearer ef_abc123") is .None
+    assert bearer_token("Bearer other_abc") is .None
+    assert bearer_token("Bearer ") is .None
+    assert bearer_token("Token ef_abc123") is .None
+}
+
+test "protected paths cover me, projects, and approval endpoints only" {
+    assert protected_path("/me")
+    assert protected_path("/me/sessions/revoke")
+    assert protected_path("/projects")
+    assert protected_path("/projects/prj_1")
+    assert protected_path("/projects/prj_1/deploy")
+    assert protected_path("/oauth/approve")
+    assert protected_path("/oauth/userinfo")
+    assert protected_path("/auth/link/confirm")
+    assert protected_path("/auth/cli/token")
+    assert !protected_path("/auth/login")
+    assert !protected_path("/auth/passkey/options")
+    assert !protected_path("/oauth/token")
+    assert !protected_path("/health")
+    assert !protected_path("/projects-evil")
+    assert !protected_path("/")
+}
+
+test "cose P-256 key parses coordinates and rejects tampering" {
+    let cose: Vec<u8> = [165, 1, 2, 3, 38, 32, 1, 33, 88, 32]
+    let i: u64 = 0
+    while i < 32 {
+        cose.push(11)
+        i += 1
+    }
+    cose.push(34)
+    cose.push(88)
+    cose.push(32)
+    let j: u64 = 0
+    while j < 32 {
+        cose.push(22)
+        j += 1
+    }
+    let .Some(keys) = parse_cose_p256(cose) else { assert false; return }
+    let (x, y) = keys
+    assert x.len() == 32 && y.len() == 32
+    assert x[0] == 11u8 && x[31] == 11u8
+    assert y[0] == 22u8 && y[31] == 22u8
+    let bad_alg = cose.clone()
+    bad_alg[3] = 39u8
+    assert parse_cose_p256(bad_alg) is .None
+    let short = cose.clone()
+    short[9] = 31u8
+    assert parse_cose_p256(short) is .None
+    let truncated = cose[0..20]
+    assert parse_cose_p256(truncated) is .None
+    assert parse_cose_p256([]) is .None
+}
+
+test "client data checks type, challenge, and origin" {
+    let doc = "{\"type\":\"webauthn.get\",\"challenge\":\"ch1\",\"origin\":\"https://api.elmo.test\"}"
+    assert verify_client_data(std.bytes.of_str(doc), "webauthn.get", "ch1", "https://api.elmo.test")
+    assert !verify_client_data(std.bytes.of_str(doc), "webauthn.create", "ch1", "https://api.elmo.test")
+    assert !verify_client_data(std.bytes.of_str(doc), "webauthn.get", "other", "https://api.elmo.test")
+    assert !verify_client_data(std.bytes.of_str(doc), "webauthn.get", "ch1", "https://evil.test")
+    assert !verify_client_data(std.bytes.of_str("not json"), "webauthn.get", "ch1", "https://api.elmo.test")
+}
+
+test "assertion verification binds challenge, flags, and signature" {
+    let privkey: [u8; 32] = [
+        0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 7,
+    ]
+    let (qx_limbs, qy_limbs) = oidc.p256_pubkey(privkey)
+    let qx = Vec.filled<u8>(32, 0)
+    let qy = Vec.filled<u8>(32, 0)
+    oidc.limbs_to_be(qx_limbs, mut qx)
+    oidc.limbs_to_be(qy_limbs, mut qy)
+    let rp_hash = std.crypto.sha256(std.bytes.of_str("rp.example").view_of())
+    let auth_data: Vec<u8> = []
+    let i: u64 = 0
+    while i < 32 {
+        auth_data.push(rp_hash[i])
+        i += 1
+    }
+    auth_data.push(5)
+    auth_data.push(0)
+    auth_data.push(0)
+    auth_data.push(0)
+    auth_data.push(9)
+    let client = std.bytes.of_str("{\"type\":\"webauthn.get\",\"challenge\":\"ch1\",\"origin\":\"https://example\"}")
+    let client_hash = std.crypto.sha256(client)
+    let signed = std.bytes.Bytes.new()
+    signed.push_bytes(auth_data)
+    signed.push_bytes(client_hash)
+    let msg_hash = std.crypto.sha256(signed.view_of())
+    let (r_limbs, s_limbs) = oidc.p256_sign(privkey, msg_hash)
+    let r_bytes = Vec.filled<u8>(32, 0)
+    let s_bytes = Vec.filled<u8>(32, 0)
+    oidc.limbs_to_be(r_limbs, mut r_bytes)
+    oidc.limbs_to_be(s_limbs, mut s_bytes)
+    let sig: Vec<u8> = []
+    let k: u64 = 0
+    while k < 32 {
+        sig.push(r_bytes[k])
+        k += 1
+    }
+    let m: u64 = 0
+    while m < 32 {
+        sig.push(s_bytes[m])
+        m += 1
+    }
+    let .Some(count) = verify_assertion(auth_data, client, sig, qx, qy, "rp.example", "ch1", "https://example", true) else { assert false; return }
+    assert count == 9u64
+    let bad_sig = sig.clone()
+    bad_sig[0] = bad_sig[0] ^ 1u8
+    assert verify_assertion(auth_data, client, bad_sig, qx, qy, "rp.example", "ch1", "https://example", true) is .None
+    assert verify_assertion(auth_data, client, sig, qx, qy, "rp.example", "wrong", "https://example", true) is .None
+    assert verify_assertion(auth_data, client, sig, qx, qy, "other.example", "ch1", "https://example", true) is .None
+    let no_uv = auth_data.clone()
+    no_uv[32] = 1u8
+    assert verify_assertion(no_uv, client, sig, qx, qy, "rp.example", "ch1", "https://example", true) is .None
+    assert verify_assertion(no_uv, client, sig, qx, qy, "rp.example", "ch1", "https://example", false) is .None
+    let no_uv_signed = std.bytes.Bytes.new()
+    no_uv_signed.push_bytes(no_uv)
+    no_uv_signed.push_bytes(client_hash)
+    let no_uv_hash = std.crypto.sha256(no_uv_signed.view_of())
+    let (r2_limbs, s2_limbs) = oidc.p256_sign(privkey, no_uv_hash)
+    let r2_bytes = Vec.filled<u8>(32, 0)
+    let s2_bytes = Vec.filled<u8>(32, 0)
+    oidc.limbs_to_be(r2_limbs, mut r2_bytes)
+    oidc.limbs_to_be(s2_limbs, mut s2_bytes)
+    let sig2: Vec<u8> = []
+    let k2: u64 = 0
+    while k2 < 32 {
+        sig2.push(r2_bytes[k2])
+        k2 += 1
+    }
+    let m2: u64 = 0
+    while m2 < 32 {
+        sig2.push(s2_bytes[m2])
+        m2 += 1
+    }
+    assert verify_assertion(no_uv, client, sig2, qx, qy, "rp.example", "ch1", "https://example", true) is .None
+    assert verify_assertion(no_uv, client, sig2, qx, qy, "rp.example", "ch1", "https://example", false) is .Some(c) && c == 9u64
+}
+
+test "registration verification parses attestation and binds rp" {
+    let cose: Vec<u8> = [165, 1, 2, 3, 38, 32, 1, 33, 88, 32]
+    let i: u64 = 0
+    while i < 32 {
+        cose.push(11)
+        i += 1
+    }
+    cose.push(34)
+    cose.push(88)
+    cose.push(32)
+    let j: u64 = 0
+    while j < 32 {
+        cose.push(22)
+        j += 1
+    }
+    let rp_hash = std.crypto.sha256(std.bytes.of_str("api.elmo.test").view_of())
+    let auth_data: Vec<u8> = []
+    let k: u64 = 0
+    while k < 32 {
+        auth_data.push(rp_hash[k])
+        k += 1
+    }
+    let head_bytes: Vec<u8> = [65u8, 0, 0, 0, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 8]
+    let h: u64 = 0
+    while h < head_bytes.len() {
+        auth_data.push(head_bytes[h])
+        h += 1
+    }
+    let c: u64 = 0
+    while c < 8 {
+        auth_data.push(9)
+        c += 1
+    }
+    let cb: u64 = 0
+    while cb < cose.len() {
+        auth_data.push(cose[cb])
+        cb += 1
+    }
+    assert auth_data.len() == 140u64
+    let obj: Vec<u8> = [163, 99, 102, 109, 116, 100, 110, 111, 110, 101, 104, 97, 117, 116, 104, 68, 97, 116, 97, 89, 0, 140]
+    let ab: u64 = 0
+    while ab < auth_data.len() {
+        obj.push(auth_data[ab])
+        ab += 1
+    }
+    obj.push(103u8)
+    let tail_bytes: Vec<u8> = [97u8, 116, 116, 83, 116, 109, 116]
+    let t: u64 = 0
+    while t < tail_bytes.len() {
+        obj.push(tail_bytes[t])
+        t += 1
+    }
+    obj.push(160u8)
+    let challenge = "test-challenge-99"
+    let client = std.bytes.of_str("{\"type\":\"webauthn.create\",\"challenge\":\"test-challenge-99\",\"origin\":\"https://api.elmo.test\"}")
+    let .Some(cred) = verify_registration(obj, client, challenge, "api.elmo.test", "https://api.elmo.test") else { assert false; return }
+    assert cred.signCount == 7u64
+    assert cred.x.len() == 32 && cred.x[0] == 11u8
+    assert cred.y.len() == 32 && cred.y[0] == 22u8
+    let want_id: Vec<u8> = []
+    let d: u64 = 0
+    while d < 8 {
+        want_id.push(9)
+        d += 1
+    }
+    assert cred.credentialId == encode_challenge(want_id)
+    assert verify_registration(obj, client, "other-challenge", "api.elmo.test", "https://api.elmo.test") is .None
+    assert verify_registration(obj, client, challenge, "other.test", "https://api.elmo.test") is .None
+}
+
+test "auth store creates owners first and sessions with mfa gates" {
+    let auth = AuthStore {}
+    assert auth.user_count() == 0u64
+    let owner = auth.find_or_create_user("Op@Example.COM ", 1000)
+    assert owner.id == "usr_1"
+    assert owner.role == "owner"
+    assert owner.email == "Op@Example.COM"
+    let same = auth.find_or_create_user("Op@Example.COM", 1001)
+    assert same.id == "usr_1"
+    assert auth.user_count() == 1u64
+    let dev = auth.find_or_create_user("dev@example.com", 1002)
+    assert dev.role == "developer"
+    let pending = auth.create_session(owner.clone(), "ef_pending", false, "127.0.0.1", "test", 2000, 1000)
+    assert pending.mfaVerified == false
+    let gated = auth.require_user("ef_pending", 2500)
+    assert gated is .Err
+    let live = auth.valid_session("ef_pending", 2500)
+    assert live is .Some
+    let full = auth.create_session(owner.clone(), "ef_full", true, "127.0.0.1", "test", 2000, 1_000_000)
+    let authed = auth.require_user("ef_full", 2500)
+    assert authed is .Ok(u) && u.id == "usr_1"
+    assert auth.valid_session("ef_full", 3_000_000) is .None
+    assert auth.valid_session("ef_nope", 2500) is .None
+    auth.revoke_session("ef_full")
+    assert auth.valid_session("ef_full", 2500) is .None
+    let _ = auth.create_session(dev, "ef_dev", true, "", "", 2000, 1_000_000)
+    assert auth.revoke_user_sessions("usr_2") == 1u64
+    assert auth.valid_session("ef_dev", 2500) is .None
+    assert auth.valid_session("ef_pending", 2500) is .Some
+}
+
+test "auth store otp verifies, locks out, and expires" {
+    let auth = AuthStore {}
+    auth.otp.insert("a@b.c", StoredOtp { challenge: OtpChallenge.new("a@b.c", "123456", 1000), used: false })
+    let wrong = auth.verify_otp("a@b.c", "000000", 2000)
+    assert wrong is .Err
+    let stored = auth.otp.lookup("a@b.c")
+    assert stored is .Some(s) && s.challenge.attempts == 1u64
+    let right = auth.verify_otp("a@b.c", "123456", 2000)
+    assert right is .Ok
+    assert auth.verify_otp("a@b.c", "123456", 2000) is .Err
+    auth.otp.insert("old@b.c", StoredOtp { challenge: OtpChallenge.new("old@b.c", "123456", 1000), used: false })
+    assert auth.verify_otp("old@b.c", "123456", 700_000) is .Err
+    auth.otp.insert("locked@b.c", StoredOtp { challenge: OtpChallenge { email: "locked@b.c", codeHash: sha256_hex("123456"), expiresAtMs: 700_000, attempts: 5 }, used: false })
+    assert auth.verify_otp("locked@b.c", "123456", 2000) is .Err
+    assert auth.verify_otp("missing@b.c", "123456", 2000) is .Err
+}
+
+test "auth store otp send gate limits email and ip windows" {
+    let auth = AuthStore {}
+    assert auth.otp_allowed("a@b.c", "10.0.0.1", 1000) is .Ok
+    let i: u64 = 0
+    while i < 5 {
+        auth.otpSends.push(OtpSendEntry { email: "a@b.c", ip: "10.0.0.1", atMs: 1000 + i })
+        i += 1
+    }
+    let limited = auth.otp_allowed("a@b.c", "10.0.0.1", 2000)
+    assert limited is .Err(e) && e > 0u64
+    assert auth.otp_allowed("other@b.c", "10.0.0.1", 2000) is .Ok
+    assert auth.otp_allowed("a@b.c", "10.0.0.1", 700_000) is .Ok
+}
+
+test "auth store webauthn challenges are single-use with ttl" {
+    let auth = AuthStore {}
+    auth.webauthn.insert("ch1", WebauthnChallenge { challenge: "ch1", email: "a@b.c", kind: "login", rpId: "rp", origin: "https://rp", expiresAtMs: 700_000, used: false })
+    let got = auth.consume_webauthn("ch1", 2000)
+    assert got is .Some(c) && c.email == "a@b.c" && c.kind == "login"
+    assert auth.consume_webauthn("ch1", 2000) is .None
+    assert auth.consume_webauthn("missing", 2000) is .None
+    auth.webauthn.insert("old", WebauthnChallenge { challenge: "old", email: "a@b.c", kind: "login", rpId: "rp", origin: "https://rp", expiresAtMs: 1000, used: false })
+    assert auth.consume_webauthn("old", 700_000) is .None
+}
+
+test "auth store codes exchange once with redirect and pkce locks" {
+    let auth = AuthStore {}
+    let challenge = pkce_challenge("verifier-1")
+    auth.codes.insert(hash_token("ef_code"), CliAuthCode { codeHash: hash_token("ef_code"), userId: "usr_1", scope: "deploy", redirectUri: "http://127.0.0.1:9/cb", challenge: challenge.clone(), method: "S256", kind: "oauth", expiresAtMs: 700_000, used: false })
+    assert auth.exchange_code("ef_code", "http://127.0.0.1:9/other", "verifier-1", 2000) is .Err
+    assert auth.exchange_code("ef_code", "http://127.0.0.1:9/cb", "wrong", 2000) is .Err
+    let ok = auth.exchange_code("ef_code", "http://127.0.0.1:9/cb", "verifier-1", 2000)
+    let .Some(got) = ok.ok() else { assert false; return }
+    let (uid, scope) = got
+    assert uid == "usr_1" && scope == "deploy"
+    assert auth.exchange_code("ef_code", "http://127.0.0.1:9/cb", "verifier-1", 2000) is .Err
+    auth.codes.insert(hash_token("ef_open"), CliAuthCode { codeHash: hash_token("ef_open"), userId: "usr_2", scope: "openid", redirectUri: "", challenge: "", method: "S256", kind: "link", expiresAtMs: 700_000, used: false })
+    assert auth.exchange_code("ef_open", "anything", "", 2000) is .Ok
+    auth.codes.insert(hash_token("ef_plain_oauth"), CliAuthCode { codeHash: hash_token("ef_plain_oauth"), userId: "usr_3", scope: "openid", redirectUri: "http://127.0.0.1:9/cb", challenge: "", method: "plain", kind: "oauth", expiresAtMs: 700_000, used: false })
+    assert auth.exchange_code("ef_plain_oauth", "http://127.0.0.1:9/cb", "", 2000) is .Err
+    auth.codes.insert(hash_token("ef_naked_oauth"), CliAuthCode { codeHash: hash_token("ef_naked_oauth"), userId: "usr_3", scope: "openid", redirectUri: "http://127.0.0.1:9/cb", challenge: "", method: "S256", kind: "oauth", expiresAtMs: 700_000, used: false })
+    assert auth.exchange_code("ef_naked_oauth", "http://127.0.0.1:9/cb", "", 2000) is .Err
+}
+
+test "auth store passkeys enroll, gate login, and rotate sign counts" {
+    let auth = AuthStore {}
+    assert auth.passkey_ok("usr_9", "a@b.c", 1000)
+    auth.add_passkey("usr_9", PasskeyCredential { credentialId: "cred-1", x: [1u8].to_vec(), y: [2u8].to_vec(), signCount: 7, label: "key", createdAtMs: 1000, lastUsedAtMs: 1000 })
+    assert !auth.passkey_ok("usr_9", "a@b.c", 2000)
+    auth.note_passkey_ok("a@b.c", 2000)
+    assert auth.passkey_ok("usr_9", "a@b.c", 2000)
+    auth.clear_passkey_ok("a@b.c")
+    assert !auth.passkey_ok("usr_9", "a@b.c", 2000)
+    let found = auth.find_passkey("usr_9", "cred-1")
+    assert found is .Some(c) && c.signCount == 7u64
+    assert auth.find_passkey("usr_9", "missing") is .None
+    let ids = auth.user_credential_ids("usr_9")
+    assert ids.len() == 1u64 && ids[0] == "cred-1"
+    assert auth.update_sign_count("usr_9", "cred-1", 9, 3000)
+    assert auth.find_passkey("usr_9", "cred-1") is .Some(c2) && c2.signCount == 9u64 && c2.lastUsedAtMs == 3000u64
+    assert !auth.update_sign_count("usr_9", "cred-1", 9, 4000)
+    assert !auth.update_sign_count("usr_9", "cred-1", 3, 4000)
+    assert auth.update_sign_count("usr_9", "cred-1", 10, 4000)
+    assert auth.find_passkey("usr_9", "cred-1") is .Some(c3) && c3.signCount == 10u64
+    assert !auth.update_sign_count("usr_9", "missing", 10, 4000)
+    auth.add_passkey("usr_x", PasskeyCredential { credentialId: "zero", x: [1u8].to_vec(), y: [1u8].to_vec(), signCount: 0, label: "", createdAtMs: 1000, lastUsedAtMs: 1000 })
+    assert auth.update_sign_count("usr_x", "zero", 0, 4000)
+}
+
+test "verify_passkey_es256 validates P-256 signature via blade.oidc" {
+    let privkey: [u8; 32] = [
+        0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 7,
+    ]
+    let (qx_limbs, qy_limbs) = oidc.p256_pubkey(privkey)
+    let auth_data = std.bytes.of_str("rp-id-hash-and-flags")
+    let client_data = std.bytes.of_str("{\"type\":\"webauthn.get\",\"challenge\":\"abc\"}")
+    let client_hash = std.crypto.sha256(client_data)
+    let signed = std.bytes.Bytes.new()
+    signed.push_bytes(auth_data)
+    signed.push_bytes(client_hash)
+    let msg_hash = std.crypto.sha256(signed.view_of())
+    let (r_limbs, s_limbs) = oidc.p256_sign(privkey, msg_hash)
+
+    let r_bytes = Vec.filled<u8>(32, 0)
+    let s_bytes = Vec.filled<u8>(32, 0)
+    let qx_bytes = Vec.filled<u8>(32, 0)
+    let qy_bytes = Vec.filled<u8>(32, 0)
+    oidc.limbs_to_be(r_limbs, mut r_bytes)
+    oidc.limbs_to_be(s_limbs, mut s_bytes)
+    oidc.limbs_to_be(qx_limbs, mut qx_bytes)
+    oidc.limbs_to_be(qy_limbs, mut qy_bytes)
+
+    assert verify_passkey_es256(auth_data, client_data, r_bytes, s_bytes, qx_bytes, qy_bytes)
+    r_bytes[0] = r_bytes[0] ^ 1
+    assert !verify_passkey_es256(auth_data, client_data, r_bytes, s_bytes, qx_bytes, qy_bytes)
+}

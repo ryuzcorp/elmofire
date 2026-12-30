@@ -1,0 +1,102 @@
+namespace elmo.builder
+
+test "queued build job defaults to npx void build" {
+    let job = BuildJob.queued("bld_1", "prj_1", "ryuzcorp/demo", "main", "abcdef123456")
+    assert job.status == "queued"
+    assert job.buildCommand == "npx void build"
+}
+
+test "job transitions run to completion and terminal states stick" {
+    let job = BuildJob.queued("bld_1", "prj_1", "ryuzcorp/demo", "main", "abc")
+    assert !job.is_terminal()
+    let running = job.transition("running")
+    assert running.status == "running"
+    assert !running.is_terminal()
+    assert running.transition("succeeded").is_terminal()
+    assert running.transition("failed").is_terminal()
+    assert running.transition("canceled").is_terminal()
+    assert job.status == "queued"
+}
+
+test "branch_of_ref strips refs-heads prefix" {
+    assert branch_of_ref("refs/heads/main") == "main"
+    assert branch_of_ref("refs/heads/preview/x") == "preview/x"
+    assert branch_of_ref("refs/tags/v1") == ""
+    assert branch_of_ref("main") == ""
+}
+
+test "parse_push_event distills repo branch and sha" {
+    let raw = std.bytes.of_str("{\"ref\":\"refs/heads/main\",\"after\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcd\",\"repository\":{\"full_name\":\"ryuzcorp/demo\",\"id\":42},\"pusher\":{\"name\":\"ryuz\"}}")
+    let .Some(ev) = parse_push_event(raw.view_of()) else { assert false; return }
+    assert ev.repoFullName == "ryuzcorp/demo"
+    assert ev.branch == "main"
+    assert ev.commitSha == "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcd"
+}
+
+test "parse_push_event rejects tag refs and malformed payloads" {
+    assert parse_push_event(std.bytes.of_str("{\"ref\":\"refs/tags/v1\"}").view_of()) is .None
+    assert parse_push_event(std.bytes.of_str("not json").view_of()) is .None
+    assert parse_push_event(std.bytes.of_str("{}").view_of()) is .None
+}
+
+test "should_build matches prod branch and preview patterns" {
+    assert should_build("main", "main", Vec.new<str>().view_of())
+    assert !should_build("dev", "main", Vec.new<str>().view_of())
+    assert should_build("preview/123", "main", ["preview/*"].to_vec())
+    assert !should_build("previewx/123", "main", ["preview/*"].to_vec())
+    assert should_build("staging", "main", ["staging"].to_vec())
+}
+
+test "verify_webhook_signature accepts the true hmac and rejects forgeries" {
+    let secret = "whsec_test_123"
+    let payload = std.bytes.of_str("{\"ref\":\"refs/heads/main\"}")
+    let mac = std.crypto.HmacSha256.new(std.bytes.of_str(secret).view_of())
+    mac.update(payload.view_of())
+    let digest = mac.finish()
+    let hex = ""
+    let digits = "0123456789abcdef"
+    let i: u64 = 0
+    while i < 32 {
+        let hi = digest[i].to_u64() / 16
+        let lo = digest[i].to_u64() % 16
+        hex.push(digits[hi..hi + 1].clone())
+        hex.push(digits[lo..lo + 1].clone())
+        i += 1
+    }
+    assert verify_webhook_signature(secret, payload.view_of(), "sha256=${hex}")
+    assert !verify_webhook_signature(secret, payload.view_of(), "sha256=${hex}00")
+    assert !verify_webhook_signature("wrong", payload.view_of(), "sha256=${hex}")
+    assert !verify_webhook_signature(secret, payload.view_of(), "sha1=${hex}")
+    assert !verify_webhook_signature(secret, payload.view_of(), "sha256=00")
+}
+
+test "sandbox_argv jails the build with bwrap and no network" {
+    let job = BuildJob.queued("bld_1", "prj_1", "ryuzcorp/demo", "main", "abc")
+    let argv = sandbox_argv(job, "/var/elmo/repos/demo", "/var/elmo/tmp")
+    assert argv.contains("bwrap")
+    assert argv.contains("--unshare-all")
+    assert argv.contains("--die-with-parent")
+    assert argv.contains("--ro-bind")
+    assert argv.contains("/src")
+    assert argv.contains("npx void build")
+    assert !argv.contains("--share-net")
+}
+
+test "build log buffer streams chunks since a sequence number" {
+    let log = BuildLog.new()
+    let first = log.push("stdout", "cloning...")
+    let second = log.push("stderr", "warning: x")
+    assert first.seq == 1
+    assert second.seq == 2
+    let tail = log.chunks_since(1)
+    assert tail.len() == 1
+    assert tail[0].text == "warning: x"
+    assert log.chunks_since(2).is_empty()
+}
+
+test "plan_publish points at the deployment ref" {
+    let plan = plan_publish("artifacts/sys-workers-prj_1", "dpl_demo_3", "e3b0c44")
+    assert plan.releaseRef == "refs/deployments/dpl_demo_3"
+    assert plan.namespaceStore == "artifacts/sys-workers-prj_1"
+    assert plan.workerSha256 == "e3b0c44"
+}

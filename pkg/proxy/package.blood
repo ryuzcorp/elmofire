@@ -1,0 +1,10 @@
+/// `elmo.proxy`: Tenant AI proxy, ISR revalidation, and `blade.oidc` federated call models.
+Package {
+    name: "elmo.proxy"
+    src: "src"
+    caps: [.Fs, .Net, .Scheduler]
+    test_caps: [.Net, .Scheduler]
+    deps: [
+        Dep { name: "elmo.core", caps: [.Fs, .Net, .Scheduler] }
+    ]
+}

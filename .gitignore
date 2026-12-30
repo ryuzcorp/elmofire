@@ -1,0 +1,21 @@
+# Blood & BLADE build artifacts
+.blood/
+.blade/
+target/
+bin/
+build/
+data/
+DATA/
+
+# Frontend build & dependencies
+ui/node_modules/
+ui/dist/
+
+# Local SQLite databases & logs
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+*.log
+.env
+.env.*
+.dev.vars

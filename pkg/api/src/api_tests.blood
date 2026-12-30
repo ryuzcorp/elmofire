@@ -1,0 +1,274 @@
+namespace elmo.api
+
+test "health status serializes ok flag and version" {
+    let h = HealthStatus { ok: true, platform: "elmofire", version: elmo.core.PLATFORM_VERSION }
+    let encoded = std.json.encode(h)
+    assert encoded.contains("\"ok\":true")
+    assert encoded.contains("\"elmofire\"")
+}
+
+priv fn test_hmac_hex(secret: str, payload: [u8]) -> str {
+    let mac = std.crypto.HmacSha256.new(std.bytes.of_str(secret).view_of())
+    mac.update(payload)
+    let digest = mac.finish()
+    let digits = "0123456789abcdef"
+    let out = ""
+    let i: u64 = 0
+    while i < 32 {
+        let hi = digest[i].to_u64() / 16
+        let lo = digest[i].to_u64() % 16
+        out.push(digits[hi..hi + 1].clone())
+        out.push(digits[lo..lo + 1].clone())
+        i += 1
+    }
+    out
+}
+
+test "webhook chain verifies hmac parses push and enqueues idempotently" {
+    let secret = "whsec_route_test"
+    let payload = std.bytes.of_str("{\"ref\":\"refs/heads/main\",\"after\":\"abc123\",\"repository\":{\"full_name\":\"ryuzcorp/demo\"}}")
+    let sig = "sha256=${test_hmac_hex(secret, payload.view_of())}"
+    assert elmo.builder.verify_webhook_signature(secret, payload.view_of(), sig)
+    assert !elmo.builder.verify_webhook_signature(secret, payload.view_of(), "sha256=00")
+    let .Some(push) = elmo.builder.parse_push_event(payload.view_of()) else { assert false; return }
+    assert push.repoFullName == "ryuzcorp/demo"
+    assert elmo.builder.should_build(push.branch, "main", Vec.new<str>().view_of())
+    let ledger = BuildLedger.new()
+    let first = ledger.enqueue("prj_1", push.repoFullName, push.branch, push.commitSha)
+    let dup = ledger.enqueue("prj_1", push.repoFullName, push.branch, push.commitSha)
+    assert first.id == dup.id
+    assert ledger.list_for_project("prj_1").len() == 1
+    assert ledger.mark(first.id, "succeeded")
+    assert ledger.find(first.id) is .Some(done) && done.status == "succeeded"
+}
+
+test "project tokens enforce scopes across projects and expiry" {
+    let ledger = TokenLedger.new()
+    let deploy_scopes = ["deploy"].to_vec()
+    let admin_scopes = ["admin"].to_vec()
+    let deploy = ledger.mint("tok_1", "prj_1", "ci", "ef_deploy_secret", deploy_scopes.view_of(), .None, 1000)
+    let admin = ledger.mint("tok_2", "prj_1", "owner", "ef_admin_secret", admin_scopes.view_of(), .None, 1000)
+    assert (try ledger.check_scope("ef_deploy_secret", "prj_1", "deploy", 2000)) is .Ok
+    assert (try ledger.check_scope("ef_deploy_secret", "prj_1", "logs:read", 2000)) is .Err
+    assert (try ledger.check_scope("ef_admin_secret", "prj_1", "secrets:write", 2000)) is .Ok
+    assert (try ledger.check_scope("ef_admin_secret", "prj_2", "admin", 2000)) is .Err
+    assert (try ledger.check_scope("ef_unknown", "prj_1", "deploy", 2000)) is .Err
+    assert deploy.meta().id == "tok_1"
+    assert admin.is_live(2000)
+    assert ledger.list_for_project("prj_1").len() == 2
+    assert ledger.list_for_project("prj_2").is_empty()
+    assert ledger.revoke("tok_1", 3000)
+    assert (try ledger.check_scope("ef_deploy_secret", "prj_1", "deploy", 4000)) is .Err
+    let renewed = ledger.renew("tok_2", 4000)
+    assert renewed is .Some(r) && (r.expiresAt ?? 0) > 4000
+    let short = ledger.mint("tok_3", "prj_1", "tmp", "ef_short", deploy_scopes.view_of(), .Some(1500), 1000)
+    assert short.is_live(1500)
+    assert !short.is_live(1501)
+}
+
+test "bearer extraction and scope gate reject missing and foreign tokens" {
+    let ledger = TokenLedger.new()
+    let scopes = ["logs:read"].to_vec()
+    ledger.mint("tok_1", "prj_1", "logs", "ef_logs_secret", scopes.view_of(), .None, 1000)
+    let h = bxum.HeaderMap.new()
+    h.append("authorization", "Bearer ef_logs_secret")
+    assert bearer_token(h) == .Some("ef_logs_secret")
+    assert (try require_project_scope(h, ledger, "prj_1", "logs:read", 2000)) is .Ok
+    let empty = bxum.HeaderMap.new()
+    assert bearer_token(empty) is .None
+    assert (try require_project_scope(empty, ledger, "prj_1", "logs:read", 2000)) is .Err
+    let other = bxum.HeaderMap.new()
+    other.append("authorization", "Bearer ef_logs_secret")
+    assert (try require_project_scope(other, ledger, "prj_9", "logs:read", 2000)) is .Err
+}
+
+test "rbac ranks bootstrap owner and guards owners and invites" {
+    assert role_rank("owner") == 4
+    assert role_at_least("admin", "developer")
+    assert !role_at_least("viewer", "admin")
+    assert !role_at_least("nobody", "viewer")
+    let registry = MemberRegistry.new()
+    let owner = (try registry.add_member("prj_1", "usr_1", "developer", .None, 1000)).ok()
+    assert owner is .Some(m) && m.role == "owner"
+    assert (try registry.add_member("prj_1", "usr_2", "viewer", .None, 1000)).is_err()
+    assert (try registry.add_member("prj_1", "usr_2", "viewer", .Some("viewer"), 1000)).is_err()
+    assert (try registry.add_member("prj_1", "usr_2", "owner", .Some("admin"), 1000)).is_err()
+    let dev = (try registry.add_member("prj_1", "usr_2", "developer", .Some("owner"), 1000)).ok()
+    assert dev is .Some
+    assert registry.role_of("prj_1", "usr_2") == .Some("developer")
+    assert registry.list_members("prj_1").len() == 2
+    assert (try registry.remove_member("prj_1", "usr_1", "admin")).is_err()
+    (try registry.remove_member("prj_1", "usr_2", "owner")).ok()
+    assert registry.list_members("prj_1").len() == 1
+    let invitation = (try registry.invite("inv_1", "prj_1", "dev@elmo.cloud", "developer", "owner", 3000)).ok()
+    assert invitation is .Some
+    assert (try registry.accept_invitation("inv_1", "usr_3", "other@elmo.cloud", 3000)).is_err()
+    let member = (try registry.accept_invitation("inv_1", "usr_3", "dev@elmo.cloud", 3000)).ok()
+    assert member is .Some(m) && m.role == "developer"
+    assert registry.invitations_for_email("dev@elmo.cloud").is_empty()
+}
+
+test "build quota trips at the daily ceiling" {
+    let quota = PlanQuota { buildsPerDay: 1, ..PlanQuota.free() }
+    assert (try check_build_quota(UsageDay { projectId: "prj_1", day: 7, builds: 0 }, quota)).is_ok()
+    assert (try check_build_quota(UsageDay { projectId: "prj_1", day: 7, builds: 1 }, quota)).is_err()
+    assert PlanQuota.pro().buildsPerDay > PlanQuota.free().buildsPerDay
+}
+
+test "zero-trust gate opens public projects and locks the rest" {
+    assert (try check_zero_trust(ZeroTrustPolicy {}, true)).is_ok()
+    assert (try check_zero_trust(ZeroTrustPolicy {}, false)).is_ok()
+    assert (try check_zero_trust(ZeroTrustPolicy { mode: "authenticated" }, false)).is_err()
+    assert (try check_zero_trust(ZeroTrustPolicy { mode: "oidc" }, true)).is_ok()
+    assert (try check_zero_trust(ZeroTrustPolicy { mode: "mystery" }, true)).is_err()
+}
+
+test "github registry links projects to repos by either key" {
+    let registry = GithubRegistry.new()
+    let patterns = ["preview/*"].to_vec()
+    let link = registry.link("prj_1", "ryuzcorp/demo", "main", patterns.view_of(), "s3cr3t", "inst_1")
+    assert link.webhookSecret == "s3cr3t"
+    assert registry.find_by_project("prj_1") is .Some
+    assert registry.find_by_repo("ryuzcorp/demo") is .Some(l) && l.projectId == "prj_1"
+    assert registry.find_by_repo("ryuzcorp/other") is .None
+    assert registry.unlink("prj_1")
+    assert registry.find_by_repo("ryuzcorp/demo") is .None
+}
+
+test "project access denies strangers and heals the first member as owner" {
+    provide { elmo.db.PersistNone } {
+        let authn = std.sync.Mutex.new(elmo.auth.AuthStore {})
+        let aux = std.sync.Mutex.new(ControlAux.new())
+        let repo = elmo.db.Repository.new()
+        let project = match try repo.create_project("org_1", "gated", "Gated", "usr_owner", 1000) {
+            .Ok(p) => p,
+            .Err(_) => { assert false; return },
+        }
+        let store = std.sync.Mutex.new(repo)
+        let _ = authn.with { mut a =>
+            let u = a.find_or_create_user("stranger@elmo.cloud", 1000)
+            a.create_session(u, "ef_stranger", true, "", "", 1000, 86_400_000)
+        }
+        let forged = bxum.HeaderMap.new()
+        forged.append("authorization", "Bearer ef_wrong")
+        assert require_project_access(forged, authn, aux, store, project.id.clone(), "viewer", 2000).is_err()
+        let member_headers = bxum.HeaderMap.new()
+        member_headers.append("authorization", "Bearer ef_stranger")
+        assert require_project_access(member_headers.clone(), authn, aux, store, project.id.clone(), "viewer", 2000) is .Ok
+        let _ = authn.with { mut a =>
+            let u = a.find_or_create_user("other@elmo.cloud", 1000)
+            a.create_session(u, "ef_other", true, "", "", 1000, 86_400_000)
+        }
+        let outsider = bxum.HeaderMap.new()
+        outsider.append("authorization", "Bearer ef_other")
+        assert require_project_access(outsider, authn, aux, store, project.id.clone(), "viewer", 2000).is_err()
+        let slug_headers = bxum.HeaderMap.new()
+        slug_headers.append("authorization", "Bearer ef_stranger")
+        assert require_project_access(slug_headers, authn, aux, store, "gated", "viewer", 2000) is .Ok
+        let _ = std.sync.Mutex.into_inner(move authn)
+        let _ = std.sync.Mutex.into_inner(move aux)
+        let _ = std.sync.Mutex.into_inner(move store)
+    }
+}
+
+test "otp verify requires a fresh passkey step for enrolled accounts" {
+    let authn = std.sync.Mutex.new(elmo.auth.AuthStore {})
+    let user = authn.with { mut a => a.find_or_create_user("mfa@elmo.cloud", 1000) }
+    authn.with { mut a => a.add_passkey(user.id.clone(), elmo.auth.PasskeyCredential { credentialId: "c", x: [1u8].to_vec(), y: [1u8].to_vec() }) }
+    let gated = authn.with { mut a => a.passkey_ok(user.id.clone(), "mfa@elmo.cloud", 2000) }
+    assert !gated
+    authn.with { mut a => a.note_passkey_ok("mfa@elmo.cloud", 2000) }
+    let open = authn.with { mut a => a.passkey_ok(user.id.clone(), "mfa@elmo.cloud", 2000) }
+    assert open
+    authn.with { mut a => a.clear_passkey_ok("mfa@elmo.cloud") }
+    let closed = authn.with { mut a => a.passkey_ok(user.id.clone(), "mfa@elmo.cloud", 2000) }
+    assert !closed
+    let fresh = authn.with { mut a => a.find_or_create_user("nomfa@elmo.cloud", 2000) }
+    assert authn.with { mut a => a.passkey_ok(fresh.id.clone(), "nomfa@elmo.cloud", 2000) }
+    let _ = std.sync.Mutex.into_inner(move authn)
+}
+
+test "internal endpoints reject missing and forged service credentials" {
+    let cfg = AuthConfig { internalSecret: "s3cr3t" }
+    let missing = bxum.HeaderMap.new()
+    assert require_internal_service(missing, cfg) is .Err
+    let forged = bxum.HeaderMap.new()
+    forged.append("x-elmo-internal", "nope")
+    assert require_internal_service(forged, cfg) is .Err
+    let good = bxum.HeaderMap.new()
+    good.append("x-elmo-internal", "s3cr3t")
+    assert require_internal_service(good, cfg) is .Ok
+    assert require_internal_service(good, AuthConfig {}) is .Err
+}
+
+test "upload urls verify expiring hmac signatures and reject forgeries" {
+    let secret = "internal-test-secret"
+    let sha = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    let url = sign_upload_url("https://api.elmo.local/internal/upload/worker/prj_1/${sha}", "worker", "prj_1", sha, 1_000_000, secret)
+    assert url.contains("?exp=1900000&sig=")
+    let start = (try url.find("?")).ok() ?? 0
+    let query = url[start + 1..url.len()].clone()
+    assert verify_upload_query(query, "worker", "prj_1", sha, secret, 1_000_000)
+    assert !verify_upload_query(query, "worker", "prj_1", sha, secret, 1_900_001)
+    assert !verify_upload_query(query, "worker", "prj_1", sha, "wrong", 1_000_000)
+    assert !verify_upload_query(query, "assets", "prj_1", sha, secret, 1_000_000)
+    assert !verify_upload_query("", "worker", "prj_1", sha, secret, 1_000_000)
+}
+
+test "oauth gates loopback and same-origin redirects and platform webauthn origins" {
+    let api = "https://api.elmo.example"
+    assert is_allowed_redirect_uri("http://127.0.0.1:9/cb", api)
+    assert is_allowed_redirect_uri("http://localhost:3000/cb", api)
+    assert is_allowed_redirect_uri("https://api.elmo.example/cli/cb", api)
+    assert !is_allowed_redirect_uri("https://evil.example/cb", api)
+    assert !is_allowed_redirect_uri("", api)
+    assert is_allowed_webauthn_origin(api, api)
+    assert is_allowed_webauthn_origin("http://localhost:5173", api)
+    assert !is_allowed_webauthn_origin("https://evil.example", api)
+    assert !is_allowed_webauthn_origin("", api)
+    assert is_valid_code_challenge_method("S256")
+    assert !is_valid_code_challenge_method("plain")
+    assert !is_valid_code_challenge_method("")
+}
+
+test "dcv fetch guard rejects literals and unresolvable ranges" {
+    let base = "apps.elmo.localhost"
+    assert dcv_fetch_ok("shop.example.com", base)
+    assert !dcv_fetch_ok("1.2.3.4", base)
+    assert !dcv_fetch_ok("10.0.0.5", base)
+    assert !dcv_fetch_ok("192.168.1.1", base)
+    assert !dcv_fetch_ok("not a host!", base)
+    assert !dcv_fetch_ok("shop.apps.elmo.localhost", base)
+}
+
+test "token renew refuses revoked tokens" {
+    let ledger = TokenLedger.new()
+    let scopes = ["admin"].to_vec()
+    let t = ledger.mint("tok_9", "prj_1", "ops", "ef_secret_9", scopes.view_of(), .None, 1000)
+    assert t.is_live(2000)
+    assert ledger.revoke("tok_9", 3000)
+    let stored = ledger.tokens.lookup("tok_9")
+    assert stored is .Some(s) && !s.is_live(4000)
+    assert ledger.renew("tok_9", 4000) is .None
+}
+
+test "email destinations confirm once and gate outbound sends" {
+    let registry = EmailRegistry.new()
+    let destination = (try registry.add_destination("dst_1", "prj_1", "dev@elmo.cloud", "code-9", 1000)).ok()
+    assert destination is .Some
+    assert (try registry.add_destination("dst_2", "prj_1", "not-an-email", "x", 1000)).is_err()
+    let confirmed = registry.confirm_destination("code-9", 2000)
+    assert confirmed is .Some(d) && d.confirmedAt == .Some(2000)
+    assert registry.confirm_destination("code-9", 3000) is .Some
+    assert registry.confirm_destination("wrong", 3000) is .None
+    let views = registry.destinations_for_project("prj_1")
+    assert views.len() == 1 && views[0].confirmed
+    assert (try registry.set_alias("prj_1", "support")) == .Ok("support")
+    assert registry.alias_owner("support") == .Some("prj_1")
+    assert (try registry.add_domain("emd_1", "prj_1", "Example.COM")) == .Ok(EmailDomainEntry { id: "emd_1", projectId: "prj_1", domain: "example.com", status: "pending-validation", dkimSelector: "elmo1" })
+    let records = dns_records_for("example.com", "elmo1")
+    assert records.len() == 3
+    assert records[1].name == "elmo1._domainkey.example.com"
+    assert registry.remove_destination("prj_1", "dst_1")
+    assert registry.destinations_for_project("prj_1").is_empty()
+}

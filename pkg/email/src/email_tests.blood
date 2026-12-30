@@ -1,0 +1,52 @@
+namespace elmo.email
+
+test "build_otp_email embeds 6-digit code in subject and body" {
+    let msg = build_otp_email("elmofire", "dev@elmo.cloud", "482910")
+    assert msg.subject.contains("482910")
+    assert msg.textBody.contains("482910")
+}
+
+test "parse_recipient splits local and lowercased domain" {
+    let .Some(t) = parse_recipient("Support@Mail.Elmo.Example") else { assert false; return }
+    assert t.localPart == "Support"
+    assert t.domain == "mail.elmo.example"
+    assert parse_recipient("no-at-sign") is .None
+    assert parse_recipient("@example.com") is .None
+    assert parse_recipient("a@b@c") is .None
+}
+
+test "platform alias check and alias routing resolve tenants" {
+    let .Some(t) = parse_recipient("support@mail.elmo.example") else { assert false; return }
+    assert is_platform_alias(t, "mail.elmo.example")
+    assert !is_platform_alias(t, "other.example")
+    let links = [AliasLink { alias: "support", projectId: "prj_1" }].to_vec()
+    assert resolve_alias("support", links.view_of()) == .Some("prj_1")
+    assert resolve_alias("unknown", links.view_of()) is .None
+}
+
+test "outbound gating requires verified destination or domain" {
+    let dests = ["ops@elmo.cloud"].to_vec()
+    let domains = ["elmo.cloud"].to_vec()
+    assert is_send_allowed("ops@elmo.cloud", dests.view_of(), domains.view_of())
+    assert is_send_allowed("dev@elmo.cloud", dests.view_of(), domains.view_of())
+    assert is_send_allowed("dev@sub.elmo.cloud", dests.view_of(), domains.view_of())
+    assert !is_send_allowed("dev@evil.com", dests.view_of(), domains.view_of())
+    assert !is_send_allowed("not-an-email", dests.view_of(), domains.view_of())
+}
+
+test "destination confirmation verifies code once and expires" {
+    let challenge = DestinationConfirm.new("dev@elmo.cloud", "7319ab", 1000)
+    assert challenge.verify("7319ab", 2000)
+    assert !challenge.verify("000000", 2000)
+    assert !challenge.verify("7319ab", 1000 + CONFIRM_TTL_MS + 1)
+}
+
+test "smtp envelope rejects header injection and oversized recipient lists" {
+    let to = ["a@elmo.cloud"].to_vec()
+    let .Some(env) = build_envelope("noreply@elmo.cloud", to.view_of(), "Hi", "body") else { assert false; return }
+    assert env.mailFrom == "noreply@elmo.cloud"
+    assert env.data.contains("Subject: Hi")
+    assert build_envelope("noreply@elmo.cloud", to.view_of(), "Bad\r\nInjected: x", "body") is .None
+    assert build_envelope("a@b\r\n", to.view_of(), "Hi", "body") is .None
+    assert build_envelope("noreply@elmo.cloud", Vec.new<str>().view_of(), "Hi", "body") is .None
+}

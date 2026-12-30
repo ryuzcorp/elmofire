@@ -1,0 +1,49 @@
+{
+  "name": "elmofire-api",
+  "main": "pkg/worker/src/main.blood",
+  "compatibility_date": "2026-12-01",
+  "assets": {
+    "directory": "ui/dist/client",
+    "binding": "UI_ASSETS",
+    "run_worker_first": false
+  },
+  "vars": {
+    "ELMO_DISPLAY_NAME": "elmofire",
+    "ELMO_API_URL": "http://localhost:8787",
+    "ELMO_PROXY_URL": "http://localhost:8787",
+    "ELMO_APP_DOMAIN": "apps.elmo.localhost",
+    "ELMO_INSTALLATION_ID": "elmo-local-01"
+  },
+  "d1_databases": [
+    {
+      "binding": "CONTROL_DB",
+      "database_name": "elmofire-control",
+      "database_id": "elmofire-control"
+    }
+  ],
+  "durable_objects": {
+    "bindings": [
+      { "name": "AUTH_CHALLENGES", "class_name": "AuthChallengeStore" },
+      { "name": "CRON_SCHEDULER", "class_name": "CronScheduler" },
+      { "name": "USAGE_COUNTER", "class_name": "UsageCounter" },
+      { "name": "BUILD_MANAGER", "class_name": "BuildManager" },
+      { "name": "BUILD_SCHEDULER", "class_name": "BuildScheduler" },
+      { "name": "PROJECT_SECRET", "class_name": "ProjectSecret" },
+      { "name": "WORKFLOW_CONTROL", "class_name": "ManagedWorkflowControl" }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": [
+        "AuthChallengeStore",
+        "CronScheduler",
+        "UsageCounter",
+        "BuildManager",
+        "BuildScheduler",
+        "ProjectSecret",
+        "ManagedWorkflowControl"
+      ]
+    }
+  ]
+}

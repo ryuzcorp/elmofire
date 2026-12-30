@@ -1,0 +1,6 @@
+/// `elmo.builder`: Jailed (`bwrap`) remote GitHub build job models and state transitions.
+Package {
+    name: "elmo.builder"
+    src: "src"
+    caps: []
+}

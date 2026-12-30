@@ -1,0 +1,6 @@
+/// `elmo.email`: Outbound Email OTP messages, destination confirmations, and inbound alias routing.
+Package {
+    name: "elmo.email"
+    src: "src"
+    caps: []
+}

@@ -1,0 +1,56 @@
+namespace elmo.proxy
+
+test "summarize_revalidation counts paths and tags" {
+    let res = summarize_revalidation(RevalidateRequest { paths: ["/", "/docs"].to_vec(), tags: ["posts"].to_vec() })
+    assert res.purgedPaths == 2
+    assert res.purgedTags == 1
+}
+
+test "authorize_ai_run rejects empty project and model" {
+    assert (try authorize_ai_run(AiRunRequest { projectId: "prj_1", model: "gpt-4o" })) == .Ok(())
+    assert (try authorize_ai_run(AiRunRequest { projectId: "", model: "gpt-4o" })).is_err()
+    assert (try authorize_ai_run(AiRunRequest { projectId: "prj_1", model: "  " })).is_err()
+}
+
+test "authorize_ai_run_for enforces the upstream allowlist on the fetched url" {
+    let allow = ["api.openai.com"].to_vec()
+    assert (try authorize_ai_run_for(AiRunRequest { projectId: "prj_1", model: "gpt-4o" }, "https://api.openai.com/v1", allow.view_of())) == .Ok(())
+    assert (try authorize_ai_run_for(AiRunRequest { projectId: "prj_1", model: "gpt-4o" }, "https://evil.example.com/v1", allow.view_of())).is_err()
+    assert (try authorize_ai_run_for(AiRunRequest { projectId: "", model: "gpt-4o" }, "https://api.openai.com/v1", allow.view_of())).is_err()
+    assert (try authorize_ai_run_for(AiRunRequest { projectId: "prj_1", model: "gpt-4o" }, "http://api.openai.com/v1", allow.view_of())).is_err()
+}
+
+test "upstream_url joins base and model without double slashes" {
+    assert upstream_url("https://ai.example.com", "gpt-4o") == "https://ai.example.com/ai/run/gpt-4o"
+    assert upstream_url("https://ai.example.com/", "gpt-4o") == "https://ai.example.com/ai/run/gpt-4o"
+    assert federated_issuer_url("https://api.elmo.example/_blade/oidc/accounts/acct") == "https://api.elmo.example/_blade/oidc/accounts/acct/federated"
+}
+
+test "ai usage totals accumulate and trip the quota" {
+    let totals = AiUsageTotals.new("prj_1")
+    totals.record(AiUsageEvent { projectId: "prj_1", model: "gpt-4o", inputTokens: 100, outputTokens: 50, durationMs: 120 })
+    totals.record(AiUsageEvent { projectId: "prj_1", model: "gpt-4o", inputTokens: 800, outputTokens: 50, durationMs: 200 })
+    assert totals.total_tokens() == 1000
+    assert totals.requests == 2
+    assert !ai_over_quota(totals, 1001)
+    assert ai_over_quota(totals, 1000)
+}
+
+test "allowlist permits exact hosts and subdomains over https only" {
+    let allow = ["api.openai.com", ".internal.example"].to_vec()
+    assert is_url_allowlisted("https://api.openai.com/v1/chat", allow.view_of())
+    assert is_url_allowlisted("https://worker.internal.example/run", allow.view_of())
+    assert !is_url_allowlisted("http://api.openai.com/v1/chat", allow.view_of())
+    assert !is_url_allowlisted("https://evil-openai.com/v1", allow.view_of())
+    assert !is_url_allowlisted("https://openai.com.evil.com/v1", allow.view_of())
+    assert !is_url_allowlisted("https://api.openai.com.evil.com/v1", allow.view_of())
+    assert !is_url_allowlisted("", allow.view_of())
+}
+
+test "revalidation dispatch namespaces the project cache" {
+    let dispatch = plan_revalidation("prj_1", RevalidateRequest { paths: ["/"].to_vec(), tags: ["a", "b"].to_vec() })
+    assert dispatch.cacheNamespace == "cache-prj_1"
+    let res = apply_revalidation(dispatch)
+    assert res.purgedPaths == 1
+    assert res.purgedTags == 2
+}

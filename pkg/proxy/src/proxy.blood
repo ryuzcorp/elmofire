@@ -1,0 +1,159 @@
+/// Request/response contracts for `elmofire-proxy` (AI bindings, ISR revalidation,
+/// federated OIDC allowlists) plus upstream routing and usage metering.
+namespace elmo.proxy
+
+@derive(std.Json, Eq, Show)
+pub struct RevalidateRequest {
+    pub paths: Vec<str> = [],
+    pub tags: Vec<str> = [],
+}
+
+@derive(std.Json, Eq, Show)
+pub struct RevalidateResponse {
+    pub purgedPaths: u64,
+    pub purgedTags: u64,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct AiUsageEvent {
+    pub projectId: str,
+    pub model: str,
+    pub inputTokens: u64,
+    pub outputTokens: u64,
+    pub durationMs: u64,
+}
+
+pub fn summarize_revalidation(req: RevalidateRequest) -> RevalidateResponse {
+    RevalidateResponse {
+        purgedPaths: req.paths.len(),
+        purgedTags: req.tags.len(),
+    }
+}
+
+/// A validated AI run request from a tenant Worker `env.AI.run()` call.
+@derive(std.Json, Eq, Show)
+pub struct AiRunRequest {
+    pub projectId: str,
+    pub model: str,
+    pub stream: bool = false,
+}
+
+/// Rejects empty models and unscoped projects before any upstream call.
+pub fn authorize_ai_run(req: AiRunRequest) -> () fails { elmo.core.ApiError } {
+    if req.projectId.trim().is_empty() {
+        fail elmo.core.ApiError.new(.InvalidRequest, "AI run requires a projectId.")
+    }
+    if req.model.trim().is_empty() {
+        fail elmo.core.ApiError.new(.InvalidRequest, "AI run requires a model name.")
+    }
+}
+
+/// Authorizes an AI run against the exact upstream URL that will be fetched:
+/// the base shape checks run first, then `is_url_allowlisted` must accept the
+/// resolved URL before federated credentials may be minted. Call this (not the
+/// shape-only check above) on every AI-run path so the allowlist cannot rot
+/// into dead defense.
+pub fn authorize_ai_run_for(req: AiRunRequest, upstream_base: str, allowlist: [str]) -> () fails { elmo.core.ApiError } {
+    authorize_ai_run(req)?
+    let url = upstream_url(upstream_base, req.model.clone())
+    if !is_url_allowlisted(url, allowlist) {
+        fail elmo.core.ApiError.new(.Forbidden, "AI upstream URL is not allowlisted for this project.")
+    }
+}
+
+/// Joins a configured upstream base with the model run path (`POST <url>`).
+pub fn upstream_url(base: str, model: str) -> str {
+    let trimmed = base.trim()
+    if trimmed.ends_with("/") {
+        return "${trimmed}ai/run/${model.trim()}"
+    }
+    "${trimmed}/ai/run/${model.trim()}"
+}
+
+/// Federated issuer URL derived from a deployment issuer (blade.oidc
+/// convention: `{issuer}/federated`); kept here so proxy and edge agree.
+pub fn federated_issuer_url(issuer_url: str) -> str {
+    "${issuer_url.trim()}/federated"
+}
+
+/// Per-project accumulated AI usage for quota metering.
+@derive(std.Json, Eq, Show)
+pub struct AiUsageTotals {
+    pub projectId: str,
+    pub inputTokens: u64 = 0,
+    pub outputTokens: u64 = 0,
+    pub requests: u64 = 0,
+}
+
+pub fn AiUsageTotals.new(project_id: str) -> AiUsageTotals {
+    AiUsageTotals { projectId: project_id.clone() }
+}
+
+pub fn AiUsageTotals.record(mut totals: AiUsageTotals, event: AiUsageEvent) {
+    totals.inputTokens += event.inputTokens
+    totals.outputTokens += event.outputTokens
+    totals.requests += 1
+}
+
+pub fn AiUsageTotals.total_tokens(totals: AiUsageTotals) -> u64 {
+    totals.inputTokens + totals.outputTokens
+}
+
+/// True when accumulated tokens reach the plan's AI quota.
+pub fn ai_over_quota(totals: AiUsageTotals, quota_tokens: u64) -> bool {
+    totals.total_tokens() >= quota_tokens
+}
+
+/// True only for `https://` URLs whose host exactly matches or is a
+/// subdomain of one of the allowlisted suffixes (`example.com`, `.cdn.example`).
+/// Used before minting federated credentials for AWS/GCP/OpenAI/Anthropic.
+pub fn is_url_allowlisted(url: str, allowlist: [str]) -> bool {
+    let rest = if url.starts_with("https://") {
+        url["https://".len()..url.len()].clone()
+    } else {
+        return false
+    }
+    let end = match try rest.find("/") {
+        .Ok(idx) => idx,
+        .Err(_) => rest.len(),
+    }
+    let host = rest[0..end].clone()
+    if host.is_empty() {
+        return false
+    }
+    for entry in allowlist {
+        let suffix = entry.trim()
+        if suffix.is_empty() {
+            continue
+        }
+        let bare = if suffix.starts_with(".") { suffix[1..suffix.len()].clone() } else { suffix.clone() }
+        if host == bare || host.ends_with(".${bare}") {
+            return true
+        }
+    }
+    false
+}
+
+/// ISR purge dispatch for one project: paths invalidate exactly, tags
+/// invalidate every cached response carrying the tag.
+@derive(Eq, Show)
+pub struct RevalidateDispatch {
+    pub cacheNamespace: str,
+    pub paths: Vec<str>,
+    pub tags: Vec<str>,
+}
+
+pub fn plan_revalidation(project_id: str, req: RevalidateRequest) -> RevalidateDispatch {
+    RevalidateDispatch {
+        cacheNamespace: "cache-${project_id}",
+        paths: req.paths.clone(),
+        tags: req.tags.clone(),
+    }
+}
+
+pub fn apply_revalidation(dispatch: RevalidateDispatch) -> RevalidateResponse {
+    RevalidateResponse {
+        purgedPaths: dispatch.paths.len(),
+        purgedTags: dispatch.tags.len(),
+    }
+}

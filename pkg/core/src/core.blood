@@ -1,0 +1,240 @@
+/// Domain primitives, Void Platform error codes, discovery document, and slug/ID validators.
+namespace elmo.core
+
+pub const PLATFORM_VERSION: str = "0.1.0"
+pub const DISCOVERY_SCHEMA_VERSION: u64 = 3
+pub const USAGE_PROTOCOL_VERSION: u64 = 2
+
+/// Canonical Void Platform error codes returned in `{ "error": "...", "message": "..." }`.
+@derive(Copy, Eq, Show)
+pub enum ErrorCode {
+    InvalidRequest,
+    Unauthorized,
+    Forbidden,
+    NotFound,
+    ProjectSlugTaken,
+    DeploymentInProgress,
+    QuotaExceeded,
+    RateLimited,
+    PlatformBusy,
+    PlatformDisabled,
+    InternalError,
+}
+
+pub fn ErrorCode.as_str(code: ErrorCode) -> str {
+    match code {
+        .InvalidRequest => "invalid_request",
+        .Unauthorized => "unauthorized",
+        .Forbidden => "forbidden",
+        .NotFound => "not_found",
+        .ProjectSlugTaken => "project_slug_taken",
+        .DeploymentInProgress => "deployment_in_progress",
+        .QuotaExceeded => "quota_exceeded",
+        .RateLimited => "rate_limited",
+        .PlatformBusy => "platform_busy",
+        .PlatformDisabled => "platform_disabled",
+        .InternalError => "internal_error",
+    }
+}
+
+pub fn ErrorCode.status(code: ErrorCode) -> bxum.StatusCode {
+    match code {
+        .InvalidRequest => .BadRequest,
+        .Unauthorized => .Unauthorized,
+        .Forbidden => .Forbidden,
+        .NotFound => .NotFound,
+        .ProjectSlugTaken => .Conflict,
+        .DeploymentInProgress => .Conflict,
+        .QuotaExceeded => .TooManyRequests,
+        .RateLimited => .TooManyRequests,
+        .PlatformBusy => .ServiceUnavailable,
+        .PlatformDisabled => .ServiceUnavailable,
+        .InternalError => .InternalServerError,
+    }
+}
+
+@derive(std.Json, Eq, Show)
+pub struct ErrorBody {
+    pub error: str,
+    pub message: str,
+    @std.Json(omit_empty)
+    pub retryAfterSeconds: Option<u64> = .None,
+}
+
+/// Void-compatible HTTP API error carrying status, machine-readable `error`, and optional `Retry-After`.
+@derive(Eq, Show)
+pub struct ApiError {
+    pub code: ErrorCode,
+    pub message: str,
+    pub retry_after_s: Option<u64> = .None,
+}
+
+pub fn ApiError.new(code: ErrorCode, message: str) -> ApiError {
+    ApiError { code, message: message.clone(), retry_after_s: .None }
+}
+
+pub fn ApiError.busy(message: str, retry_after_s: u64) -> ApiError {
+    ApiError { code: .PlatformBusy, message: message.clone(), retry_after_s: .Some(retry_after_s) }
+}
+
+impl bxum.IntoResponse for ApiError {
+    fn into_response(move err: ApiError) -> bxum.Response {
+        let status = err.code.status()
+        let retry = err.retry_after_s
+        let body = ErrorBody {
+            error: err.code.as_str(),
+            message: err.message,
+            retryAfterSeconds: retry,
+        }
+        let res = bxum.IntoResponse.into_response((status, bxum.Json { value: body }))
+        if retry is .Some(secs) {
+            return res.with_header("retry-after", "$secs")
+        }
+        res
+    }
+}
+
+/// Capabilities advertised by `/.well-known/void-platform` and `/capabilities`.
+@derive(std.Json, Eq, Show)
+pub struct PlatformCapabilities {
+    pub ai: bool = true,
+    pub customDomains: bool = true,
+    pub email: bool = true,
+    pub githubActions: bool = true,
+    pub githubOAuth: bool = true,
+    pub googleOAuth: bool = false,
+    pub managedBuilds: bool = true,
+    pub sandbox: bool = false,
+    pub securityAudits: bool = false,
+    pub artifacts: bool = true,
+    pub analyticsEngine: bool = true,
+    pub dynamicWorkers: bool = true,
+}
+
+pub fn PlatformCapabilities.defaults() -> PlatformCapabilities {
+    PlatformCapabilities {}
+}
+
+@derive(std.Json, Eq, Show)
+pub struct LoginMethodDescriptor {
+    pub id: str,
+    pub kind: str,
+    pub label: str,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct AuthenticationDiscovery {
+    pub methods: Vec<LoginMethodDescriptor>,
+    pub protectedByAccess: bool = false,
+    pub setupPending: bool = false,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct WorkersDevRouting {
+    pub installationId: str,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct ApplicationRouting {
+    pub baseDomain: str,
+    pub workersDev: WorkersDevRouting,
+}
+
+/// Void Platform Discovery Document served at `GET /.well-known/void-platform`.
+@derive(std.Json, Eq, Show)
+pub struct DiscoveryDocument {
+    pub apiUrl: str,
+    pub applicationDomain: str,
+    pub applicationRouting: ApplicationRouting,
+    pub authenticationProviders: Vec<str>,
+    pub authentication: AuthenticationDiscovery,
+    pub capabilities: PlatformCapabilities,
+    pub displayName: str,
+    pub directWorkerUpload: bool = true,
+    pub installationId: str,
+    pub platformVersion: str,
+    pub proxyUrl: str,
+    pub schemaVersion: u64 = DISCOVERY_SCHEMA_VERSION,
+    pub usageProtocolVersion: u64 = USAGE_PROTOCOL_VERSION,
+    pub workerModuleStore: bool = true,
+    pub assetSegments: bool = true,
+}
+
+@derive(Eq, Show)
+pub struct PlatformConfig {
+    pub display_name: str,
+    pub api_url: str,
+    pub proxy_url: str,
+    pub app_domain: str,
+    pub installation_id: str,
+    pub setup_pending: bool = true,
+}
+
+pub fn PlatformConfig.local() -> PlatformConfig {
+    PlatformConfig {
+        display_name: "elmofire",
+        api_url: "http://localhost:8787",
+        proxy_url: "http://localhost:8787",
+        app_domain: "apps.elmo.localhost",
+        installation_id: "elmo-local-01",
+        setup_pending: true,
+    }
+}
+
+pub fn DiscoveryDocument.from_config(cfg: PlatformConfig) -> DiscoveryDocument {
+    DiscoveryDocument {
+        apiUrl: cfg.api_url.clone(),
+        applicationDomain: cfg.app_domain.clone(),
+        applicationRouting: ApplicationRouting {
+            baseDomain: cfg.app_domain.clone(),
+            workersDev: WorkersDevRouting { installationId: cfg.installation_id.clone() },
+        },
+        authenticationProviders: ["oidc", "github"].to_vec(),
+        authentication: AuthenticationDiscovery {
+            methods: [
+                LoginMethodDescriptor { id: "passkey-otp", kind: "oidc", label: "Passkey + Email OTP" },
+                LoginMethodDescriptor { id: "github", kind: "github", label: "GitHub" },
+            ].to_vec(),
+            protectedByAccess: false,
+            setupPending: cfg.setup_pending,
+        },
+        capabilities: PlatformCapabilities.defaults(),
+        displayName: cfg.display_name.clone(),
+        directWorkerUpload: true,
+        installationId: cfg.installation_id.clone(),
+        platformVersion: PLATFORM_VERSION,
+        proxyUrl: cfg.proxy_url.clone(),
+        schemaVersion: DISCOVERY_SCHEMA_VERSION,
+        usageProtocolVersion: USAGE_PROTOCOL_VERSION,
+        workerModuleStore: true,
+        assetSegments: true,
+    }
+}
+
+/// Validates a project or org slug: 1..=63 lowercase ASCII letters, digits, or internal `-`.
+pub fn is_valid_slug(slug: str) -> bool {
+    let n = slug.len()
+    if n == 0 || n > 63 { return false }
+    if slug.byte(0) == '-' || slug.byte(n - 1) == '-' { return false }
+    let i: u64 = 0
+    while i < n {
+        let b = slug.byte(i)
+        let ok = (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-'
+        if !ok { return false }
+        i += 1
+    }
+    true
+}
+
+/// Validates a 64-character lowercase hex SHA-256 digest.
+pub fn is_valid_sha256(digest: str) -> bool {
+    if digest.len() != 64 { return false }
+    let i: u64 = 0
+    while i < 64 {
+        let b = digest.byte(i)
+        let ok = (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f')
+        if !ok { return false }
+        i += 1
+    }
+    true
+}

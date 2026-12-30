@@ -1,0 +1,1274 @@
+/// Control-plane persistence models and repository state (backed by SQLite / BLADE `$D1`).
+namespace elmo.db
+
+pub const MIGRATION_0001_NAME: str = "0001_init.sql"
+
+@derive(std.Json, Eq, Show)
+pub struct UserRecord {
+    pub id: str,
+    pub email: str,
+    pub displayName: str,
+    pub role: str,
+    pub createdAt: u64,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct ProjectRecord {
+    pub id: str,
+    pub orgId: str,
+    pub slug: str,
+    pub name: str,
+    pub ownerUserId: str,
+    pub activeDeploymentId: Option<str> = .None,
+    pub createdAt: u64,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct DeploymentRecord {
+    pub id: str,
+    pub projectId: str,
+    pub number: u64,
+    pub environment: str,
+    pub status: str,
+    pub releaseRef: str,
+    pub workerSha256: Option<str> = .None,
+    pub url: str,
+    pub createdAt: u64,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct DomainRecord {
+    pub id: str,
+    pub projectId: str,
+    pub hostname: str,
+    pub status: str,
+    pub dcvToken: str,
+    pub tlsStatus: str,
+    pub verifiedAt: Option<u64> = .None,
+    pub createdAt: u64,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct SecretMeta {
+    pub name: str,
+    pub version: u64 = 0,
+    pub updatedAt: u64,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct ResourceRecord {
+    pub id: str,
+    pub projectId: str,
+    pub kind: str,
+    pub bindingName: str,
+    pub physicalId: str,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct ProjectTokenMeta {
+    pub id: str,
+    pub projectId: str,
+    pub name: str,
+    pub scopes: Vec<str>,
+    pub createdAt: u64,
+}
+
+/// AES-256-GCM sealed secret bundle. Only `SecretMeta` (name + version) is ever listed;
+/// `nonce_b64u`/`sealed_b64u` leave the store solely for control-plane decrypt-and-inject.
+@derive(std.Json, Eq, Show)
+pub struct SealedSecret {
+    pub name: str,
+    pub version: u64,
+    pub nonce_b64u: str,
+    pub sealed_b64u: str,
+    pub updatedAt: u64,
+}
+
+/// One applied D1 migration inside a project database resource.
+@derive(std.Json, Eq, Show)
+pub struct MigrationRecord {
+    pub id: str,
+    pub projectId: str,
+    pub dbResourceId: str,
+    pub name: str,
+    pub checksum: str,
+    pub appliedAt: u64,
+}
+
+/// A migration statement batch awaiting atomic apply.
+pub struct PendingMigration {
+    pub name: str,
+    pub sql: str,
+}
+
+/// Bookkeeping for a point-in-time D1 snapshot restore request (`snapshot` names the
+/// LTX bookmark; the data-plane copy itself happens in the `$D1` object).
+@derive(std.Json, Eq, Show)
+pub struct DbRestoreRecord {
+    pub id: str,
+    pub projectId: str,
+    pub dbResourceId: str,
+    pub snapshot: str,
+    pub atMs: u64,
+}
+
+/// Process-safe control-plane repository state used by bootstrap/dev and hydrated from `$D1` / SQLite.
+pub struct Repository {
+    pub setup_pending: bool = true,
+    pub users: Map<str, UserRecord> = Map.new<str, UserRecord>(),
+    pub projects: Map<str, ProjectRecord> = Map.new<str, ProjectRecord>(),
+    pub slug_to_project: Map<str, str> = Map.new<str, str>(),
+    pub deployments: Map<str, Vec<DeploymentRecord>> = Map.new<str, Vec<DeploymentRecord>>(),
+    pub domains: Map<str, Vec<DomainRecord>> = Map.new<str, Vec<DomainRecord>>(),
+    pub secrets: Map<str, Vec<SecretMeta>> = Map.new<str, Vec<SecretMeta>>(),
+    pub resources: Map<str, Vec<ResourceRecord>> = Map.new<str, Vec<ResourceRecord>>(),
+    pub known_blobs: Set<str> = Set.new<str>(),
+    pub next_seq: u64 = 1,
+    pub secret_sealed: Map<str, Vec<SealedSecret>> = Map.new<str, Vec<SealedSecret>>(),
+    pub secret_key_versions: Map<str, u64> = Map.new<str, u64>(),
+    pub secret_epochs: Map<str, u64> = Map.new<str, u64>(),
+    pub operator_seal_key: Vec<u8> = [],
+    pub ephemeral_seal_key: Vec<u8> = [],
+    pub migrations: Map<str, Vec<MigrationRecord>> = Map.new<str, Vec<MigrationRecord>>(),
+    pub db_urls: Map<str, str> = Map.new<str, str>(),
+    pub db_restores: Map<str, Vec<DbRestoreRecord>> = Map.new<str, Vec<DbRestoreRecord>>(),
+    pub runtime_logs: Map<str, Vec<elmo.tail.RuntimeLogEntry>> = Map.new<str, Vec<elmo.tail.RuntimeLogEntry>>(),
+    pub request_logs: Map<str, Vec<elmo.tail.RequestLogEntry>> = Map.new<str, Vec<elmo.tail.RequestLogEntry>>(),
+}
+
+pub fn Repository.new() -> Repository {
+    Repository {}
+}
+
+/// Write-through persistence for `Repository` mutations. The default layer is
+/// memory-only, so existing callers keep working without a database; the CLI
+/// provides `PersistSqlite` and the BLADE worker `PersistD1` (see
+/// `elmo.worker`), which persist every created project, deployment, and user.
+pub shareable service Persister default PersistNone {
+    fn persist_project(p: ProjectRecord) fails { elmo.core.ApiError }
+    fn persist_deployment(d: DeploymentRecord) fails { elmo.core.ApiError }
+    fn persist_user(u: UserRecord) fails { elmo.core.ApiError }
+}
+
+pub layer PersistNone: Persister {
+    fn persist_project(p: ProjectRecord) fails { elmo.core.ApiError } {
+    }
+    fn persist_deployment(d: DeploymentRecord) fails { elmo.core.ApiError } {
+    }
+    fn persist_user(u: UserRecord) fails { elmo.core.ApiError } {
+    }
+}
+
+/// File-backed `Persister` for standalone `elmo.cli serve`: opens the SQLite
+/// database at `path` per write, applies the mutation as one upsert, closes.
+/// `migrate_sqlite` must have run on `path` first (the CLI does this at boot).
+pub layer PersistSqlite(move path: str): Persister needs { std.sys.Fs } {
+    fn persist_project(p: ProjectRecord) fails { elmo.core.ApiError } {
+        persist_project_guarded(path.clone(), p)?
+    }
+    fn persist_deployment(d: DeploymentRecord) fails { elmo.core.ApiError } {
+        persist_deployment_guarded(path.clone(), d)?
+    }
+    fn persist_user(u: UserRecord) fails { elmo.core.ApiError } {
+        persist_user_guarded(path.clone(), u)?
+    }
+}
+
+priv fn store_failed(e: bsqlite.Error) -> elmo.core.ApiError {
+    elmo.core.ApiError.new(.InternalError, "control database unavailable: ${bsqlite.error_text(e)}")
+}
+
+pub fn Repository.create_project(mut repo: Repository, org_id: str, slug: str, name: str, owner_id: str, now_ms: u64) -> ProjectRecord needs { Persister } fails { elmo.core.ApiError } {
+    if !elmo.core.is_valid_slug(slug) {
+        fail elmo.core.ApiError.new(.InvalidRequest, "Project slug '${slug}' must be 1-63 lowercase alphanumeric characters or hyphens.")
+    }
+    if repo.slug_to_project.contains(slug) {
+        fail elmo.core.ApiError.new(.ProjectSlugTaken, "A project with slug '${slug}' already exists.")
+    }
+    let id = "prj_${repo.next_seq}"
+    repo.next_seq += 1
+    let record = ProjectRecord {
+        id: id.clone(),
+        orgId: org_id.clone(),
+        slug: slug.clone(),
+        name: if name.trim().is_empty() { slug.clone() } else { name.trim().clone() },
+        ownerUserId: owner_id.clone(),
+        activeDeploymentId: .None,
+        createdAt: now_ms,
+    }
+    Persister.persist_project(record.clone())?
+    repo.slug_to_project.insert(slug.clone(), id.clone())
+    repo.projects.insert(id, record.clone())
+    record
+}
+
+pub fn Repository.find_project(repo: Repository, id_or_slug: str) -> Option<ProjectRecord> {
+    if repo.projects.lookup(id_or_slug) is .Some(p) { return .Some(p) }
+    if repo.slug_to_project.lookup(id_or_slug) is .Some(id) {
+        return repo.projects.lookup(id)
+    }
+    .None
+}
+
+pub fn Repository.list_projects(repo: Repository) -> Vec<ProjectRecord> {
+    let out: Vec<ProjectRecord> = []
+    for k in repo.projects.keys_view() {
+        if repo.projects.lookup(k) is .Some(p) { out.push(p) }
+    }
+    out
+}
+
+/// Sanitizes an identifier for `sys-<kind>-<id>` physical names (alphanumeric, `.`, `_`, `-`).
+priv fn clean_ns(id: str) -> str {
+    let out = ""
+    let i: u64 = 0
+    while i < id.len() {
+        let b = id.byte(i)
+        let ok = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '.' || b == '_' || b == '-'
+        if ok {
+            out.push(id[i..i + 1].clone())
+        } else {
+            out.push("-")
+        }
+        i += 1
+    }
+    out
+}
+
+/// Lowercase hex SHA-256 of `sql`, recorded per migration for divergence detection.
+priv fn checksum_hex(bytes: [u8]) -> str {
+    let digest = std.crypto.sha256(bytes)
+    let out = ""
+    let i: u64 = 0
+    while i < digest.len() {
+        let hi = (digest[i] >> 4) & 15
+        let lo = digest[i] & 15
+        out.push(if hi < 10 { "${hi}" } else { match hi { 10 => "a", 11 => "b", 12 => "c", 13 => "d", 14 => "e", _ => "f" } })
+        out.push(if lo < 10 { "${lo}" } else { match lo { 10 => "a", 11 => "b", 12 => "c", 13 => "d", 14 => "e", _ => "f" } })
+        i += 1
+    }
+    out
+}
+
+/// Validates a migration file name (`0001_init.sql`): 1..128 chars of `[A-Za-z0-9_.-]`, `.sql` suffix.
+pub fn is_valid_migration_name(name: str) -> bool {
+    if name.len() < 5 || name.len() > 128 { return false }
+    if !name.ends_with(".sql") { return false }
+    let i: u64 = 0
+    while i < name.len() {
+        let b = name.byte(i)
+        let ok = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '.' || b == '-'
+        if !ok { return false }
+        i += 1
+    }
+    true
+}
+
+/// Validates a project secret name: 1..128 chars of `[A-Za-z0-9_.-]` (safe as cell env keys).
+pub fn is_valid_secret_name(name: str) -> bool {
+    if name.is_empty() || name.len() > 128 { return false }
+    let i: u64 = 0
+    while i < name.len() {
+        let b = name.byte(i)
+        let ok = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '.' || b == '-'
+        if !ok { return false }
+        i += 1
+    }
+    true
+}
+
+/// Idempotently provisions the default BLADE `$`-actor bindings for a project (D1, KV, R2,
+/// Queue, Cron via `CronScheduler`, Workflows, asset segments). Deterministic ids, safe to
+/// re-run; never touches bindings a deploy added for declared Durable Object classes.
+pub fn Repository.ensure_default_resources(mut repo: Repository, project_id: str, slug: str) -> Vec<ResourceRecord> fails { elmo.core.ApiError } {
+    let .Some(_) = repo.projects.lookup(project_id) else {
+        fail elmo.core.ApiError.new(.NotFound, "Project '${project_id}' was not found.")
+    }
+    let clean = clean_ns(project_id)
+    let list = repo.resources.lookup(project_id) ?? []
+    ensure_binding(mut list, project_id, "d1", "DB", "sys-d1-${clean}")
+    ensure_binding(mut list, project_id, "kv", "KV", "sys-kv-${clean}")
+    ensure_binding(mut list, project_id, "r2", "BUCKET", "sys-r2-${clean}")
+    ensure_binding(mut list, project_id, "queue", "QUEUE", "sys-queue-${clean}")
+    ensure_binding(mut list, project_id, "cron", "CRON", "sys-cron-${clean}")
+    ensure_binding(mut list, project_id, "workflow", "WORKFLOWS", "sys-workflow-${clean}")
+    ensure_binding(mut list, project_id, "assets", "ASSETS", "sys-assets-${clean}")
+    repo.resources.insert(project_id.clone(), list.clone())
+    let _ = slug
+    list
+}
+
+priv fn ensure_binding(mut list: Vec<ResourceRecord>, project_id: str, kind: str, binding: str, physical: str) {
+    for have in list {
+        if have.kind == kind && have.bindingName == binding { return }
+    }
+    list.push(ResourceRecord {
+        id: "res_${project_id}_${kind}",
+        projectId: project_id.clone(),
+        kind: kind.clone(),
+        bindingName: binding.clone(),
+        physicalId: physical.clone(),
+    })
+}
+
+/// Looks up one resource binding of a project by its record id.
+pub fn Repository.find_resource(repo: Repository, project_id: str, resource_id: str) -> Option<ResourceRecord> {
+    for r in repo.resources.lookup(project_id) ?? [] {
+        if r.id == resource_id { return .Some(r.clone()) }
+    }
+    .None
+}
+
+/// First D1 (`kind == "d1"`) binding of a project, used as the default migration target.
+pub fn Repository.default_d1_resource(repo: Repository, project_id: str) -> Option<ResourceRecord> {
+    for r in repo.resources.lookup(project_id) ?? [] {
+        if r.kind == "d1" { return .Some(r.clone()) }
+    }
+    .None
+}
+
+/// Current sealed key version of a project (`0` = none sealed yet).
+pub fn Repository.secret_key_version(repo: Repository, project_id: str) -> u64 {
+    repo.secret_key_versions.lookup(project_id) ?? 0
+}
+
+pub fn Repository.set_secret_key_version(mut repo: Repository, project_id: str, version: u64) {
+    repo.secret_key_versions.insert(project_id.clone(), version)
+}
+
+/// Cell env reload epoch: bumped on every secret set/delete/rotate so edge cutover picks up new env.
+pub fn Repository.secret_epoch(repo: Repository, project_id: str) -> u64 {
+    repo.secret_epochs.lookup(project_id) ?? 0
+}
+
+pub fn Repository.bump_secret_epoch(mut repo: Repository, project_id: str) -> u64 {
+    let next = (repo.secret_epochs.lookup(project_id) ?? 0) + 1
+    repo.secret_epochs.insert(project_id.clone(), next)
+    next
+}
+
+/// Upserts one sealed secret bundle and refreshes its listable metadata (never the plaintext).
+pub fn Repository.put_sealed_secret(mut repo: Repository, project_id: str, entry: SealedSecret) {
+    let list = repo.secret_sealed.lookup(project_id) ?? []
+    list.retain({ item => item.name != entry.name })
+    list.push(entry.clone())
+    repo.secret_sealed.insert(project_id.clone(), list)
+    let meta = repo.secrets.lookup(project_id) ?? []
+    meta.retain({ item => item.name != entry.name })
+    meta.push(SecretMeta { name: entry.name.clone(), version: entry.version, updatedAt: entry.updatedAt })
+    repo.secrets.insert(project_id.clone(), meta)
+}
+
+/// Removes one sealed secret; true when something was stored under `name`.
+pub fn Repository.remove_sealed_secret(mut repo: Repository, project_id: str, name: str) -> bool {
+    let removed = false
+    if repo.secret_sealed.lookup(project_id) is .Some(list) {
+        let kept: Vec<SealedSecret> = []
+        for e in list {
+            if e.name == name { removed = true } else { kept.push(e.clone()) }
+        }
+        repo.secret_sealed.insert(project_id.clone(), kept)
+    }
+    if repo.secrets.lookup(project_id) is .Some(meta) {
+        meta.retain({ item => item.name != name })
+        repo.secrets.insert(project_id.clone(), meta)
+    }
+    removed
+}
+
+pub fn Repository.sealed_secrets(repo: Repository, project_id: str) -> Vec<SealedSecret> {
+    repo.secrets_lookup(project_id)
+}
+
+priv fn Repository.secrets_lookup(repo: Repository, project_id: str) -> Vec<SealedSecret> {
+    repo.secret_sealed.lookup(project_id) ?? []
+}
+
+/// Transactionally applies SQL migrations against one project database: every entry is
+/// validated first (name, size, intra-batch and stored duplicates with checksum comparison),
+/// then all are recorded atomically. Already-applied entries with identical checksums are
+/// skipped idempotently; the same name with a different checksum fails the whole batch.
+pub fn Repository.apply_migrations(
+    mut repo: Repository,
+    project_id: str,
+    db_resource_id: str,
+    items: [PendingMigration],
+    now_ms: u64,
+) -> Vec<MigrationRecord> fails { elmo.core.ApiError } {
+    if repo.projects.lookup(project_id) is .None {
+        fail elmo.core.ApiError.new(.NotFound, "Project '${project_id}' was not found.")
+    }
+    let target = if db_resource_id.is_empty() {
+        let .Some(d1) = repo.default_d1_resource(project_id) else {
+            fail elmo.core.ApiError.new(.NotFound, "Project '${project_id}' has no D1 database; provision one first.")
+        }
+        d1
+    } else {
+        let .Some(explicit) = repo.find_resource(project_id, db_resource_id) else {
+            fail elmo.core.ApiError.new(.NotFound, "Database '${db_resource_id}' was not found.")
+        }
+        if explicit.kind != "d1" {
+            fail elmo.core.ApiError.new(.InvalidRequest, "Resource '${db_resource_id}' is not a D1 database.")
+        }
+        explicit
+    }
+    if items.is_empty() {
+        fail elmo.core.ApiError.new(.InvalidRequest, "No migrations to apply.")
+    }
+    let stored = repo.migrations.lookup(project_id) ?? []
+    // Phase 1: validate everything, touch nothing.
+    let seen: Vec<str> = []
+    for item in items {
+        if !is_valid_migration_name(item.name) {
+            fail elmo.core.ApiError.new(.InvalidRequest, "Invalid migration name '${item.name}'.")
+        }
+        if item.sql.is_empty() || item.sql.len() > 1_048_576 {
+            fail elmo.core.ApiError.new(.InvalidRequest, "Migration '${item.name}' must be 1 byte to 1 MiB of SQL.")
+        }
+        if seen.contains(item.name) {
+            fail elmo.core.ApiError.new(.InvalidRequest, "Duplicate migration '${item.name}' in one batch.")
+        }
+        seen.push(item.name.clone())
+                    let checksum = checksum_hex(std.bytes.of_str(item.sql))
+        for s in stored {
+            if s.dbResourceId == target.id && s.name == item.name && s.checksum != checksum {
+                fail elmo.core.ApiError.new(.InvalidRequest, "Migration '${item.name}' diverged from the applied checksum.")
+            }
+        }
+    }
+    // Phase 2: record all newly applied entries atomically.
+    let next = stored
+    for item in items {
+                    let checksum = checksum_hex(std.bytes.of_str(item.sql))
+        let already = false
+        for s in next {
+            if s.dbResourceId == target.id && s.name == item.name { already = true }
+        }
+        if already { continue }
+        let id = "mig_${repo.next_seq}"
+        repo.next_seq += 1
+        next.push(MigrationRecord {
+            id: id.clone(),
+            projectId: project_id.clone(),
+            dbResourceId: target.id.clone(),
+            name: item.name.clone(),
+            checksum: checksum.clone(),
+            appliedAt: now_ms,
+        })
+    }
+    repo.migrations.insert(project_id.clone(), next.clone())
+    let out: Vec<MigrationRecord> = []
+    for m in next {
+        if m.dbResourceId == target.id { out.push(m.clone()) }
+    }
+    out
+}
+
+/// Renames one recorded migration entry of a project.
+pub fn Repository.rename_migration(mut repo: Repository, project_id: str, from: str, to: str) -> MigrationRecord fails { elmo.core.ApiError } {
+    if !is_valid_migration_name(to) {
+        fail elmo.core.ApiError.new(.InvalidRequest, "Invalid migration name '${to}'.")
+    }
+    let list = repo.migrations.lookup(project_id) ?? []
+    let renamed: Option<MigrationRecord> = .None
+    for m in list {
+        if m.name == to {
+            fail elmo.core.ApiError.new(.InvalidRequest, "Migration '${to}' already exists.")
+        }
+    }
+    let out: Vec<MigrationRecord> = []
+    for m in list {
+        if m.name == from {
+            let next = MigrationRecord { name: to.clone(), ..m.clone() }
+            out.push(next.clone())
+            renamed = .Some(next)
+        } else {
+            out.push(m.clone())
+        }
+    }
+    let .Some(done) = renamed else {
+        fail elmo.core.ApiError.new(.NotFound, "Migration '${from}' was not found.")
+    }
+    repo.migrations.insert(project_id.clone(), out)
+    done
+}
+
+/// Attaches a custom domain in `pending_verification` status. Hostname uniqueness is global;
+/// syntax checks live in `elmo.edge` (called by the API layer before this).
+pub fn Repository.attach_domain(
+    mut repo: Repository,
+    project_id: str,
+    hostname: str,
+    dcv_token: str,
+    now_ms: u64,
+) -> DomainRecord fails { elmo.core.ApiError } {
+    if repo.projects.lookup(project_id) is .None {
+        fail elmo.core.ApiError.new(.NotFound, "Project '${project_id}' was not found.")
+    }
+    for key in repo.domains.keys_view() {
+        for d in repo.domains.lookup(key) ?? [] {
+            if d.hostname == hostname {
+                fail elmo.core.ApiError.new(.InvalidRequest, "Domain '${hostname}' is already attached to another project.")
+            }
+        }
+    }
+    let id = "dom_${repo.next_seq}"
+    repo.next_seq += 1
+    let record = DomainRecord {
+        id: id.clone(),
+        projectId: project_id.clone(),
+        hostname: hostname.clone(),
+        status: "pending_verification",
+        dcvToken: dcv_token.clone(),
+        tlsStatus: "pending",
+        verifiedAt: .None,
+        createdAt: now_ms,
+    }
+    let list = repo.domains.lookup(project_id) ?? []
+    list.push(record.clone())
+    repo.domains.insert(project_id.clone(), list)
+    record
+}
+
+pub fn Repository.find_domain(repo: Repository, project_id: str, domain_id: str) -> Option<DomainRecord> {
+    let have = repo.domains.lookup(project_id) ?? []
+    for d in have {
+        if d.id == domain_id || d.hostname == domain_id { return .Some(d.clone()) }
+    }
+    .None
+}
+
+pub fn Repository.mark_domain_verified(mut repo: Repository, project_id: str, domain_id: str, now_ms: u64) -> Option<DomainRecord> {
+    let list = repo.domains.lookup(project_id) ?? []
+    let out: Vec<DomainRecord> = []
+    let marked: Option<DomainRecord> = .None
+    for d in list {
+        if d.id == domain_id {
+            let next = DomainRecord { status: "verified", tlsStatus: "active", verifiedAt: .Some(now_ms), ..d.clone() }
+            out.push(next.clone())
+            marked = .Some(next)
+        } else {
+            out.push(d.clone())
+        }
+    }
+    if marked is .Some { repo.domains.insert(project_id.clone(), out) }
+    marked
+}
+
+/// Detaches a custom domain; true when a record was removed.
+pub fn Repository.remove_domain(mut repo: Repository, project_id: str, domain_id: str) -> bool {
+    let removed = false
+    let kept: Vec<DomainRecord> = []
+    for d in repo.domains.lookup(project_id) ?? [] {
+        if d.id == domain_id { removed = true } else { kept.push(d.clone()) }
+    }
+    if removed { repo.domains.insert(project_id.clone(), kept) }
+    removed
+}
+
+/// Records a snapshot-restore request against one D1 resource.
+pub fn Repository.record_restore(
+    mut repo: Repository,
+    project_id: str,
+    db_resource_id: str,
+    snapshot: str,
+    now_ms: u64,
+) -> DbRestoreRecord fails { elmo.core.ApiError } {
+    let target = if db_resource_id.is_empty() {
+        let .Some(d1) = repo.default_d1_resource(project_id) else {
+            fail elmo.core.ApiError.new(.NotFound, "Project '${project_id}' has no D1 database; provision one first.")
+        }
+        d1
+    } else {
+        let .Some(explicit) = repo.find_resource(project_id, db_resource_id) else {
+            fail elmo.core.ApiError.new(.NotFound, "Database '${db_resource_id}' was not found.")
+        }
+        explicit
+    }
+    if snapshot.trim().is_empty() {
+        fail elmo.core.ApiError.new(.InvalidRequest, "A snapshot name or LTX bookmark is required.")
+    }
+    let id = "rst_${repo.next_seq}"
+    repo.next_seq += 1
+    let record = DbRestoreRecord {
+        id: id.clone(),
+        projectId: project_id.clone(),
+        dbResourceId: target.id.clone(),
+        snapshot: snapshot.trim().clone(),
+        atMs: now_ms,
+    }
+    let log = repo.db_restores.lookup(project_id) ?? []
+    log.push(record.clone())
+    repo.db_restores.insert(project_id.clone(), log)
+    record
+}
+
+pub const MAX_RUNTIME_LOGS_PER_PROJECT: u64 = 1000
+pub const MAX_REQUEST_LOGS_PER_PROJECT: u64 = 1000
+
+/// Appends ingested runtime entries, trimming oldest-first past the per-project ring cap.
+pub fn Repository.push_runtime_logs(mut repo: Repository, project_id: str, entries: [elmo.tail.RuntimeLogEntry]) {
+    if entries.is_empty() { return }
+    let log = repo.runtime_logs.lookup(project_id) ?? []
+    for e in entries { log.push(e.clone()) }
+    if log.len() > MAX_RUNTIME_LOGS_PER_PROJECT {
+        log = log.slice(log.len() - MAX_RUNTIME_LOGS_PER_PROJECT, log.len())
+    }
+    repo.runtime_logs.insert(project_id.clone(), log)
+}
+
+/// Newest-first runtime log query with optional exact `level` match, capped at `limit`.
+pub fn Repository.logs_for(repo: Repository, project_id: str, level: str, limit: u64) -> Vec<elmo.tail.RuntimeLogEntry> {
+    let cap = if limit == 0 || limit > 1000 { 100 } else { limit }
+    let out: Vec<elmo.tail.RuntimeLogEntry> = []
+    let log = repo.runtime_logs.lookup(project_id) ?? []
+    let i = log.len()
+    while i > 0 && out.len() < cap {
+        i -= 1
+        if level.is_empty() || log[i].level == level { out.push(log[i].clone()) }
+    }
+    out
+}
+
+pub fn Repository.push_request_log(mut repo: Repository, project_id: str, entry: elmo.tail.RequestLogEntry) {
+    let log = repo.request_logs.lookup(project_id) ?? []
+    log.push(entry.clone())
+    if log.len() > MAX_REQUEST_LOGS_PER_PROJECT {
+        log = log.slice(log.len() - MAX_REQUEST_LOGS_PER_PROJECT, log.len())
+    }
+    repo.request_logs.insert(project_id.clone(), log)
+}
+
+/// Newest-first request summaries, capped at `limit`.
+pub fn Repository.requests_for(repo: Repository, project_id: str, limit: u64) -> Vec<elmo.tail.RequestLogEntry> {
+    let cap = if limit == 0 || limit > 1000 { 100 } else { limit }
+    let out: Vec<elmo.tail.RequestLogEntry> = []
+    let log = repo.request_logs.lookup(project_id) ?? []
+    let i = log.len()
+    while i > 0 && out.len() < cap {
+        i -= 1
+        out.push(log[i].clone())
+    }
+    out
+}
+
+pub fn Repository.record_deployment(
+    mut repo: Repository,
+    project_id: str,
+    environment: str,
+    worker_sha256: Option<str>,
+    app_domain: str,
+    now_ms: u64,
+) -> DeploymentRecord needs { Persister } fails { elmo.core.ApiError } {
+    let .Some(project) = repo.projects.lookup(project_id) else {
+        fail elmo.core.ApiError.new(.NotFound, "Project '${project_id}' was not found.")
+    }
+    let list = repo.deployments.lookup(project_id) ?? []
+    let number = list.len() + 1
+    let dep_id = "dpl_${project.slug}_${number}"
+    let host = if environment == "production" {
+        "${project.slug}.${app_domain}"
+    } else {
+        "${dep_id}--${project.slug}.${app_domain}"
+    }
+    let dep = DeploymentRecord {
+        id: dep_id.clone(),
+        projectId: project_id.clone(),
+        number,
+        environment: environment.clone(),
+        status: "live",
+        releaseRef: "refs/deployments/${dep_id}",
+        workerSha256: worker_sha256.clone(),
+        url: "https://${host}",
+        createdAt: now_ms,
+    }
+    Persister.persist_deployment(dep.clone())?
+    list.push(dep.clone())
+    repo.deployments.insert(project_id.clone(), list)
+    if environment == "production" {
+        let updated = ProjectRecord { activeDeploymentId: .Some(dep_id.clone()), ..project }
+        Persister.persist_project(updated.clone())?
+        repo.projects.insert(project_id.clone(), updated)
+    }
+    dep
+}
+
+/// ── Control-plane SQLite persistence ────────────────────────────────
+///
+/// `Repository` is the in-memory working set; these helpers back it with the
+/// control-plane SQLite database defined by `migrations/0001_init.sql`: a
+/// `bsqlite` file for standalone `elmo.cli serve`, `worker.d1("CONTROL_DB")`
+/// for the BLADE worker (which reuses the `*_SQL` texts and
+/// `migration_statements()` below with `worker.Value` bindings).
+/// Only projects, users, deployments, and domains hydrate; secrets,
+/// resources, and blobs stay memory-only in M1.
+/// Schema version applied by `migrate_sqlite`, tracked in
+/// `platform_settings` under `SCHEMA_VERSION_KEY`. `0` means unmigrated.
+pub const MIGRATION_0001_VERSION: u64 = 1
+pub const SCHEMA_VERSION_KEY: str = "schema_version"
+
+/// Bootstrap rows `migrate_sqlite` seeds on a fresh database so the stub
+/// `org_default` / `usr_bootstrap` references in `elmo.api` satisfy foreign keys.
+pub const SEED_PLAN_ID: str = "plan_default"
+pub const SEED_ORG_ID: str = "org_default"
+pub const SEED_USER_ID: str = "usr_bootstrap"
+
+/// Upsert text shared by the `bsqlite` (`?` = `OwnedVal`) and D1
+/// (`?` = `worker.Value`) backends. Updates only columns `Repository` owns so
+/// re-persisting never resets operator-tuned columns (`mode`, `plan_id`, ...).
+pub const PROJECT_UPSERT_SQL: str = "INSERT INTO projects(id, org_id, slug, name, owner_user_id, active_deployment_id, created_at) VALUES(?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET org_id = excluded.org_id, slug = excluded.slug, name = excluded.name, owner_user_id = excluded.owner_user_id, active_deployment_id = excluded.active_deployment_id, created_at = excluded.created_at"
+pub const DEPLOYMENT_UPSERT_SQL: str = "INSERT INTO deployments(id, project_id, number, environment, status, release_ref, worker_sha256, created_by, created_at) VALUES(?, ?, ?, ?, ?, ?, ?, NULL, ?) ON CONFLICT(id) DO UPDATE SET project_id = excluded.project_id, number = excluded.number, environment = excluded.environment, status = excluded.status, release_ref = excluded.release_ref, worker_sha256 = excluded.worker_sha256, created_at = excluded.created_at"
+pub const USER_UPSERT_SQL: str = "INSERT INTO users(id, email, display_name, role, created_at) VALUES(?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET email = excluded.email, display_name = excluded.display_name, role = excluded.role, created_at = excluded.created_at"
+
+/// Runnable statements of `MIGRATION_0001_SQL` in file order, one per entry:
+/// `--` line comments stripped, empty chunks dropped, session `PRAGMA`s
+/// excluded (connection-scoped, meaningless across the per-call connections
+/// both backends use). Keep migration files free of `;` inside string
+/// literals and of `--` inside quoted text.
+pub fn migration_statements() -> Vec<str> {
+    let code: Vec<str> = []
+    for line in MIGRATION_0001_SQL.lines() {
+        code.push((line.split("--").get(0) ?? "").trim())
+    }
+    let out: Vec<str> = []
+    for chunk in std.text.join(code, "\n").split(";") {
+        let stmt = chunk.trim()
+        if stmt.is_empty() { continue }
+        if stmt.starts_with("PRAGMA") { continue }
+        out.push(stmt)
+    }
+    out
+}
+
+/// `0` when `platform_settings` (or its `schema_version` row) is absent,
+/// else `MIGRATION_0001_VERSION`.
+priv fn control_schema_version(mut db: bsqlite.Database) -> u64 needs { std.sys.Fs } fails { bsqlite.Error } {
+    let tables = db.query_params("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?", [bsqlite.OwnedVal.text("platform_settings")])?
+    if tables.is_empty() { return 0 }
+    let rows = db.query_params("SELECT value_json FROM platform_settings WHERE key = ?", [bsqlite.OwnedVal.text(SCHEMA_VERSION_KEY)])?
+    if rows.is_empty() { return 0 }
+    MIGRATION_0001_VERSION
+}
+
+/// Idempotent migration runner: no-op returning `MIGRATION_0001_VERSION` when
+/// already applied, else applies every `migration_statements()` entry, seeds
+/// bootstrap rows, and records the version. Both entrypoints run this at boot.
+pub fn migrate_sqlite(path: str, now_ms: u64) -> u64 needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    defer bsqlite.Database.close(move db)
+    if control_schema_version(mut db)? > 0 { return MIGRATION_0001_VERSION }
+    for stmt in migration_statements() {
+        let _ = db.exec(stmt)?;
+    }
+    seed_bootstrap_sqlite(mut db, now_ms)?
+    let _ = db.exec_params("INSERT INTO platform_settings(key, value_json, updated_at) VALUES(?, ?, ?)", [bsqlite.OwnedVal.text(SCHEMA_VERSION_KEY), bsqlite.OwnedVal.text("1"), bsqlite.OwnedVal.Int(now_ms.to_i64())])?;
+    MIGRATION_0001_VERSION
+}
+
+/// Inserts the bootstrap plan/org/user exactly once; unique conflicts mean a
+/// half-migrated database already has them, so they are not failures.
+priv fn seed_bootstrap_sqlite(mut db: bsqlite.Database, now_ms: u64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    try {
+        let _ = db.exec_params("INSERT INTO plans(id, name, limits_json, created_at) VALUES(?, ?, ?, ?)", [bsqlite.OwnedVal.text(SEED_PLAN_ID), bsqlite.OwnedVal.text("Default"), bsqlite.OwnedVal.text("{}"), bsqlite.OwnedVal.Int(now_ms.to_i64())])?;
+    } catch {
+        bsqlite.Error.Constraint => (),
+        _ => ?,
+    }
+    try {
+        let _ = db.exec_params("INSERT INTO orgs(id, slug, name, plan_id, created_at) VALUES(?, ?, ?, ?, ?)", [bsqlite.OwnedVal.text(SEED_ORG_ID), bsqlite.OwnedVal.text("default"), bsqlite.OwnedVal.text("Default"), bsqlite.OwnedVal.text(SEED_PLAN_ID), bsqlite.OwnedVal.Int(now_ms.to_i64())])?;
+    } catch {
+        bsqlite.Error.Constraint => (),
+        _ => ?,
+    }
+    try {
+        let _ = db.exec_params("INSERT INTO users(id, email, display_name, role, created_at) VALUES(?, ?, ?, ?, ?)", [bsqlite.OwnedVal.text(SEED_USER_ID), bsqlite.OwnedVal.text("operator@elmo.localhost"), bsqlite.OwnedVal.text("Operator"), bsqlite.OwnedVal.text("owner"), bsqlite.OwnedVal.Int(now_ms.to_i64())])?;
+    } catch {
+        bsqlite.Error.Constraint => (),
+        _ => ?,
+    }
+}
+
+/// Single upserts behind `PersistSqlite`; `migrate_sqlite` must have run first.
+pub fn persist_project_sqlite(path: str, p: ProjectRecord) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    defer bsqlite.Database.close(move db)
+    let active = match p.activeDeploymentId.clone() { .Some(a) => bsqlite.OwnedVal.text(a), .None => bsqlite.OwnedVal.Null }
+    let _ = db.exec_params(PROJECT_UPSERT_SQL, [bsqlite.OwnedVal.text(p.id), bsqlite.OwnedVal.text(p.orgId), bsqlite.OwnedVal.text(p.slug), bsqlite.OwnedVal.text(p.name), bsqlite.OwnedVal.text(p.ownerUserId), active, bsqlite.OwnedVal.Int(p.createdAt.to_i64())])?;
+}
+
+pub fn persist_deployment_sqlite(path: str, d: DeploymentRecord) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    defer bsqlite.Database.close(move db)
+    let sha = match d.workerSha256.clone() { .Some(s) => bsqlite.OwnedVal.text(s), .None => bsqlite.OwnedVal.Null }
+    let _ = db.exec_params(DEPLOYMENT_UPSERT_SQL, [bsqlite.OwnedVal.text(d.id), bsqlite.OwnedVal.text(d.projectId), bsqlite.OwnedVal.Int(d.number.to_i64()), bsqlite.OwnedVal.text(d.environment), bsqlite.OwnedVal.text(d.status), bsqlite.OwnedVal.text(d.releaseRef), sha, bsqlite.OwnedVal.Int(d.createdAt.to_i64())])?;
+}
+
+pub fn persist_user_sqlite(path: str, u: UserRecord) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    defer bsqlite.Database.close(move db)
+    let _ = db.exec_params(USER_UPSERT_SQL, [bsqlite.OwnedVal.text(u.id), bsqlite.OwnedVal.text(u.email), bsqlite.OwnedVal.text(u.displayName), bsqlite.OwnedVal.text(u.role), bsqlite.OwnedVal.Int(u.createdAt.to_i64())])?;
+}
+
+priv fn persist_project_guarded(path: str, p: ProjectRecord) needs { std.sys.Fs } fails { elmo.core.ApiError } {
+    match try persist_project_sqlite(path, p) {
+        .Ok(_) => (),
+        .Err(e) => fail store_failed(e),
+    }
+}
+
+priv fn persist_deployment_guarded(path: str, d: DeploymentRecord) needs { std.sys.Fs } fails { elmo.core.ApiError } {
+    match try persist_deployment_sqlite(path, d) {
+        .Ok(_) => (),
+        .Err(e) => fail store_failed(e),
+    }
+}
+
+priv fn persist_user_guarded(path: str, u: UserRecord) needs { std.sys.Fs } fails { elmo.core.ApiError } {
+    match try persist_user_sqlite(path, u) {
+        .Ok(_) => (),
+        .Err(e) => fail store_failed(e),
+    }
+}
+
+fn cell_text(rs: bsqlite.RowSet, row: u64, col: u64) -> str fails { bsqlite.Error } {
+    let .Some(v) = rs.cell(row, col) else { fail .Corrupt }
+    let .Some(s) = v.as_str() else { fail .Corrupt }
+    s
+}
+
+fn cell_opt_text(rs: bsqlite.RowSet, row: u64, col: u64) -> Option<str> fails { bsqlite.Error } {
+    let .Some(v) = rs.cell(row, col) else { fail .Corrupt }
+    if v.is_null() { return .None }
+    let .Some(s) = v.as_str() else { fail .Corrupt }
+    .Some(s)
+}
+
+fn cell_u64(rs: bsqlite.RowSet, row: u64, col: u64) -> u64 fails { bsqlite.Error } {
+    let .Some(v) = rs.cell(row, col) else { fail .Corrupt }
+    let .Some(n) = v.as_i64() else { fail .Corrupt }
+    if n < 0 { fail .Corrupt }
+    n.to_u64()
+}
+
+/// Numeric suffix of a `prj_<n>` id, used to resume `next_seq` after hydrate.
+priv fn project_seq(id: str) -> Option<u64> {
+    if !id.starts_with("prj_") { return .None }
+    let tail = id.split("prj_")
+    if tail.len() != 2 { return .None }
+    if (tail.get(0) ?? "x") != "" { return .None }
+    let parsed: Option<u64> = try std.num.parse_u64(tail.get(1) ?? "x")
+    parsed
+}
+
+/// Deployment URL from stored parts; mirrors `Repository.record_deployment`.
+priv fn deployment_url(slug: str, dep_id: str, environment: str, app_domain: str) -> str {
+    let host = if environment == "production" {
+        "${slug}.${app_domain}"
+    } else {
+        "${dep_id}--${slug}.${app_domain}"
+    }
+    "https://${host}"
+}
+
+/// Hydrates projects, users, deployments, and domains from `path` into `repo`
+/// (created by `migrate_sqlite`; foreign-key orphans fail as corrupt).
+/// `next_seq` resumes past the highest `prj_<n>` id.
+pub fn Repository.hydrate_sqlite(move repo: Repository, path: str, app_domain: str) -> Repository needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open(path)?
+    defer bsqlite.Database.close(move db)
+    let projects = db.query("SELECT id, org_id, slug, name, owner_user_id, active_deployment_id, created_at FROM projects")?
+    for i in 0..projects.len() {
+        let id = cell_text(projects, i, 0)?
+        let record = ProjectRecord {
+            id: id.clone(),
+            orgId: cell_text(projects, i, 1)?,
+            slug: cell_text(projects, i, 2)?,
+            name: cell_text(projects, i, 3)?,
+            ownerUserId: cell_text(projects, i, 4)?,
+            activeDeploymentId: cell_opt_text(projects, i, 5)?,
+            createdAt: cell_u64(projects, i, 6)?,
+        }
+        if project_seq(id.clone()) is .Some(n) {
+            if n + 1 > repo.next_seq { repo.next_seq = n + 1 }
+        }
+        repo.slug_to_project.insert(record.slug.clone(), id.clone())
+        repo.projects.insert(id, record)
+    }
+    let users = db.query("SELECT id, email, display_name, role, created_at FROM users")?
+    for i in 0..users.len() {
+        let id = cell_text(users, i, 0)?
+        repo.users.insert(id.clone(), UserRecord {
+            id: id.clone(),
+            email: cell_text(users, i, 1)?,
+            displayName: cell_text(users, i, 2)?,
+            role: cell_text(users, i, 3)?,
+            createdAt: cell_u64(users, i, 4)?,
+        })
+    }
+    let deployments = db.query("SELECT id, project_id, number, environment, status, release_ref, worker_sha256, created_at FROM deployments ORDER BY number")?
+    for i in 0..deployments.len() {
+        let project_id = cell_text(deployments, i, 1)?
+        let slug = match repo.projects.lookup(project_id.clone()) {
+            .Some(p) => p.slug.clone(),
+            .None => fail .Corrupt,
+        }
+        let dep_id = cell_text(deployments, i, 0)?
+        let environment = cell_text(deployments, i, 3)?
+        let dep = DeploymentRecord {
+            id: dep_id.clone(),
+            projectId: project_id.clone(),
+            number: cell_u64(deployments, i, 2)?,
+            environment: environment.clone(),
+            status: cell_text(deployments, i, 4)?,
+            releaseRef: cell_text(deployments, i, 5)?,
+            workerSha256: cell_opt_text(deployments, i, 6)?,
+            url: deployment_url(slug, dep_id, environment, app_domain),
+            createdAt: cell_u64(deployments, i, 7)?,
+        }
+        let list = repo.deployments.lookup(project_id.clone()) ?? []
+        list.push(dep)
+        repo.deployments.insert(project_id, list)
+    }
+    let domains = db.query("SELECT id, project_id, hostname, status, dcv_token, tls_status, created_at FROM project_domains")?
+    for i in 0..domains.len() {
+        let project_id = cell_text(domains, i, 1)?
+        let rec = DomainRecord {
+            id: cell_text(domains, i, 0)?,
+            projectId: project_id.clone(),
+            hostname: cell_text(domains, i, 2)?,
+            status: cell_text(domains, i, 3)?,
+            dcvToken: cell_text(domains, i, 4)?,
+            tlsStatus: cell_text(domains, i, 5)?,
+            createdAt: cell_u64(domains, i, 6)?,
+        }
+        let list = repo.domains.lookup(project_id.clone()) ?? []
+        list.push(rec)
+        repo.domains.insert(project_id, list)
+    }
+    repo
+}
+
+/// Embedded copy of `migrations/0001_init.sql` (the file is the reviewed source;
+/// this const is what ships inside binaries, including the worker bundle).
+/// Generated: `sed 's/"/\"/g' migrations/0001_init.sql`.
+/// Sync check: `migrations/` holds no other `*.sql` yet; bump `MIGRATION_0001_VERSION`
+/// and add `MIGRATION_0002_*` when a second migration lands.
+pub const MIGRATION_0001_SQL: str = "
+-- elmofire control-plane initial schema (SQLite WAL / BLADE $$D1)
+PRAGMA foreign_keys = ON;
+
+CREATE TABLE IF NOT EXISTS platform_settings (
+    key TEXT PRIMARY KEY,
+    value_json TEXT NOT NULL,
+    revision INTEGER NOT NULL DEFAULT 1,
+    updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS plans (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    limits_json TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS users (
+    id TEXT PRIMARY KEY,
+    email TEXT NOT NULL UNIQUE,
+    email_verified_at INTEGER,
+    display_name TEXT NOT NULL,
+    role TEXT NOT NULL DEFAULT 'user',
+    status TEXT NOT NULL DEFAULT 'active',
+    created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS passkey_credentials (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    credential_id_b64u TEXT NOT NULL UNIQUE,
+    public_key_qx_hex TEXT NOT NULL,
+    public_key_qy_hex TEXT NOT NULL,
+    alg INTEGER NOT NULL DEFAULT -7,
+    sign_count INTEGER NOT NULL DEFAULT 0,
+    transports_json TEXT NOT NULL DEFAULT '[]',
+    label TEXT NOT NULL DEFAULT 'Passkey',
+    created_at INTEGER NOT NULL,
+    last_used_at INTEGER
+);
+
+CREATE INDEX IF NOT EXISTS idx_passkey_user ON passkey_credentials(user_id);
+
+CREATE TABLE IF NOT EXISTS sessions (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    token_hash TEXT NOT NULL UNIQUE,
+    passkey_verified_at INTEGER,
+    otp_verified_at INTEGER,
+    ip TEXT,
+    user_agent TEXT,
+    expires_at INTEGER NOT NULL,
+    revoked_at INTEGER,
+    created_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
+
+CREATE TABLE IF NOT EXISTS oauth_identities (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    provider TEXT NOT NULL,
+    connection_id TEXT NOT NULL,
+    subject TEXT NOT NULL,
+    login TEXT NOT NULL,
+    email TEXT,
+    created_at INTEGER NOT NULL,
+    UNIQUE(connection_id, subject)
+);
+
+CREATE TABLE IF NOT EXISTS oauth_clients (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    redirect_uris_json TEXT NOT NULL,
+    scopes_json TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS oauth_tokens (
+    id TEXT PRIMARY KEY,
+    client_id TEXT NOT NULL,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    token_hash TEXT NOT NULL UNIQUE,
+    refresh_hash TEXT,
+    scopes_json TEXT NOT NULL,
+    expires_at INTEGER NOT NULL,
+    revoked_at INTEGER,
+    created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS signup_allowlist (
+    id TEXT PRIMARY KEY,
+    type TEXT NOT NULL,
+    pattern TEXT,
+    connection_id TEXT,
+    subject TEXT,
+    note TEXT,
+    created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS orgs (
+    id TEXT PRIMARY KEY,
+    slug TEXT NOT NULL UNIQUE,
+    name TEXT NOT NULL,
+    plan_id TEXT NOT NULL REFERENCES plans(id),
+    created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS org_members (
+    org_id TEXT NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    role TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (org_id, user_id)
+);
+
+CREATE TABLE IF NOT EXISTS projects (
+    id TEXT PRIMARY KEY,
+    org_id TEXT NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,
+    slug TEXT NOT NULL UNIQUE,
+    name TEXT NOT NULL,
+    owner_user_id TEXT NOT NULL REFERENCES users(id),
+    mode TEXT NOT NULL DEFAULT 'standard',
+    active_deployment_id TEXT,
+    analytics_mode TEXT NOT NULL DEFAULT 'full',
+    zero_trust_json TEXT NOT NULL DEFAULT '{\"mode\":\"public\"}',
+    created_at INTEGER NOT NULL,
+    deleted_at INTEGER
+);
+
+CREATE INDEX IF NOT EXISTS idx_projects_org ON projects(org_id);
+
+CREATE TABLE IF NOT EXISTS project_members (
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    role TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (project_id, user_id)
+);
+
+CREATE TABLE IF NOT EXISTS project_invitations (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    email TEXT NOT NULL,
+    role TEXT NOT NULL,
+    token_hash TEXT NOT NULL UNIQUE,
+    invited_by TEXT NOT NULL REFERENCES users(id),
+    status TEXT NOT NULL DEFAULT 'pending',
+    expires_at INTEGER NOT NULL,
+    created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS project_tokens (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    token_hash TEXT NOT NULL UNIQUE,
+    scopes_json TEXT NOT NULL,
+    created_by TEXT NOT NULL REFERENCES users(id),
+    expires_at INTEGER,
+    revoked_at INTEGER,
+    last_used_at INTEGER,
+    created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS deployments (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    number INTEGER NOT NULL,
+    environment TEXT NOT NULL DEFAULT 'production',
+    status TEXT NOT NULL,
+    release_ref TEXT NOT NULL,
+    worker_sha256 TEXT,
+    asset_manifest_json TEXT NOT NULL DEFAULT '{}',
+    bindings_json TEXT NOT NULL DEFAULT '[]',
+    oidc_identity_json TEXT,
+    source_kind TEXT NOT NULL DEFAULT 'cli',
+    commit_sha TEXT,
+    created_by TEXT REFERENCES users(id),
+    created_at INTEGER NOT NULL,
+    activated_at INTEGER,
+    UNIQUE(project_id, number)
+);
+
+CREATE INDEX IF NOT EXISTS idx_deployments_project ON deployments(project_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS project_resources (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL,
+    binding_name TEXT NOT NULL,
+    physical_id TEXT NOT NULL,
+    config_json TEXT NOT NULL DEFAULT '{}',
+    created_at INTEGER NOT NULL,
+    UNIQUE(project_id, binding_name)
+);
+
+CREATE TABLE IF NOT EXISTS project_migrations (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    db_resource_id TEXT NOT NULL REFERENCES project_resources(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    checksum TEXT NOT NULL,
+    applied_at INTEGER NOT NULL,
+    UNIQUE(db_resource_id, name)
+);
+
+CREATE TABLE IF NOT EXISTS project_domains (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    hostname TEXT NOT NULL UNIQUE,
+    status TEXT NOT NULL DEFAULT 'pending_verification',
+    dcv_token TEXT NOT NULL,
+    tls_status TEXT NOT NULL DEFAULT 'pending',
+    verified_at INTEGER,
+    created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS project_flags (
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    key TEXT NOT NULL,
+    value_json TEXT NOT NULL,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (project_id, key)
+);
+
+CREATE TABLE IF NOT EXISTS github_installations (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    installation_id INTEGER NOT NULL UNIQUE,
+    account_login TEXT NOT NULL,
+    access_meta_json TEXT NOT NULL DEFAULT '{}',
+    created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS project_github_links (
+    project_id TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
+    installation_id INTEGER NOT NULL,
+    repo_full_name TEXT NOT NULL,
+    prod_branch TEXT NOT NULL DEFAULT 'main',
+    preview_branches TEXT NOT NULL DEFAULT '*',
+    build_command TEXT NOT NULL DEFAULT 'npx void build',
+    root_dir TEXT NOT NULL DEFAULT '.',
+    updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS builds (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    deployment_id TEXT REFERENCES deployments(id) ON DELETE SET NULL,
+    status TEXT NOT NULL,
+    commit_sha TEXT NOT NULL,
+    branch TEXT NOT NULL,
+    pr_number INTEGER,
+    check_run_id INTEGER,
+    started_at INTEGER,
+    finished_at INTEGER,
+    created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS email_domains (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    domain TEXT NOT NULL UNIQUE,
+    dkim_selector TEXT NOT NULL DEFAULT 'elmo',
+    secret_enc BLOB,
+    status TEXT NOT NULL DEFAULT 'pending_dns',
+    dns_records_json TEXT NOT NULL DEFAULT '[]',
+    updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS email_destinations (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    email TEXT NOT NULL,
+    confirmed_at INTEGER,
+    confirm_token_hash TEXT,
+    created_at INTEGER NOT NULL,
+    UNIQUE(project_id, email)
+);
+
+CREATE TABLE IF NOT EXISTS usage_rollups (
+    org_id TEXT NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    period_start INTEGER NOT NULL,
+    metric TEXT NOT NULL,
+    value INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (project_id, period_start, metric)
+);
+
+CREATE TABLE IF NOT EXISTS runtime_logs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    deployment_id TEXT,
+    ts_ms INTEGER NOT NULL,
+    level TEXT NOT NULL,
+    outcome TEXT NOT NULL,
+    cpu_ms INTEGER NOT NULL DEFAULT 0,
+    wall_ms INTEGER NOT NULL DEFAULT 0,
+    message_json TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_runtime_logs_project_ts ON runtime_logs(project_id, ts_ms DESC);
+
+CREATE TABLE IF NOT EXISTS request_logs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    deployment_id TEXT,
+    ts_ms INTEGER NOT NULL,
+    method TEXT NOT NULL,
+    path TEXT NOT NULL,
+    status INTEGER NOT NULL,
+    duration_ms INTEGER NOT NULL,
+    bytes_out INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE INDEX IF NOT EXISTS idx_request_logs_project_ts ON request_logs(project_id, ts_ms DESC);
+"

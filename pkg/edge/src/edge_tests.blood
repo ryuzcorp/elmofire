@@ -1,0 +1,98 @@
+namespace elmo.edge
+
+test "classify_host distinguishes production, preview, and custom domains" {
+    assert classify_host("my-app.apps.elmo.dev:8787", "apps.elmo.dev") == .Some(.Production { slug: "my-app" })
+    assert classify_host("dpl123--my-app.apps.elmo.dev", "apps.elmo.dev") == .Some(.Preview { deployment_id: "dpl123", slug: "my-app" })
+    assert classify_host("Shop.Example.com", "apps.elmo.dev") == .Some(.CustomDomain { hostname: "shop.example.com" })
+    assert classify_host("apps.elmo.dev", "apps.elmo.dev") == .None
+}
+
+test "routing table resolves production hosts to the owning project" {
+    let table = RoutingTable.new()
+    table.rebuild_table([ProjectRoute { slug: "my-app", projectId: "prj_1", activeDeploymentId: .Some("dpl_1"), customHostnames: ["example.com"].to_vec() }])
+    let route = resolve_route("my-app.apps.elmo.dev", "apps.elmo.dev", table)
+    assert route is .Some(r) && r.projectId == "prj_1" && r.deploymentId is .None
+}
+
+test "routing table resolves preview hosts to frozen deployments" {
+    let table = RoutingTable.new()
+    table.rebuild_table([ProjectRoute { slug: "my-app", projectId: "prj_1", activeDeploymentId: .Some("dpl_1"), customHostnames: Vec.new<str>() }])
+    let route = resolve_route("dpl_1--my-app.apps.elmo.dev", "apps.elmo.dev", table)
+    assert route is .Some(r) && r.projectId == "prj_1" && r.deploymentId == .Some("dpl_1")
+    assert resolve_route("dpl_9--my-app.apps.elmo.dev", "apps.elmo.dev", table) is .None
+    assert preview_host("dpl_1", "my-app", "apps.elmo.dev") == "dpl_1--my-app.apps.elmo.dev"
+}
+
+test "routing table resolves custom domains and rejects unknown hosts" {
+    let table = RoutingTable.new()
+    table.rebuild_table([ProjectRoute { slug: "my-app", projectId: "prj_1", activeDeploymentId: .None, customHostnames: ["Shop.Example.com"].to_vec() }])
+    let route = resolve_route("shop.example.com", "apps.elmo.dev", table)
+    assert route is .Some(r) && r.projectId == "prj_1"
+    assert resolve_route("other.apps.elmo.dev", "apps.elmo.dev", table) is .None
+    assert resolve_route("unknown.example.net", "apps.elmo.dev", table) is .None
+}
+
+test "cutover switches production and rollback restores it" {
+    let table = RoutingTable.new()
+    table.rebuild_table([ProjectRoute { slug: "my-app", projectId: "prj_1", activeDeploymentId: .Some("dpl_1"), customHostnames: Vec.new<str>() }])
+    table.cutover_production("my-app", "prj_1", "dpl_2")
+    let route = resolve_route("dpl_2--my-app.apps.elmo.dev", "apps.elmo.dev", table)
+    assert route is .Some(r) && r.deploymentId == .Some("dpl_2")
+    table.cutover_production("my-app", "prj_1", "dpl_1")
+    let rolled = resolve_route("dpl_1--my-app.apps.elmo.dev", "apps.elmo.dev", table)
+    assert rolled is .Some(r) && r.deploymentId == .Some("dpl_1")
+    table.drop_project("my-app", "prj_1")
+    assert resolve_route("my-app.apps.elmo.dev", "apps.elmo.dev", table) is .None
+    assert resolve_route("dpl_1--my-app.apps.elmo.dev", "apps.elmo.dev", table) is .None
+    assert resolve_route("dpl_2--my-app.apps.elmo.dev", "apps.elmo.dev", table) is .None
+}
+
+test "materialize resolves the active pack through the artifact index" {
+    let idx = elmo.artifacts.ArtifactIndex.new()
+    let worker = [104u8, 105].to_vec()
+    let wsha = elmo.auth.encode_hex_sha256(worker.clone())
+    let .Ok(_) = try idx.ingest_blob("sys-workers-prj_1", wsha.clone(), worker) else { assert false; return }
+    let pack = elmo.artifacts.ReleasePack {
+        projectId: "prj_1",
+        deploymentId: "dpl_1",
+        releaseRef: "refs/deployments/dpl_1",
+        workerSha256: .Some(wsha.clone()),
+        assetSha256s: [],
+        createdAt: 1000,
+    }
+    let .Ok(resolved) = try materialize_pack(idx, pack, "index.js") else { assert false; return }
+    assert resolved.len() == 1
+    assert resolved[0].path == "index.js"
+    assert resolved[0].sha256 == wsha
+    assert resolved[0].size == 2
+}
+
+test "bindings_for maps tenant bindings onto BLADE actors with prefixed DO classes" {
+    let bindings = bindings_for("prj_1", ["Room"])
+    assert bindings.len() == 9
+    assert bindings[0].kind == "d1" && bindings[0].target == "d1:sys-d1-prj_1"
+    assert bindings[4].kind == "cron" && bindings[4].target == "do:CronScheduler/prj_1"
+    assert bindings[8].kind == "do" && bindings[8].name == "Room"
+    assert bindings[8].target == "do:prj_1_Room"
+    assert do_class_name("prj_1", "Room") == "prj_1_Room"
+    let env = binding_env("prj_1", "my-app", 3, bindings)
+    assert env[2].name == "ELMO_SECRETS_EPOCH" && env[2].value == "3"
+}
+
+test "custom hostname validation rejects app-domain and malformed hosts" {
+    assert is_valid_custom_hostname("shop.example.com", "apps.elmo.dev")
+    assert !is_valid_custom_hostname("apps.elmo.dev", "apps.elmo.dev")
+    assert !is_valid_custom_hostname("my-app.apps.elmo.dev", "apps.elmo.dev")
+    assert !is_valid_custom_hostname("not a host!", "apps.elmo.dev")
+    assert !is_valid_custom_hostname("single", "apps.elmo.dev")
+    assert is_valid_custom_hostname("Shop.Example.com", "apps.elmo.dev")
+}
+
+test "DCV challenge roundtrips through the served body" {
+    let token = "ef_test_token_value"
+    assert dcv_path(token) == "/.well-known/elmo-dcv/ef_test_token_value"
+    assert dcv_url("shop.example.com", token) == "http://shop.example.com/.well-known/elmo-dcv/ef_test_token_value"
+    assert check_dcv_body(token, "ef_test_token_value\n")
+    assert !check_dcv_body(token, "other")
+    assert dcv_txt_name("shop.example.com") == "_elmo-dcv.shop.example.com"
+}

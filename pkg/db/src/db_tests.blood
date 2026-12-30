@@ -1,0 +1,82 @@
+namespace elmo.db
+
+test "repository creates projects and rejects duplicate slugs" {
+    provide { PersistNone } {
+        let repo = Repository.new()
+        let p = (try repo.create_project("org_1", "hello-void", "Hello Void", "usr_1", 1000)).ok()
+        assert p is .Some
+        let dup = try repo.create_project("org_1", "hello-void", "Duplicate", "usr_1", 1001)
+        assert dup is .Err
+        assert repo.find_project("hello-void") is .Some
+    }
+}
+
+test "repository records production deployment and updates active pointer" {
+    provide { PersistNone } {
+        let repo = Repository.new()
+        let .Ok(p) = try repo.create_project("org_1", "demo", "Demo", "usr_1", 1000) else { assert false; return }
+        let .Ok(d) = try repo.record_deployment(p.id, "production", .Some("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"), "apps.elmo.dev", 2000) else { assert false; return }
+        assert d.number == 1
+        assert d.url == "https://demo.apps.elmo.dev"
+        let updated = repo.find_project(p.id)
+        assert updated is .Some(u) && u.activeDeploymentId == .Some(d.id)
+    }
+}
+
+test "migration runner creates all tables and is a no-op on second boot" {
+    provide { std.sys.MemFs } {
+        let first = migrate_sqlite("control.sqlite", 1000)?
+        assert first == MIGRATION_0001_VERSION
+        let second = migrate_sqlite("control.sqlite", 2000)?
+        assert second == MIGRATION_0001_VERSION
+        let db = bsqlite.Database.open_rw("control.sqlite")?
+        defer bsqlite.Database.close(move db)
+        let tables = db.query("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")?
+        assert tables.len() > 20
+        for want in ["platform_settings", "plans", "users", "orgs", "projects", "deployments", "project_domains", "sessions"] {
+            let found = db.query_params("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?", [bsqlite.OwnedVal.text(want)])?
+            assert !found.is_empty()
+        }
+        let version = db.query_params("SELECT value_json FROM platform_settings WHERE key = ?", [bsqlite.OwnedVal.text(SCHEMA_VERSION_KEY)])?
+        assert !version.is_empty()
+    }
+}
+
+test "sqlite backend roundtrips projects and deployments through SQL" {
+    provide { std.sys.MemFs } {
+        let _ = migrate_sqlite("roundtrip.sqlite", 1000)?
+        provide { PersistSqlite("roundtrip.sqlite") } {
+            let repo = Repository.new()
+            let .Ok(p) = try repo.create_project("org_default", "demo", "Demo", "usr_bootstrap", 1500) else { assert false; return }
+            assert p.id == "prj_1"
+            let .Ok(d) = try repo.record_deployment(p.id, "production", .None, "apps.elmo.dev", 1600) else { assert false; return }
+            assert d.number == 1
+            let base = Repository.new()
+            let fresh = base.hydrate_sqlite("roundtrip.sqlite", "apps.elmo.dev")?
+            let .Some(got) = fresh.find_project("demo") else { assert false; return }
+            assert got.id == "prj_1"
+            assert got.name == "Demo"
+            assert got.activeDeploymentId == .Some(d.id)
+            let .Some(list) = fresh.deployments.lookup("prj_1") else { assert false; return }
+            assert list.len() == 1
+            let .Some(hydrated) = fresh.find_project("prj_1") else { assert false; return }
+            assert hydrated.slug == "demo"
+            assert fresh.next_seq == 2
+            let .Ok(p2) = try repo.create_project("org_default", "second", "Second", "usr_bootstrap", 1700) else { assert false; return }
+            assert p2.id == "prj_2"
+            let again_base = Repository.new()
+            let again = again_base.hydrate_sqlite("roundtrip.sqlite", "apps.elmo.dev")?
+            assert again.next_seq == 3
+        }
+    }
+}
+
+test "migration splitter drops comments, pragmas, and empties" {
+    let stmts = migration_statements()
+    assert !stmts.is_empty()
+    for s in stmts {
+        assert !s.starts_with("PRAGMA")
+        assert !s.starts_with("--")
+    }
+    assert stmts.count({ s => s.starts_with("CREATE TABLE") }) > 20
+}

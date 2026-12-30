@@ -1,0 +1,328 @@
+/// BLADE Blood Worker entrypoint (`blade serve .` / `blade build .`).
+namespace elmo.worker
+
+/// D1-backed `Persister`: `CONTROL_DB` binding from `wrangler.json`.
+/// Reuses the `*_UPSERT_SQL` texts from `elmo.db` with `worker.Value` bindings.
+pub layer PersistD1(move db: worker.D1): elmo.db.Persister needs { worker.Host } {
+    fn persist_project(p: elmo.db.ProjectRecord) fails { elmo.core.ApiError } {
+        match try persist_project_d1(db, p) {
+            .Ok(_) => (),
+            .Err(e) => fail persist_failed(e.message),
+        }
+    }
+    fn persist_deployment(d: elmo.db.DeploymentRecord) fails { elmo.core.ApiError } {
+        match try persist_deployment_d1(db, d) {
+            .Ok(_) => (),
+            .Err(e) => fail persist_failed(e.message),
+        }
+    }
+    fn persist_user(u: elmo.db.UserRecord) fails { elmo.core.ApiError } {
+        match try persist_user_d1(db, u) {
+            .Ok(_) => (),
+            .Err(e) => fail persist_failed(e.message),
+        }
+    }
+}
+
+priv fn persist_failed(message: str) -> elmo.core.ApiError {
+    elmo.core.ApiError.new(.InternalError, "control database unavailable: ${message}")
+}
+
+priv fn d1_no_params() -> Vec<worker.Value> {
+    []
+}
+
+priv fn d1_int(n: u64) -> worker.Value {
+    worker.Value.int(n.to_i64())
+}
+
+priv fn d1_opt_text(found: Option<str>) -> worker.Value {
+    match found {
+        .Some(s) => worker.Value.text(s),
+        .None => worker.Value.Null,
+    }
+}
+
+priv fn persist_project_d1(db: worker.D1, p: elmo.db.ProjectRecord) needs { worker.Host } fails { worker.Error } {
+    let _ = db.run(elmo.db.PROJECT_UPSERT_SQL, [worker.Value.text(p.id), worker.Value.text(p.orgId), worker.Value.text(p.slug), worker.Value.text(p.name), worker.Value.text(p.ownerUserId), d1_opt_text(p.activeDeploymentId.clone()), d1_int(p.createdAt)])?;
+}
+
+priv fn persist_deployment_d1(db: worker.D1, d: elmo.db.DeploymentRecord) needs { worker.Host } fails { worker.Error } {
+    let _ = db.run(elmo.db.DEPLOYMENT_UPSERT_SQL, [worker.Value.text(d.id), worker.Value.text(d.projectId), d1_int(d.number), worker.Value.text(d.environment), worker.Value.text(d.status), worker.Value.text(d.releaseRef), d1_opt_text(d.workerSha256.clone()), d1_int(d.createdAt)])?;
+}
+
+priv fn persist_user_d1(db: worker.D1, u: elmo.db.UserRecord) needs { worker.Host } fails { worker.Error } {
+    let _ = db.run(elmo.db.USER_UPSERT_SQL, [worker.Value.text(u.id), worker.Value.text(u.email), worker.Value.text(u.displayName), worker.Value.text(u.role), d1_int(u.createdAt)])?;
+}
+
+priv fn control_version_d1(db: worker.D1) -> u64 needs { worker.Host } fails { worker.Error } {
+    let tables = db.run("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'platform_settings'", d1_no_params())?;
+    if tables.rows.is_empty() { return 0 }
+    let rows = db.run("SELECT value_json FROM platform_settings WHERE key = 'schema_version'", d1_no_params())?;
+    if rows.rows.is_empty() { return 0 }
+    elmo.db.MIGRATION_0001_VERSION
+}
+
+/// Idempotent D1 migration runner: no-op when already applied, else applies
+/// every `elmo.db.migration_statements()` entry, seeds bootstrap rows, and
+/// records the version. Mirrors `elmo.db.migrate_sqlite`.
+priv fn migrate_d1(db: worker.D1, now_ms: u64) -> u64 needs { worker.Host } fails { worker.Error } {
+    if control_version_d1(db)? > 0 { return elmo.db.MIGRATION_0001_VERSION }
+    for stmt in elmo.db.migration_statements() {
+        let _ = db.run(stmt, d1_no_params())?;
+    }
+    seed_bootstrap_d1(db, now_ms)?
+    let _ = db.run("INSERT INTO platform_settings(key, value_json, updated_at) VALUES(?, ?, ?)", [worker.Value.text(elmo.db.SCHEMA_VERSION_KEY), worker.Value.text("1"), d1_int(now_ms)])?;
+    elmo.db.MIGRATION_0001_VERSION
+}
+
+priv fn seed_bootstrap_d1(db: worker.D1, now_ms: u64) needs { worker.Host } fails { worker.Error } {
+    let plans = db.run("SELECT id FROM plans WHERE id = 'plan_default'", d1_no_params())?;
+    if plans.rows.is_empty() {
+        let _ = db.run("INSERT INTO plans(id, name, limits_json, created_at) VALUES(?, ?, ?, ?)", [worker.Value.text(elmo.db.SEED_PLAN_ID), worker.Value.text("Default"), worker.Value.text("{}"), d1_int(now_ms)])?;
+    }
+    let orgs = db.run("SELECT id FROM orgs WHERE id = 'org_default'", d1_no_params())?;
+    if orgs.rows.is_empty() {
+        let _ = db.run("INSERT INTO orgs(id, slug, name, plan_id, created_at) VALUES(?, ?, ?, ?, ?)", [worker.Value.text(elmo.db.SEED_ORG_ID), worker.Value.text("default"), worker.Value.text("Default"), worker.Value.text(elmo.db.SEED_PLAN_ID), d1_int(now_ms)])?;
+    }
+    let users = db.run("SELECT id FROM users WHERE id = 'usr_bootstrap'", d1_no_params())?;
+    if users.rows.is_empty() {
+        let _ = db.run("INSERT INTO users(id, email, display_name, role, created_at) VALUES(?, ?, ?, ?, ?)", [worker.Value.text(elmo.db.SEED_USER_ID), worker.Value.text("operator@elmo.localhost"), worker.Value.text("Operator"), worker.Value.text("owner"), d1_int(now_ms)])?;
+    }
+}
+
+priv fn d1_text(row: worker.Row, name: str) -> str fails { worker.Error } {
+    match row.text(name) {
+        .Some(s) => s,
+        .None => fail worker.Error { name: "ControlDb", message: "malformed control row: missing '${name}'" },
+    }
+}
+
+priv fn d1_u64(row: worker.Row, name: str) -> u64 fails { worker.Error } {
+    let .Some(n) = row.int(name) else {
+        fail worker.Error { name: "ControlDb", message: "malformed control row: missing '${name}'" }
+    }
+    if n < 0 {
+        fail worker.Error { name: "ControlDb", message: "malformed control row: negative '${name}'" }
+    }
+    n.to_u64()
+}
+
+priv fn d1_now_ms(db: worker.D1) -> u64 needs { worker.Host } fails { worker.Error } {
+    let rs = db.run("SELECT strftime('%s', 'now') AS now_s", d1_no_params())?;
+    if rs.rows.is_empty() {
+        fail worker.Error { name: "ControlDb", message: "control clock unavailable" }
+    }
+    let s = d1_text(rs.rows[0], "now_s")?
+    let secs: Option<u64> = try std.num.parse_u64(s)
+    match secs {
+        .Some(n) => n * 1000,
+        .None => fail worker.Error { name: "ControlDb", message: "control clock unreadable" },
+    }
+}
+
+priv fn project_seq_of(id: str) -> Option<u64> {
+    if !id.starts_with("prj_") { return .None }
+    let tail = id.split("prj_")
+    if tail.len() != 2 { return .None }
+    if (tail.get(0) ?? "x") != "" { return .None }
+    let parsed: Option<u64> = try std.num.parse_u64(tail.get(1) ?? "x")
+    parsed
+}
+
+priv fn project_of(row: worker.Row) -> elmo.db.ProjectRecord fails { worker.Error } {
+    elmo.db.ProjectRecord {
+        id: d1_text(row, "id")?,
+        orgId: d1_text(row, "org_id")?,
+        slug: d1_text(row, "slug")?,
+        name: d1_text(row, "name")?,
+        ownerUserId: d1_text(row, "owner_user_id")?,
+        activeDeploymentId: row.text("active_deployment_id"),
+        createdAt: d1_u64(row, "created_at")?,
+    }
+}
+
+priv fn user_of(row: worker.Row) -> elmo.db.UserRecord fails { worker.Error } {
+    elmo.db.UserRecord {
+        id: d1_text(row, "id")?,
+        email: d1_text(row, "email")?,
+        displayName: d1_text(row, "display_name")?,
+        role: d1_text(row, "role")?,
+        createdAt: d1_u64(row, "created_at")?,
+    }
+}
+
+priv fn domain_of(row: worker.Row) -> elmo.db.DomainRecord fails { worker.Error } {
+    elmo.db.DomainRecord {
+        id: d1_text(row, "id")?,
+        projectId: d1_text(row, "project_id")?,
+        hostname: d1_text(row, "hostname")?,
+        status: d1_text(row, "status")?,
+        dcvToken: d1_text(row, "dcv_token")?,
+        tlsStatus: d1_text(row, "tls_status")?,
+        createdAt: d1_u64(row, "created_at")?,
+    }
+}
+
+priv fn deployment_of(row: worker.Row, slug: str, app_domain: str) -> elmo.db.DeploymentRecord fails { worker.Error } {
+    let dep_id = d1_text(row, "id")?
+    let environment = d1_text(row, "environment")?
+    let host = if environment == "production" {
+        "${slug}.${app_domain}"
+    } else {
+        "${dep_id}--${slug}.${app_domain}"
+    }
+    elmo.db.DeploymentRecord {
+        id: dep_id.clone(),
+        projectId: d1_text(row, "project_id")?,
+        number: d1_u64(row, "number")?,
+        environment: environment.clone(),
+        status: d1_text(row, "status")?,
+        releaseRef: d1_text(row, "release_ref")?,
+        workerSha256: row.text("worker_sha256"),
+        url: "https://${host}",
+        createdAt: d1_u64(row, "created_at")?,
+    }
+}
+
+/// Hydrates projects, users, deployments, and domains from `CONTROL_DB`.
+/// Mirrors `elmo.db.Repository.hydrate_sqlite`, including URL reconstruction
+/// and `next_seq` resume.
+priv fn hydrate_d1(db: worker.D1, move repo: elmo.db.Repository, app_domain: str) -> elmo.db.Repository needs { worker.Host } fails { worker.Error } {
+    let projects = db.run("SELECT id, org_id, slug, name, owner_user_id, active_deployment_id, created_at FROM projects", d1_no_params())?;
+    let project_rows = projects.rows
+    for row in move project_rows {
+        let record = project_of(row)?
+        if project_seq_of(record.id.clone()) is .Some(n) {
+            if n + 1 > repo.next_seq { repo.next_seq = n + 1 }
+        }
+        repo.slug_to_project.insert(record.slug.clone(), record.id.clone())
+        repo.projects.insert(record.id.clone(), record)
+    }
+    let users = db.run("SELECT id, email, display_name, role, created_at FROM users", d1_no_params())?;
+    let user_rows = users.rows
+    for row in move user_rows {
+        let u = user_of(row)?
+        repo.users.insert(u.id.clone(), u)
+    }
+    let deployments = db.run("SELECT id, project_id, number, environment, status, release_ref, worker_sha256, created_at FROM deployments ORDER BY number", d1_no_params())?;
+    let deployment_rows = deployments.rows
+    for row in move deployment_rows {
+        let project_id = d1_text(row, "project_id")?
+        let slug = match repo.projects.lookup(project_id.clone()) {
+            .Some(p) => p.slug.clone(),
+            .None => fail worker.Error { name: "ControlDb", message: "deployment for unknown project '${project_id}'" },
+        }
+        let dep = deployment_of(row, slug, app_domain.clone())?
+        let list = repo.deployments.lookup(project_id.clone()) ?? []
+        list.push(dep)
+        repo.deployments.insert(project_id, list)
+    }
+    let domains = db.run("SELECT id, project_id, hostname, status, dcv_token, tls_status, created_at FROM project_domains", d1_no_params())?;
+    let domain_rows = domains.rows
+    for row in move domain_rows {
+        let rec = domain_of(row)?
+        let list = repo.domains.lookup(rec.projectId.clone()) ?? []
+        list.push(rec.clone())
+        repo.domains.insert(rec.projectId.clone(), list)
+    }
+    repo
+}
+
+priv fn worker_auth_config() -> elmo.api.AuthConfig needs { worker.Host } {
+    elmo.api.AuthConfig {
+        smtpHost: (try worker.text("ELMO_SMTP_HOST")).ok() ?? "",
+        bootstrapSecret: (try worker.text("ELMO_BOOTSTRAP_SECRET")).ok() ?? "",
+        internalSecret: (try worker.text("ELMO_INTERNAL_SECRET")).ok() ?? "",
+        operatorSecret: (try worker.text("ELMO_OPERATOR_SECRET")).ok() ?? "",
+    }
+}
+
+priv fn worker_platform_config() -> elmo.core.PlatformConfig needs { worker.Host } {
+    let base = elmo.core.PlatformConfig.local()
+    elmo.core.PlatformConfig {
+        display_name: (try worker.text("ELMO_DISPLAY_NAME")).ok() ?? base.display_name,
+        api_url: (try worker.text("ELMO_API_URL")).ok() ?? base.api_url,
+        proxy_url: (try worker.text("ELMO_PROXY_URL")).ok() ?? base.proxy_url,
+        app_domain: (try worker.text("ELMO_APP_DOMAIN")).ok() ?? base.app_domain,
+        installation_id: (try worker.text("ELMO_INSTALLATION_ID")).ok() ?? base.installation_id,
+        setup_pending: base.setup_pending,
+    }
+}
+
+/// Boots the control database: migrates `CONTROL_DB`, hydrates a `Repository`,
+/// and serves with D1 write-through. When the binding is missing or corrupt,
+/// logs loudly and serves memory-only so the worker still boots.
+priv fn boot_control_repo(db: worker.D1, app_domain: str) -> elmo.db.Repository needs { worker.Host } {
+    let now_ms = match try d1_now_ms(db) {
+        .Ok(n) => n,
+        .Err(e) => {
+            worker.log("elmofire: CONTROL_DB clock unavailable (${e.message}); seeding epoch timestamps")
+            0
+        },
+    }
+    let repo = elmo.db.Repository.new()
+    match try migrate_d1(db, now_ms) {
+        .Ok(v) => worker.log("elmofire: CONTROL_DB schema v${v}"),
+        .Err(e) => {
+            worker.log("elmofire: CONTROL_DB migration failed (${e.message}); running memory-only")
+            return repo
+        },
+    }
+    match try hydrate_d1(db, move repo, app_domain) {
+        .Ok(full) => full,
+        .Err(e) => {
+            worker.log("elmofire: CONTROL_DB hydrate failed (${e.message}); running memory-only")
+            elmo.db.Repository.new()
+        },
+    }
+}
+
+@export("worker")
+pub fn main() needs { worker.Host } {
+    provide { worker.Live } {
+        let platform = worker_platform_config()
+        let auth_cfg = worker_auth_config()
+        let inertia_cfg = elmo.ui.worker_config("")
+        let aux = std.sync.Mutex.new(elmo.api.ControlAux.new())
+        defer { let _ = std.sync.Mutex.into_inner(move aux) }
+        let authn = std.sync.Mutex.new(elmo.auth.AuthStore.new())
+        defer { let _ = std.sync.Mutex.into_inner(move authn) }
+        match try worker.d1("CONTROL_DB") {
+            .Ok(control) => {
+                let repo = boot_control_repo(control, platform.app_domain.clone())
+                let store = std.sync.Mutex.new(repo)
+                defer { let _ = std.sync.Mutex.into_inner(move store) }
+                let artifact_idx = std.sync.Mutex.new(elmo.artifacts.ArtifactIndex.new())
+                defer { let _ = std.sync.Mutex.into_inner(move artifact_idx) }
+                provide { PersistD1(control) } {
+                    worker.run { mut w =>
+                        w.fetch { mut r =>
+                            elmo.api.routes(mut r, platform, inertia_cfg, store, artifact_idx, auth_cfg, aux, authn)
+                            elmo.api.verify_routes(mut r, platform, store, authn, aux)
+                        }
+                        w.scheduled { e => worker.log("elmofire scheduled tick: ${e.cron}") }
+                        elmo.coordinators.register_all(mut w)
+                    }
+                }
+            }
+            .Err(e) => {
+                worker.log("elmofire: CONTROL_DB unavailable (${e.message}); running memory-only")
+                let store = std.sync.Mutex.new(elmo.db.Repository.new())
+                defer { let _ = std.sync.Mutex.into_inner(move store) }
+                let artifact_idx = std.sync.Mutex.new(elmo.artifacts.ArtifactIndex.new())
+                defer { let _ = std.sync.Mutex.into_inner(move artifact_idx) }
+                provide { elmo.db.PersistNone } {
+                    worker.run { mut w =>
+                        w.fetch { mut r =>
+                            elmo.api.routes(mut r, platform, inertia_cfg, store, artifact_idx, auth_cfg, aux, authn)
+                            elmo.api.verify_routes(mut r, platform, store, authn, aux)
+                        }
+                        w.scheduled { e => worker.log("elmofire scheduled tick: ${e.cron}") }
+                        elmo.coordinators.register_all(mut w)
+                    }
+                }
+            },
+        }
+    }
+}

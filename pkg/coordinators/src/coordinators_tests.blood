@@ -1,0 +1,36 @@
+namespace elmo.coordinators
+
+test "cron_valid accepts standard five-field expressions" {
+    assert cron_valid("* * * * *")
+    assert cron_valid("*/15 9-17 * * 1-5")
+    assert cron_valid("0 0 1 1 0")
+    assert cron_valid("5,10,15 * * * *")
+}
+
+test "cron_valid rejects malformed expressions" {
+    assert !cron_valid("* * *")
+    assert !cron_valid("61 * * * *")
+    assert !cron_valid("x * * * *")
+    assert !cron_valid("*/0 * * * *")
+    assert !cron_valid("")
+}
+
+test "cron_matches fires on the scheduled minute only" {
+    assert cron_matches("*/15 * * * *", 30, 10, 5, 3, 2)
+    assert !cron_matches("*/15 * * * *", 7, 10, 5, 3, 2)
+    assert cron_matches("0 9 * * 1", 0, 9, 5, 3, 1)
+    assert !cron_matches("0 9 * * 1", 0, 9, 5, 3, 2)
+    assert !cron_matches("0 0 29 2 *", 0, 0, 28, 2, 1)
+}
+
+test "cron_now_parts splits the epoch sanely" {
+    let epoch = cron_now_parts(0)
+    assert epoch.minute == 0
+    assert epoch.hour == 0
+    assert epoch.day == 1
+    assert epoch.month == 1
+    assert epoch.weekday == 4
+    let noon = cron_now_parts(12 * 3_600_000 + 34 * 60_000)
+    assert noon.hour == 12
+    assert noon.minute == 34
+}

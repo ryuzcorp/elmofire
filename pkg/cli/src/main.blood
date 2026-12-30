@@ -1,0 +1,103 @@
+/// Operator CLI (`blood run elmo.cli.main -- serve | info | doctor`).
+namespace elmo.cli
+
+priv fn env_platform(port: u16) -> elmo.core.PlatformConfig needs { std.sys.Env } {
+    let default_origin = "http://localhost:$port"
+    elmo.core.PlatformConfig {
+        display_name: std.sys.Env.var("ELMO_DISPLAY_NAME") ?? "elmofire",
+        api_url: std.sys.Env.var("ELMO_API_URL") ?? default_origin.clone(),
+        proxy_url: std.sys.Env.var("ELMO_PROXY_URL") ?? default_origin,
+        app_domain: std.sys.Env.var("ELMO_APP_DOMAIN") ?? "apps.elmo.localhost",
+        installation_id: std.sys.Env.var("ELMO_INSTALLATION_ID") ?? "elmo-local-01",
+        setup_pending: true,
+    }
+}
+
+priv fn parse_port() -> u16 needs { std.sys.Env } {
+    if std.sys.Env.var("ELMO_PORT") is .Some(raw) {
+        let parsed: Option<u64> = try std.num.parse_u64(raw)
+        if parsed is .Some(v) {
+            if v > 0 && v <= 65535 { return v.to_u16() }
+        }
+    }
+    8787
+}
+
+priv fn path_exists(p: str) -> bool needs { std.sys.Fs } {
+    (try std.sys.Fs.exists(p)).ok() ?? false
+}
+
+pub fn main() needs { bxum.server.Peers, std.sys.Clock } fails { bxum.server.ServeError, bxum.inertia.ConfigError, std.sys.IoError } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let args = std.os.args()
+        let cmd = if args.len() > 0 { args[0].clone() } else { "serve" }
+        let port = parse_port()
+        let platform = env_platform(port)
+
+        if cmd == "info" {
+            let doc = elmo.core.DiscoveryDocument.from_config(platform)
+            std.sys.Stdio.write_out("${std.json.encode(doc)}\n")?
+            return
+        }
+
+        let db_path = std.path.join(std.sys.Env.var("ELMO_DATA_DIR") ?? "data", "control.sqlite")
+
+        if cmd == "doctor" {
+            let has_migrations = path_exists("migrations/0001_init.sql")
+            let has_wrangler = path_exists("wrangler.json")
+            let has_ui = path_exists("ui/package.json")
+            let has_db = path_exists(db_path.clone())
+            std.sys.Stdio.write_out("elmofire v${elmo.core.PLATFORM_VERSION}\n")?
+            std.sys.Stdio.write_out("  migrations/0001_init.sql: $has_migrations\n")?
+            std.sys.Stdio.write_out("  wrangler.json:            $has_wrangler\n")?
+            std.sys.Stdio.write_out("  ui/package.json:          $has_ui\n")?
+            std.sys.Stdio.write_out("  control.sqlite:           $has_db (${db_path})\n")?
+            return
+        }
+
+        let ui_dir = std.sys.Env.var("ELMO_UI_DIR") ?? "ui"
+        let dist = "$ui_dir/dist/client"
+        let assets_dir = "$dist/assets"
+        let inertia_cfg = elmo.ui.config_from_fs(dist, std.sys.Env.var("VITE"))?
+        let now_ms = std.num.max(std.sys.Clock.wall().ns, 0).to_u64() / 1_000_000
+        match try elmo.db.migrate_sqlite(db_path.clone(), now_ms) {
+            .Ok(v) => { std.sys.Stdio.write_out("elmofire: control database schema v${v} at ${db_path}\n")? },
+            .Err(e) => {
+                std.sys.Stdio.eprintln("elmofire: control database migration failed: ${bsqlite.error_text(e)}")
+                return
+            },
+        }
+        let empty = elmo.db.Repository.new()
+        let repo = match try empty.hydrate_sqlite(db_path.clone(), platform.app_domain.clone()) {
+            .Ok(repo) => repo,
+            .Err(e) => {
+                std.sys.Stdio.eprintln("elmofire: control database hydrate failed: ${bsqlite.error_text(e)}")
+                return
+            },
+        }
+        let store = std.sync.Mutex.new(repo)
+        defer { let _ = std.sync.Mutex.into_inner(move store) }
+        let artifact_idx = std.sync.Mutex.new(elmo.artifacts.ArtifactIndex.new())
+        defer { let _ = std.sync.Mutex.into_inner(move artifact_idx) }
+
+        let auth_cfg = elmo.api.AuthConfig {
+            smtpHost: std.sys.Env.var("ELMO_SMTP_HOST") ?? "",
+            bootstrapSecret: std.sys.Env.var("ELMO_BOOTSTRAP_SECRET") ?? "",
+            internalSecret: std.sys.Env.var("ELMO_INTERNAL_SECRET") ?? "",
+            operatorSecret: std.sys.Env.var("ELMO_OPERATOR_SECRET") ?? "",
+        }
+        let aux = std.sync.Mutex.new(elmo.api.ControlAux.new())
+        defer { let _ = std.sync.Mutex.into_inner(move aux) }
+        let authn = std.sync.Mutex.new(elmo.auth.AuthStore.new())
+        defer { let _ = std.sync.Mutex.into_inner(move authn) }
+        provide { elmo.db.PersistSqlite(db_path) } {
+            std.sys.Stdio.write_out("elmofire v${elmo.core.PLATFORM_VERSION} listening on http://127.0.0.1:$port (VOID_API_URL=${platform.api_url})\n")?
+            bxum.server.serve(port, { mut r =>
+                if path_exists(assets_dir) {
+                    bxum.layers.serve_dir(mut r, "/assets", assets_dir)
+                }
+                elmo.api.routes(mut r, platform, inertia_cfg, store, artifact_idx, auth_cfg, aux, authn)
+            })?
+        }
+    }
+}

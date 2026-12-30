@@ -1,0 +1,6 @@
+namespace elmo.ui
+
+test "worker_config assigns platform version without filesystem access" {
+    let cfg = worker_config("http://localhost:5173")
+    assert cfg.version == elmo.core.PLATFORM_VERSION
+}
