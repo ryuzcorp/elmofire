@@ -4,8 +4,8 @@ Lock {
       name: "artifact"
       url: "https://github.com/ryuzcorp/blade.git"
       version: "0.1.0"
-      ref: "refs/tags/v0.1.0-beta.8"
-      commit: "f37fc78488e11eeb4e1d333d63848a1352f41073"
+      ref: "refs/tags/v0.1.0-beta.9"
+      commit: "6dd62d70ddedc987deb355701a0160ec81d28320"
       hash: "blake3:7f7cfac3f5f8870be4a47c9b363f85803e29d9c60ef894e9f0bb9b3fcec80e4c"
       path: "pkg/artifact"
     }
@@ -77,8 +77,8 @@ Lock {
       name: "worker"
       url: "https://github.com/ryuzcorp/blade.git"
       version: "0.1.0"
-      ref: "refs/tags/v0.1.0-beta.8"
-      commit: "f37fc78488e11eeb4e1d333d63848a1352f41073"
+      ref: "refs/tags/v0.1.0-beta.9"
+      commit: "6dd62d70ddedc987deb355701a0160ec81d28320"
       hash: "blake3:2350567828fb6998c0239fc8663b6a57d75ff98e2b2d197ede41f247f591f3c2"
       path: "pkg/worker"
       deps: ["bxum"]

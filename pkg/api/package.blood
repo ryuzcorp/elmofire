@@ -19,6 +19,6 @@ Package {
         Dep { name: "elmo.email", caps: [] }
         Dep { name: "elmo.builder", caps: [] }
         Dep { name: "oidc", caps: [.Clock, .Env, .Fs, .Random] }
-        Dep { name: "worker", source: .Git { url: "https://github.com/ryuzcorp/blade.git", tag: "v0.1.0-beta.8", path: "pkg/worker" }, caps: [.Clock, .Fs, .Net, .Random, .Scheduler, .Stdio], allow_ffi: true }
+        Dep { name: "worker", source: .Git { url: "https://github.com/ryuzcorp/blade.git", tag: "v0.1.0-beta.9", path: "pkg/worker" }, caps: [.Clock, .Fs, .Net, .Random, .Scheduler, .Stdio], allow_ffi: true }
     ]
 }
