@@ -37,7 +37,10 @@ const CliApprove = (props: CliApproveProps) => {
     }
     busy.set(true);
     try {
-      const res = await fetch("/oauth/approve", {
+      // The CLI handoff confirm endpoint speaks the approve-shaped contract
+      // this page already sends and answers with `redirect_to`, landing the
+      // browser on the CLI's loopback callback (`?code=&state=`).
+      const res = await fetch("/auth/link/confirm", {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({

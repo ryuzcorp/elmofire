@@ -116,7 +116,9 @@ const Login = (props: LoginProps) => {
   };
 
   const finishLogin = async () => {
-    const redirectUri = readParam("redirect_uri", props.redirectUri);
+    // The real Void CLI opens the login page with `redirect` (its loopback
+    // callback URL); our own link flow uses `redirect_uri`. Accept either.
+    const redirectUri = readParam("redirect_uri", props.redirectUri) || readParam("redirect");
     if (redirectUri) {
       const confirmRes = await fetch("/auth/link/confirm", {
         method: "POST",

@@ -4,3 +4,15 @@ test "worker_config assigns platform version without filesystem access" {
     let cfg = worker_config("http://localhost:5173")
     assert cfg.version == elmo.core.PLATFORM_VERSION
 }
+
+test "cli login query maps the void cli redirect param" {
+    // The real Void CLI opens `GET /auth/login` with `?redirect=<loopback
+    // callback>&provider=&code_challenge=&code_challenge_method=&return_errors=`
+    // (no `redirect_uri`): every param binds and `redirect` becomes the handoff
+    // target, while an explicit `redirect_uri` still wins.
+    let q = CliLoginQuery { redirect: "http://127.0.0.1:53121/callback?state=abc", provider: "github", code_challenge: "ch123", code_challenge_method: "S256", return_errors: "1" }
+    assert q.provider == "github" && q.code_challenge == "ch123"
+    assert q.code_challenge_method == "S256" && q.return_errors == "1"
+    assert cli_login_redirect(q.redirect_uri, q.redirect) == "http://127.0.0.1:53121/callback?state=abc"
+    assert cli_login_redirect("http://127.0.0.1:9/cb", "http://127.0.0.1:9/other") == "http://127.0.0.1:9/cb"
+}

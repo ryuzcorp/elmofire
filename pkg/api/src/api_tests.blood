@@ -573,3 +573,75 @@ test "control aux mirrors into repository and restores across restart" {
         assert aux2.with { mut a => a.next_id("tok") } == "tok_2"
     }
 }
+
+test "cli handoff round trip links confirms exchanges and mints a token" {
+    let auth = elmo.auth.AuthStore {}
+    let user = auth.find_or_create_user("cli@example.com", 1000)
+    // `POST /auth/link` leg: the passkey-signed-in browser session holds a
+    // same-account code (minted here with the exact `issue_code` args the
+    // route uses: `link` kind, no PKCE, no redirect lock).
+    let link_code = "ef_link_code_for_test"
+    auth.codes.insert(elmo.auth.hash_token(link_code.clone()), elmo.auth.CliAuthCode { codeHash: elmo.auth.hash_token(link_code.clone()), userId: user.id.clone(), scope: "cli", redirectUri: "", challenge: "", method: "plain", kind: "link", expiresAtMs: 700_000, used: false })
+    let .Some(link_pair) = auth.exchange_code(link_code.clone(), "", "", 1000).ok() else { assert false; return }
+    let (link_uid, _link_scope) = link_pair
+    assert link_uid == user.id
+    // `POST /auth/link/confirm` leg: approval mints an `oauth`-kind code —
+    // S256-bound and redirect-locked exactly like `/oauth/approve` — and lands
+    // the browser on the CLI callback.
+    let verifier = "cli-verifier-xyz"
+    let challenge = elmo.auth.pkce_challenge(verifier.clone())
+    let redirect = "http://127.0.0.1:51733/callback?state=st1"
+    let code = "ef_confirm_code_for_test"
+    auth.codes.insert(elmo.auth.hash_token(code.clone()), elmo.auth.CliAuthCode { codeHash: elmo.auth.hash_token(code.clone()), userId: user.id.clone(), scope: "deploy", redirectUri: redirect.clone(), challenge: challenge.clone(), method: "S256", kind: "oauth", expiresAtMs: 700_000, used: false })
+    let landing = build_link_redirect_to(redirect.clone(), code.clone(), "st1")
+    assert landing == "${redirect}&code=${code}"
+    let plain_landing = build_link_redirect_to("http://127.0.0.1:9/cb", code.clone(), "st2")
+    assert plain_landing == "http://127.0.0.1:9/cb?code=${code}&state=st2"
+    let denied = build_link_denied_redirect_to("http://127.0.0.1:9/cb", "st2")
+    assert denied == "http://127.0.0.1:9/cb?error=access_denied&state=st2"
+    // `POST /auth/exchange` / `POST /auth/cli/token` leg: the CLI swaps the
+    // code (redirect-locked, PKCE-verified, single-use) for a bearer session.
+    let .Some(got) = auth.exchange_code(code.clone(), redirect.clone(), verifier.clone(), 1000).ok() else { assert false; return }
+    let (uid, scope) = got
+    assert uid == user.id && scope == "deploy"
+    assert auth.exchange_code(code.clone(), redirect.clone(), verifier.clone(), 1000) is .Err
+    let token = "ef_cli_token_for_test"
+    auth.create_session(user.clone(), token.clone(), true, "127.0.0.1", "cli", 1000, elmo.auth.CLI_TOKEN_TTL_MS)
+    let .Some(authed) = auth.check_token(token.clone(), 2000) else { assert false; return }
+    assert authed.id == user.id
+}
+
+test "cli token exchange accepts the void cli body shape and returns token" {
+    // The real Void CLI posts snake_case `{code, state, code_verifier}` with
+    // no redirect and reads `body.token`; older callers post camelCase
+    // `{redirectUri, verifier}` and read `access_token`. Both shapes bind.
+    let raw = "{\"code\":\"ef_cli_shape_1\",\"state\":\"sess_9\",\"code_verifier\":\"verifier-nine-123\"}"
+    let .Some(shaped) = (try std.json.decode<CliTokenInput>(raw)).ok() else { assert false; return }
+    assert shaped.code == "ef_cli_shape_1" && shaped.state == "sess_9"
+    assert shaped.code_verifier == "verifier-nine-123"
+    assert shaped.redirectUri.is_empty() && shaped.verifier.is_empty()
+    let legacy_raw = "{\"code\":\"ef_x\",\"redirectUri\":\"http://127.0.0.1:9/cb\",\"verifier\":\"v\"}"
+    let .Some(legacy) = (try std.json.decode<CliTokenInput>(legacy_raw)).ok() else { assert false; return }
+    assert legacy.redirectUri == "http://127.0.0.1:9/cb" && legacy.verifier == "v"
+    // Round trip through the route helper: the code the confirm leg issues
+    // (loopback redirect + S256 challenge) exchanges with the verifier alone.
+    let auth = elmo.auth.AuthStore {}
+    let user = auth.find_or_create_user("clishape@example.com", 1000)
+    let verifier = "verifier-nine-123"
+    let challenge = elmo.auth.pkce_challenge(verifier.clone())
+    let redirect = "http://127.0.0.1:51733/callback?state=sess_9"
+    let code = "ef_cli_shape_1"
+    auth.codes.insert(elmo.auth.hash_token(code.clone()), elmo.auth.CliAuthCode { codeHash: elmo.auth.hash_token(code.clone()), userId: user.id.clone(), scope: "deploy", redirectUri: redirect.clone(), challenge: challenge.clone(), method: "S256", kind: "oauth", expiresAtMs: 700_000, used: false })
+    let authn = std.sync.Mutex.new(auth)
+    defer { let _ = std.sync.Mutex.into_inner(move authn) }
+    let (legacy_redirect, legacy_verifier) = cli_exchange_params(authn, legacy)?
+    assert legacy_redirect == "http://127.0.0.1:9/cb" && legacy_verifier == "v"
+    let (got_redirect, got_verifier) = cli_exchange_params(authn, shaped)?
+    assert got_redirect == redirect && got_verifier == verifier
+    let (uid, scope) = authn.with { mut a => a.exchange_code(code.clone(), got_redirect.clone(), got_verifier.clone(), 1000) }?
+    assert uid == user.id && scope == "deploy"
+    assert authn.with { mut a => a.exchange_code(code.clone(), got_redirect.clone(), got_verifier.clone(), 1000) } is .Err
+    let res = TokenResponse.bearer("ef_shape_session")
+    assert res.token == "ef_shape_session" && res.access_token == "ef_shape_session"
+    assert std.json.encode(res).contains("\"token\":\"ef_shape_session\"")
+}
