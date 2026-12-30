@@ -151,10 +151,30 @@ pub struct ApplicationRouting {
     pub workersDev: WorkersDevRouting,
 }
 
+/// Second-level `application` descriptor the `void` CLI validates
+/// (`application.zoneName` must be a non-empty string).
+@derive(std.Json, Eq, Show)
+pub struct ApplicationInfo {
+    pub zoneName: str,
+}
+
+/// Registrable zone of the tenant application domain (`elmofire.com` in
+/// `apps.elmofire.com`): last two DNS labels. Falls back to the whole domain
+/// when it has fewer than two labels.
+pub fn zone_name(app_domain: str) -> str {
+    let parts = app_domain.split(".")
+    if parts.len() >= 2 {
+        "${parts[parts.len() - 2]}.${parts[parts.len() - 1]}"
+    } else {
+        app_domain.clone()
+    }
+}
+
 /// Void Platform Discovery Document served at `GET /.well-known/void-platform`.
 @derive(std.Json, Eq, Show)
 pub struct DiscoveryDocument {
     pub apiUrl: str,
+    pub application: ApplicationInfo,
     pub applicationDomain: str,
     pub applicationRouting: ApplicationRouting,
     pub authenticationProviders: Vec<str>,
@@ -195,6 +215,7 @@ pub fn PlatformConfig.local() -> PlatformConfig {
 pub fn DiscoveryDocument.from_config(cfg: PlatformConfig) -> DiscoveryDocument {
     DiscoveryDocument {
         apiUrl: cfg.api_url.clone(),
+        application: ApplicationInfo { zoneName: zone_name(cfg.app_domain.clone()) },
         applicationDomain: cfg.app_domain.clone(),
         applicationRouting: ApplicationRouting {
             baseDomain: cfg.app_domain.clone(),
