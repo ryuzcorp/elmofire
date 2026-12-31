@@ -139,7 +139,12 @@ const Login = (props: LoginProps) => {
         }),
       });
       if (!verifyRes.ok) {
-        statusError.set("Passkey assertion was rejected. Check the credential and try again.");
+        let message = "Passkey assertion was rejected. Check the credential and try again.";
+        try {
+          const err = await verifyRes.json();
+          if (typeof err?.message === "string" && err.message) message = err.message;
+        } catch { /* keep default */ }
+        statusError.set(message);
         return;
       }
       await finishLogin();
