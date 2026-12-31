@@ -38,3 +38,28 @@ test "blade_runner generates wrangler.json and parses HTTP responses" {
     assert !is_hop_by_hop_header("Set-Cookie")
     assert !is_hop_by_hop_header("Location")
 }
+
+test "blade_runner classifies websocket upgrades, relay paths, and static passthroughs" {
+    let h = bxum.HeaderMap.new()
+    h.insert("host", "ember.elmofire.com")
+    h.insert("connection", "keep-alive, Upgrade")
+    h.insert("upgrade", "WebSocket")
+    h.insert("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ==")
+    h.insert("x-elmo-ws-port", "19999")
+    assert is_websocket_upgrade(h.clone())
+    let raw = build_ws_upgrade_request("/api/rooms/r1/socket?v=5", "ember.elmofire.com", h)
+    assert raw.starts_with("GET /api/rooms/r1/socket?v=5 HTTP/1.1\r\nHost: ember.elmofire.com\r\n")
+    assert !raw.contains("x-elmo-ws-port")
+    assert raw.contains("sec-websocket-key: dGhlIHNhbXBsZSBub25jZQ==")
+    assert is_ws_relay_path("/api/socket")
+    assert is_ws_relay_path("/_emdash/rooms/abc")
+    assert is_ws_relay_path("/ws")
+    assert !is_ws_relay_path("/health")
+    assert is_static_passthrough_path("/lucide/icons/users.svg")
+    assert is_static_passthrough_path("/iconoir/icons/regular/star.svg")
+    assert is_static_passthrough_path("/emojibase/en.json")
+    assert !is_static_passthrough_path("/api/rooms")
+    assert !is_static_passthrough_path("/")
+    assert is_static_passthrough_rel("lucide/icons/users.svg")
+    assert !is_static_passthrough_rel("index.html")
+}

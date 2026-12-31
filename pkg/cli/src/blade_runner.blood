@@ -12,6 +12,7 @@ pub struct BladeRuntime {
     pub max_cpu_ms: u64 = 5000,
     pub next_port: u16 = 19000,
     pub ports: Map<str, u16> = Map.new<str, u16>(),
+    pub starting: Vec<str> = [],
 }
 
 pub fn BladeRuntime.new(bin_path: str, root_dir: str, max_cpu_ms: u64) -> BladeRuntime {
@@ -21,6 +22,56 @@ pub fn BladeRuntime.new(bin_path: str, root_dir: str, max_cpu_ms: u64) -> BladeR
 /// True when `bytes` starts with the WebAssembly binary magic (`\0asm`).
 pub fn is_wasm_module(bytes: [u8]) -> bool {
     bytes.len() >= 4 && bytes[0] == 0x00 && bytes[1] == 0x61 && bytes[2] == 0x73 && bytes[3] == 0x6d
+}
+
+/// True for large static asset prefixes served directly by elmofire even on Worker deployments.
+pub fn is_static_passthrough_path(req_path: str) -> bool {
+    req_path.starts_with("/lucide/")
+        || req_path.starts_with("/iconoir/")
+        || req_path.starts_with("/browsers/")
+        || req_path.starts_with("/emojibase/")
+        || req_path.starts_with("/screenshots/")
+        || req_path.starts_with("/shortcuts/")
+}
+
+/// True when `rel` (manifest path without leading `/`) is served directly by elmofire
+/// and can be skipped when materializing `assets/` for `blade`.
+pub fn is_static_passthrough_rel(rel: str) -> bool {
+    rel.starts_with("lucide/")
+        || rel.starts_with("iconoir/")
+        || rel.starts_with("browsers/")
+        || rel.starts_with("emojibase/")
+        || rel.starts_with("screenshots/")
+        || rel.starts_with("shortcuts/")
+}
+
+/// Removes stale `dpl_*` directories under `<root_dir>/<proj_id>/` except `keep_dep_id`.
+priv fn prune_old_deployments(root_dir: str, proj_id: str, keep_dep_id: str) needs { std.sys.Process } {
+    let proj_dir = std.path.join(root_dir, proj_id)
+    let script = "python3 -c 'import os,shutil,sys; d,keep=sys.argv[1],sys.argv[2]; [shutil.rmtree(os.path.join(d,e),ignore_errors=True) for e in os.listdir(d) if e.startswith(\"dpl_\") and e!=keep and os.path.isdir(os.path.join(d,e))]' \"$1\" \"$2\""
+    let cmd = std.sys.argv_command(["sh", "-c", script, "_", proj_dir, keep_dep_id.clone()])
+    cmd.stdout = .Capture
+    cmd.stderr = .Capture
+    cmd.timeout_ns = 5_000_000_000
+    try { let _ = std.sys.Process.run(cmd)? } catch { _ => () }
+}
+
+/// Syncs AES-256-GCM sealed project secrets into `<root_dir>/<proj_id>/secrets.env` (0600)
+/// when the control-plane DB has secrets for `proj_id`; leaves operator-managed files intact.
+priv fn sync_project_secrets(
+    secrets_file: str,
+    store: view std.sync.Mutex<elmo.db.Repository>,
+    proj_id: str,
+) needs { std.sys.Fs, std.sys.Process } {
+    let .Some(env_text) = elmo.api.render_project_secrets_env(store, proj_id) else { return }
+    let tmp_file = "${secrets_file}.tmp"
+    if (try std.sys.Fs.write(tmp_file.clone(), std.bytes.of_str(env_text))) is .Ok(_) {
+        let cmd = std.sys.argv_command(["sh", "-c", "chmod 600 \"$1\" && mv \"$1\" \"$2\"", "_", tmp_file, secrets_file.clone()])
+        cmd.stdout = .Capture
+        cmd.stderr = .Capture
+        cmd.timeout_ns = 2_000_000_000
+        try { let _ = std.sys.Process.run(cmd)? } catch { _ => () }
+    }
 }
 
 /// Rejects absolute paths and `..` segments when materializing tenant assets.
@@ -122,9 +173,9 @@ pub fn materialize_worker_app(
                         }
                         continue
                     }
-                    // Large static icon packs are served directly by elmofire so blade's
+                    // Large static asset packs are served directly by elmofire so blade's
                     // startup asset scan stays well under its boot timeout.
-                    if rel.starts_with("lucide/") || rel.starts_with("iconoir/") {
+                    if is_static_passthrough_rel(rel.clone()) {
                         continue
                     }
                     has_assets = true
@@ -187,9 +238,11 @@ priv fn wait_briefly() needs { std.sys.Process } {
 }
 
 /// Ensures a `blade serve` instance is running for `(proj_id, dep)` and returns
-/// its loopback port.
+/// its loopback port. Uses a single-flight lock per `(proj_id, dep.id)` so concurrent
+/// cold-start requests never race to spawn duplicate `blade` processes.
 pub fn ensure_blade_running(
     runtime: view std.sync.Mutex<BladeRuntime>,
+    store: view std.sync.Mutex<elmo.db.Repository>,
     slug: str,
     proj_id: str,
     dep: elmo.db.DeploymentRecord,
@@ -200,6 +253,42 @@ pub fn ensure_blade_running(
     if existing is .Some(p) {
         if port_accepts_http(p) { return .Ok(p) }
     }
+    // Single-flight: wait briefly if another worker is already starting this project.
+    let wait_round: u64 = 0
+    while wait_round < 60 {
+        let claimed = runtime.with { mut rt =>
+            if rt.starting.contains(proj_id.clone()) {
+                false
+            } else {
+                rt.starting.push(proj_id.clone())
+                true
+            }
+        }
+        if claimed { break }
+        wait_briefly()
+        let ready = runtime.with { mut rt => rt.ports.lookup(key.clone()) }
+        if ready is .Some(p) {
+            if port_accepts_http(p) { return .Ok(p) }
+        }
+        wait_round += 1
+    }
+    if wait_round >= 60 {
+        return .Err("timed out waiting for blade startup")
+    }
+    defer {
+        runtime.with { mut rt =>
+            let kept: Vec<str> = []
+            for s in rt.starting {
+                if s != proj_id { kept.push(s.clone()) }
+            }
+            rt.starting = kept
+        }
+    }
+    // Re-check after acquiring single-flight ownership.
+    let recheck = runtime.with { mut rt => rt.ports.lookup(key.clone()) }
+    if recheck is .Some(p) {
+        if port_accepts_http(p) { return .Ok(p) }
+    }
     let (bin_path, root_dir, max_cpu_ms, port) = runtime.with { mut rt =>
         let p = rt.next_port
         rt.next_port = if p >= 19999 { 19000 } else { p + 1 }
@@ -207,16 +296,19 @@ pub fn ensure_blade_running(
     }
     if bin_path.is_empty() { return .Err("blade runtime not configured") }
     let app_dir = materialize_worker_app(root_dir.clone(), slug, proj_id.clone(), dep.clone(), artifact_idx)?
-    let data_dir = std.path.join(std.path.join(root_dir.clone(), proj_id.clone()), "data")
-    let secrets_file = std.path.join(std.path.join(root_dir, proj_id), "secrets.env")
+    let proj_dir = std.path.join(root_dir.clone(), proj_id.clone())
+    let data_dir = std.path.join(proj_dir.clone(), "data")
+    let secrets_file = std.path.join(proj_dir, "secrets.env")
     try {
         let _ = std.sys.Process.run(std.sys.argv_command(["install", "-d", "-m", "750", data_dir.clone()]))?
     } catch {
         _ => return .Err("failed to create blade data directory"),
     }
+    sync_project_secrets(secrets_file.clone(), store, proj_id.clone())
     // Kill any stale blade process using this data directory (via pidfile and /proc scan)
-    // before spawning a fresh one. Pass `--secrets` when `<root_dir>/<proj_id>/secrets.env` exists.
-    let spawn_script = "BIN=\"$1\"; APP=\"$2\"; PORT=\"$3\"; DATA=\"$4\"; CPU=\"$5\"; SEC=\"$6\"; if [ -f \"$$DATA/blade.pid\" ]; then OLD=$$(cat \"$$DATA/blade.pid\" 2>/dev/null || true); if [ -n \"$$OLD\" ]; then kill \"$$OLD\" 2>/dev/null || true; fi; fi; python3 -c 'import os,signal,sys; d=sys.argv[1]; me=os.getpid(); [os.kill(int(p),signal.SIGTERM) for p in os.listdir(\"/proc\") if p.isdigit() and int(p)!=me and os.path.exists(f\"/proc/{p}/cmdline\") and (\"serve\" in (a:=open(f\"/proc/{p}/cmdline\",\"rb\").read().decode(errors=\"ignore\").split(chr(0)))) and (\"--data\" in a) and (d in a)]' \"$$DATA\" 2>/dev/null || true; sleep 0.2; set -- serve \"$$APP\" --host 127.0.0.1 --port \"$$PORT\" --data \"$$DATA\" --cells 1 --max-cpu-ms \"$$CPU\"; if [ -f \"$$SEC\" ]; then set -- \"$$@\" --secrets \"$$SEC\"; fi; nohup \"$$BIN\" \"$$@\" >\"$$DATA/blade.log\" 2>&1 </dev/null & echo $! > \"$$DATA/blade.pid\""
+    // before spawning a fresh one. Pass `--trust-proxy 127.0.0.1/32` so blade honors
+    // `X-Forwarded-Proto: https`, and `--secrets` when `secrets.env` exists.
+    let spawn_script = "BIN=\"$1\"; APP=\"$2\"; PORT=\"$3\"; DATA=\"$4\"; CPU=\"$5\"; SEC=\"$6\"; if [ -f \"$$DATA/blade.pid\" ]; then OLD=$$(cat \"$$DATA/blade.pid\" 2>/dev/null || true); if [ -n \"$$OLD\" ]; then kill \"$$OLD\" 2>/dev/null || true; fi; fi; python3 -c 'import os,signal,sys; d=sys.argv[1]; me=os.getpid(); [os.kill(int(p),signal.SIGTERM) for p in os.listdir(\"/proc\") if p.isdigit() and int(p)!=me and os.path.exists(f\"/proc/{p}/cmdline\") and (\"serve\" in (a:=open(f\"/proc/{p}/cmdline\",\"rb\").read().decode(errors=\"ignore\").split(chr(0)))) and (\"--data\" in a) and (d in a)]' \"$$DATA\" 2>/dev/null || true; sleep 0.2; set -- serve \"$$APP\" --host 127.0.0.1 --port \"$$PORT\" --data \"$$DATA\" --cells 1 --max-cpu-ms \"$$CPU\" --trust-proxy 127.0.0.1/32; if [ -f \"$$SEC\" ]; then set -- \"$$@\" --secrets \"$$SEC\"; fi; nohup \"$$BIN\" \"$$@\" >\"$$DATA/blade.log\" 2>&1 </dev/null & echo $! > \"$$DATA/blade.pid\""
     let spawn = std.sys.argv_command(["sh", "-c", spawn_script, "_", bin_path, app_dir, "${port}", data_dir, "${max_cpu_ms}", secrets_file])
     spawn.timeout_ns = 5_000_000_000
     try {
@@ -228,6 +320,7 @@ pub fn ensure_blade_running(
     while tries < 50 {
         if port_accepts_http(port) {
             runtime.with { mut rt => rt.ports.insert(key.clone(), port) }
+            prune_old_deployments(root_dir, proj_id, dep.id)
             return .Ok(port)
         }
         wait_briefly()

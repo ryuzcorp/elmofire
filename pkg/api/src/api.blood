@@ -2853,6 +2853,35 @@ priv fn open_value(key: [u8], project_id: str, name: str, sealed: [u8], nonce: [
     out.into_vec()
 }
 
+/// Decrypts a project's sealed secrets into `NAME=VALUE\n` lines for `blade --secrets`.
+/// Returns `.None` when the project has no sealed secrets (preserving any operator-managed file).
+pub fn render_project_secrets_env(
+    store: view std.sync.Mutex<elmo.db.Repository>,
+    project_id: str,
+) -> Option<str> {
+    let (sealed, key) = store.with { mut s =>
+        let list = s.sealed_secrets(project_id.clone())
+        let k = if s.operator_seal_key.len() == 32 {
+            s.operator_seal_key.clone()
+        } else {
+            s.ephemeral_seal_key.clone()
+        }
+        (list, k)
+    }
+    if sealed.is_empty() || key.len() != 32 { return .None }
+    let out = ""
+    for sec in sealed {
+        if !elmo.db.is_valid_secret_name(sec.name.clone()) { continue }
+        let .Some(nonce) = oidc.b64u_decode(sec.nonce_b64u.clone()) else { continue }
+        let .Some(ct) = oidc.b64u_decode(sec.sealed_b64u.clone()) else { continue }
+        let .Ok(pt) = try open_value(key.view_of(), project_id.clone(), sec.name.clone(), ct.view_of(), nonce.view_of()) else { continue }
+        let val = std.text.from_utf8_lossy(pt.view_of())
+        if val.contains("\n") || val.contains("\r") { continue }
+        out.push("${sec.name}=${val}\n")
+    }
+    if out.is_empty() { .None } else { .Some(out) }
+}
+
 /// Active sealing key for a project: the operator-configured 32-byte master key when set,
 /// otherwise a process-ephemeral key generated once (dev/standalone; secrets do not
 /// survive restarts in that mode and are never stored in plaintext either way).
@@ -5402,7 +5431,12 @@ pub fn routes(
                         .Err(_) => return .Ok(bxum.StatusCode.InternalServerError),
                         .Ok(_) => (),
                     }
-                    match try elmo.db.Persister.persist_blobs([record.sha256.clone()], now_ms()) {
+                    // Serialize SQLite blob-digest persistence on `store`'s mutex so
+                    // concurrent uploads never deadlock upgrading DEFERRED transactions.
+                    let persisted_meta = store.with { mut _s =>
+                        try elmo.db.Persister.persist_blobs([record.sha256.clone()], now_ms())
+                    }
+                    match persisted_meta {
                         .Ok(_) => bxum.StatusCode.NoContent,
                         .Err(_) => bxum.StatusCode.InternalServerError,
                     }

@@ -119,7 +119,7 @@ priv fn serve_static_deployment(
     artifact_idx: view std.sync.Mutex<elmo.artifacts.ArtifactIndex>,
 ) -> Option<bxum.Response> {
     let worker_mode = dep.workerSha256 is .Some
-    if worker_mode && !req_path.starts_with("/lucide/") && !req_path.starts_with("/iconoir/") {
+    if worker_mode && !is_static_passthrough_path(req_path.clone()) {
         return .None
     }
     let decoded: Option<Vec<elmo.artifacts.ModuleDescriptor>> = try std.json.decode(dep.assetManifestJson.clone())
@@ -131,7 +131,7 @@ priv fn serve_static_deployment(
     let found = artifact_idx.with { mut idx => idx.blobs.lookup(elmo.artifacts.blob_key(ns, sha)) }
     let .Some(blob) = found else { return .None }
     let ct = elmo.artifacts.content_type_for_path(matched_path.clone())
-    let cc = if matched_path.starts_with("/assets/") || matched_path.starts_with("/lucide/") || matched_path.starts_with("/iconoir/") {
+    let cc = if matched_path.starts_with("/assets/") || is_static_passthrough_path(matched_path.clone()) {
         "public, max-age=31536000, immutable"
     } else if ct.starts_with("text/html") {
         "no-store"
@@ -215,7 +215,7 @@ priv fn tenant_host_guard(
             if dep.workerSha256 is .Some {
                 let blade_enabled = blade_rt.with { mut rt => !rt.bin_path.is_empty() }
                 if blade_enabled {
-                    match ensure_blade_running(blade_rt, proj.slug.clone(), proj.id.clone(), dep.clone(), artifact_idx) {
+                    match ensure_blade_running(blade_rt, store, proj.slug.clone(), proj.id.clone(), dep.clone(), artifact_idx) {
                         .Ok(port) => {
                             if is_websocket_upgrade(req.headers.clone()) && is_ws_relay_path(req_path.clone()) {
                                 let query = req.uri.query ?? ""

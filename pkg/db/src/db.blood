@@ -1819,11 +1819,11 @@ priv fn run_pending_migrations(mut db: bsqlite.Database, from: u64, now_ms: u64)
     let _ = db.exec_params("INSERT INTO platform_settings(key, value_json, updated_at) VALUES(?, ?, ?) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at", [bsqlite.OwnedVal.text(SCHEMA_VERSION_KEY), bsqlite.OwnedVal.text("5"), bsqlite.OwnedVal.Int(now_ms.to_i64())])?;
 }
 
-/// Opens a read-write SQLite connection configured with a 5s busy timeout
+/// Opens a read-write SQLite connection configured with a 10s busy timeout
 /// so concurrent writers wait briefly instead of failing immediately with BUSY.
 priv fn open_rw_wal(path: str) -> bsqlite.Database needs { std.sys.Fs } fails { bsqlite.Error } {
     let db = bsqlite.Database.open_rw(path)?
-    match try db.query_params("PRAGMA busy_timeout = 5000", []) {
+    match try db.query_params("PRAGMA busy_timeout = 10000", []) {
         .Ok(_) => db,
         .Err(e) => {
             bsqlite.Database.close(move db)
