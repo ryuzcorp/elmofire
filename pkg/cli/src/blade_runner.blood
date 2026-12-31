@@ -122,8 +122,16 @@ pub fn materialize_worker_app(
                         }
                         continue
                     }
+                    // Large static icon packs are served directly by elmofire so blade's
+                    // startup asset scan stays well under its boot timeout.
+                    if rel.starts_with("lucide/") || rel.starts_with("iconoir/") {
+                        continue
+                    }
                     has_assets = true
                     let full = std.path.join(assets_dir.clone(), rel)
+                    if (try std.sys.Fs.exists(full.clone())).ok() ?? false {
+                        continue
+                    }
                     let last_slash = match try full.rfind("/") {
                         .Ok(i) => i,
                         .Err(_) => 0,
@@ -206,9 +214,9 @@ pub fn ensure_blade_running(
     } catch {
         _ => return .Err("failed to create blade data directory"),
     }
-    // Kill any stale blade process using this data directory before spawning a fresh one.
-    // Pass `--secrets` when `<root_dir>/<proj_id>/secrets.env` exists (kept outside app & data dirs).
-    let spawn_script = "if [ -f \"$4/blade.pid\" ]; then OLD=$$(cat \"$4/blade.pid\" 2>/dev/null || true); if [ -n \"$$OLD\" ]; then kill \"$$OLD\" 2>/dev/null || true; sleep 0.1; fi; fi; BIN=\"$1\"; APP=\"$2\"; PORT=\"$3\"; DATA=\"$4\"; CPU=\"$5\"; SEC=\"$6\"; set -- serve \"$$APP\" --host 127.0.0.1 --port \"$$PORT\" --data \"$$DATA\" --cells 1 --max-cpu-ms \"$$CPU\"; if [ -f \"$$SEC\" ]; then set -- \"$$@\" --secrets \"$$SEC\"; fi; nohup \"$$BIN\" \"$$@\" >\"$$DATA/blade.log\" 2>&1 </dev/null & echo $! > \"$$DATA/blade.pid\""
+    // Kill any stale blade process using this data directory (via pidfile and /proc scan)
+    // before spawning a fresh one. Pass `--secrets` when `<root_dir>/<proj_id>/secrets.env` exists.
+    let spawn_script = "BIN=\"$1\"; APP=\"$2\"; PORT=\"$3\"; DATA=\"$4\"; CPU=\"$5\"; SEC=\"$6\"; if [ -f \"$$DATA/blade.pid\" ]; then OLD=$$(cat \"$$DATA/blade.pid\" 2>/dev/null || true); if [ -n \"$$OLD\" ]; then kill \"$$OLD\" 2>/dev/null || true; fi; fi; python3 -c 'import os,signal,sys; d=sys.argv[1]; me=os.getpid(); [os.kill(int(p),signal.SIGTERM) for p in os.listdir(\"/proc\") if p.isdigit() and int(p)!=me and os.path.exists(f\"/proc/{p}/cmdline\") and (\"serve\" in (a:=open(f\"/proc/{p}/cmdline\",\"rb\").read().decode(errors=\"ignore\").split(chr(0)))) and (\"--data\" in a) and (d in a)]' \"$$DATA\" 2>/dev/null || true; sleep 0.2; set -- serve \"$$APP\" --host 127.0.0.1 --port \"$$PORT\" --data \"$$DATA\" --cells 1 --max-cpu-ms \"$$CPU\"; if [ -f \"$$SEC\" ]; then set -- \"$$@\" --secrets \"$$SEC\"; fi; nohup \"$$BIN\" \"$$@\" >\"$$DATA/blade.log\" 2>&1 </dev/null & echo $! > \"$$DATA/blade.pid\""
     let spawn = std.sys.argv_command(["sh", "-c", spawn_script, "_", bin_path, app_dir, "${port}", data_dir, "${max_cpu_ms}", secrets_file])
     spawn.timeout_ns = 5_000_000_000
     try {

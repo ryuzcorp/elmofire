@@ -118,7 +118,10 @@ priv fn serve_static_deployment(
     req_path: str,
     artifact_idx: view std.sync.Mutex<elmo.artifacts.ArtifactIndex>,
 ) -> Option<bxum.Response> {
-    if dep.workerSha256 is .Some { return .None }
+    let worker_mode = dep.workerSha256 is .Some
+    if worker_mode && !req_path.starts_with("/lucide/") && !req_path.starts_with("/iconoir/") {
+        return .None
+    }
     let decoded: Option<Vec<elmo.artifacts.ModuleDescriptor>> = try std.json.decode(dep.assetManifestJson.clone())
     let .Some(assets) = decoded else { return .None }
     if assets.is_empty() { return .None }
@@ -128,7 +131,7 @@ priv fn serve_static_deployment(
     let found = artifact_idx.with { mut idx => idx.blobs.lookup(elmo.artifacts.blob_key(ns, sha)) }
     let .Some(blob) = found else { return .None }
     let ct = elmo.artifacts.content_type_for_path(matched_path.clone())
-    let cc = if matched_path.starts_with("/assets/") {
+    let cc = if matched_path.starts_with("/assets/") || matched_path.starts_with("/lucide/") || matched_path.starts_with("/iconoir/") {
         "public, max-age=31536000, immutable"
     } else if ct.starts_with("text/html") {
         "no-store"
