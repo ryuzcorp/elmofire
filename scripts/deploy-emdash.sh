@@ -92,6 +92,10 @@ esbuild "$WORKER_ENTRY" \
 #   4. Skip `062_media_usage_cleanup_fence` `CREATE TRIGGER ... WHEN EXISTS (...)` triggers.
 #   5. Rewrite `086_relations_structural` `ALTER TABLE ... RENAME COLUMN` and
 #      `ALTER TABLE ... RENAME TO` using create/copy/drop (preserving existing rows).
+#   6. Rewrite `(translation_group, lower(locale))` expression unique indexes to
+#      `(translation_group, locale)` (bsqlite rejects expression indexes).
+#   7. Short-circuit `hasExactCaptureTriggers` to avoid creating `emdash_mu_*`
+#      media-usage capture triggers (bsqlite cannot parse their SQL body).
 python3 - "$TMP/out/worker.js" <<'PY'
 import pathlib, re, sys
 
@@ -207,6 +211,22 @@ if m6:
     applied.append(f"mig_086_rel={n6}")
 else:
     applied.append("mig_086_rel=0")
+
+# 6. Replace expression unique index (translation_group, lower(locale)) with (translation_group, locale).
+ll_hits = s.count("(translation_group, lower(locale))")
+s = s.replace("(translation_group, lower(locale))", "(translation_group, locale)")
+applied.append(f"lower_locale_idx={ll_hits}")
+
+# 7. Short-circuit hasExactCaptureTriggers -> true (bsqlite cannot parse media-usage capture triggers).
+pat_cap = re.compile(
+    r'async function ([\w$]+)\(([\w$]+),([\w$]+),([\w$]+),([\w$]+)\)\{let ([\w$]+)=new Set\(Object\.values\(\3\.triggerNames\)\);'
+)
+s, n7 = pat_cap.subn(
+    lambda mm: f'async function {mm.group(1)}({mm.group(2)},{mm.group(3)},{mm.group(4)},{mm.group(5)}){{return!0;let {mm.group(6)}=new Set(Object.values({mm.group(3)}.triggerNames));',
+    s,
+    count=1,
+)
+applied.append(f"capture_triggers={n7}")
 
 p.write_text(s)
 print("   blade patches:", ", ".join(applied))

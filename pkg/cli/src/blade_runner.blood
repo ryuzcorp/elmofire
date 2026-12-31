@@ -336,6 +336,7 @@ pub fn proxy_to_blade(
         "-X", method.clone(),
         "-D", hdr_file.clone(),
         "-o", body_file.clone(),
+        "-H", "Host: ${raw_host}",
         "-H", "X-Forwarded-Host: ${raw_host}",
         "-H", "X-Forwarded-Proto: https",
     ].to_vec()
