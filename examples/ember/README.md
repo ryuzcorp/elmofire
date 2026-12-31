@@ -26,6 +26,8 @@ Applied automatically to the bundled `worker.js` (~2.0 MB, validated with `node 
 3. **`0048_recent_searches.sql`**: drops the one-time `WITH RECURSIVE` backfill from legacy `searches` into `recent_searches` (empty on fresh install).
 4. **Password hashing (`passwords.ts`)**: uses Ember's built-in Web Crypto **PBKDF2-SHA256** (`$pbkdf2-sha256$i=100000$...`) instead of `node:crypto`'s `scrypt` (not yet implemented in `blade 0.1.0-beta.11`).
 5. **HTTPS origin normalization (`urlOf` in `request-url.ts`)**: upgrades non-loopback `http://` request URLs to `https://` because `blade serve` strips `X-Forwarded-Proto`; prevents redirect loops, satisfies same-origin CSRF checks, and enables `__Host-` `Secure` cookies + HSTS.
+6. **`LATEST_CHANGE` (`store.ts`)**: replaces scalar multi-arg `MAX(subquery, subquery)` with `UNION ALL` + `MAX(seq)`.
+7. **`SELECT_MESSAGES` thread summary (`store.ts`)**: replaces the nested correlated `latest.created_at` subquery inside `json_object(...)` with `max(replies.created_at)` (keeping real boosts, thread counts, repliers, and parent previews).
 
 ## Verified End-to-End on `blade 0.1.0-beta.11`
 - `GET /up` → **`200 OK`**

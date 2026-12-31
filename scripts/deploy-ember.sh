@@ -69,6 +69,8 @@ esbuild "$WORKER_ENTRY" \
 #   3. 0048_recent_searches.sql: drop WITH RECURSIVE backfill from empty table.
 #   4. passwords.ts: use Ember's built-in Web Crypto PBKDF2-SHA256 instead of scrypt.
 #   5. request-url.ts: upgrade non-loopback http:// -> https:// (blade strips X-Forwarded-Proto).
+#   6. store.ts (LATEST_CHANGE): replace multi-arg scalar MAX(subq, subq) with UNION ALL.
+#   7. store.ts (SELECT_MESSAGES): replace nested correlated latest_at subquery with max(replies.created_at).
 python3 - "$TMP/out/worker.js" <<'PY'
 import pathlib, re, sys
 
@@ -143,6 +145,26 @@ s, nu = pat_url.subn(
     count=1,
 )
 applied.append(f"https_url={nu}")
+
+# 6. Replace multi-arg scalar MAX(subquery, subquery) in LATEST_CHANGE with UNION ALL.
+pat_lc = re.compile(
+    r'SELECT MAX\(\s*COALESCE\(\(SELECT MAX\(change_seq\) FROM messages WHERE room_id = \?\), 0\),\s*COALESCE\(\(SELECT MAX\(seq\) FROM message_deletions WHERE room_id = \?\), 0\)\s*\) AS seq'
+)
+s, nlc = pat_lc.subn(
+    'SELECT MAX(seq) AS seq FROM (SELECT COALESCE(MAX(change_seq), 0) AS seq FROM messages WHERE room_id = ? UNION ALL SELECT COALESCE(MAX(seq), 0) AS seq FROM message_deletions WHERE room_id = ?)',
+    s,
+)
+applied.append(f"latest_change={nlc}")
+
+# 7. Replace nested correlated subquery inside SELECT_MESSAGES thread json_object with max(replies.created_at).
+pat_th = re.compile(
+    r"SELECT json_object\('count', count\(\*\), 'latest_at', \(\s*SELECT latest\.created_at FROM messages AS latest WHERE latest\.parent_id = messages\.id ORDER BY latest\.id DESC LIMIT 1\s*\)\) FROM messages AS replies WHERE replies\.parent_id = messages\.id"
+)
+s, nth = pat_th.subn(
+    "SELECT json_object('count', count(*), 'latest_at', max(replies.created_at)) FROM messages AS replies WHERE replies.parent_id = messages.id",
+    s,
+)
+applied.append(f"thread_latest_at={nth}")
 
 p.write_text(s)
 print("   blade patches:", ", ".join(applied))
