@@ -416,7 +416,7 @@ priv fn control_version_d1(db: worker.D1) -> u64 needs { worker.Host } fails { w
 /// transaction through this API, so v1 and v2 steps commit separately).
 priv fn migrate_d1(db: worker.D1, now_ms: u64) -> u64 needs { worker.Host } fails { worker.Error } {
     let from = control_version_d1(db)?
-    if from >= elmo.db.MIGRATION_0004_VERSION { return elmo.db.MIGRATION_0004_VERSION }
+    if from >= elmo.db.MIGRATION_0005_VERSION { return elmo.db.MIGRATION_0005_VERSION }
     if from == 0 {
         for stmt in elmo.db.migration_statements() {
             let _ = db.run(stmt, d1_no_params())?;
@@ -438,8 +438,13 @@ priv fn migrate_d1(db: worker.D1, now_ms: u64) -> u64 needs { worker.Host } fail
             let _ = db.run(stmt, d1_no_params())?;
         }
     }
-    let _ = db.run("INSERT INTO platform_settings(key, value_json, updated_at) VALUES(?, ?, ?) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at", [worker.Value.text(elmo.db.SCHEMA_VERSION_KEY), worker.Value.text("4"), d1_int(now_ms)])?;
-    elmo.db.MIGRATION_0004_VERSION
+    if from <= elmo.db.MIGRATION_0004_VERSION {
+        for stmt in elmo.db.migration_0005_statements() {
+            let _ = db.run(stmt, d1_no_params())?;
+        }
+    }
+    let _ = db.run("INSERT INTO platform_settings(key, value_json, updated_at) VALUES(?, ?, ?) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at", [worker.Value.text(elmo.db.SCHEMA_VERSION_KEY), worker.Value.text("5"), d1_int(now_ms)])?;
+    elmo.db.MIGRATION_0005_VERSION
 }
 
 priv fn seed_bootstrap_d1(db: worker.D1, now_ms: u64) needs { worker.Host } fails { worker.Error } {
@@ -1082,7 +1087,7 @@ pub fn main() needs { worker.Host } {
                 defer { let _ = std.sync.Mutex.into_inner(move artifact_idx) }
                 // `ProjectDbRecordOnly` keeps migration apply record-only here:
                 // project databases live behind `$D1` objects, not this binding.
-                provide { PersistD1(control), elmo.db.ProjectDbRecordOnly, WorkerOtpSender } {
+                provide { PersistD1(control), elmo.db.ProjectDbRecordOnly, elmo.artifacts.NoBlobStore, WorkerOtpSender } {
                     worker.run { mut w =>
                         w.fetch { req =>
                             serve_bxum_worker(req, { mut r =>
@@ -1101,7 +1106,7 @@ pub fn main() needs { worker.Host } {
                 defer { let _ = std.sync.Mutex.into_inner(move store) }
                 let artifact_idx = std.sync.Mutex.new(elmo.artifacts.ArtifactIndex.new())
                 defer { let _ = std.sync.Mutex.into_inner(move artifact_idx) }
-                provide { elmo.db.PersistNone, elmo.db.ProjectDbRecordOnly, WorkerOtpSender } {
+                provide { elmo.db.PersistNone, elmo.db.ProjectDbRecordOnly, elmo.artifacts.NoBlobStore, WorkerOtpSender } {
                     worker.run { mut w =>
                         w.fetch { req =>
                             serve_bxum_worker(req, { mut r =>

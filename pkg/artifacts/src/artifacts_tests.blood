@@ -90,3 +90,18 @@ test "events replay real phases per deployment status" {
     assert encoded.contains("\"phase\":\"live\"")
     assert encoded.contains("\"seq\":3")
 }
+
+test "FsBlobStore persists blobs and hydrate_blobs_fs reloads them verified" {
+    provide { std.sys.MemFs } {
+        let data = [104u8, 101, 108, 108, 111].to_vec()
+        let sha = elmo.auth.encode_hex_sha256(data.clone())
+        provide { FsBlobStore(".") } {
+            BlobStore.put_blob("sys-workers-prj_1", sha.clone(), data.view_of())?
+        }
+        let fresh = ArtifactIndex.new()
+        let loaded = fresh.hydrate_blobs_fs(".")
+        assert loaded == 1
+        assert fresh.has_blob("sys-workers-prj_1", sha.clone())
+        assert !fresh.has_blob("sys-assets-prj_1", sha)
+    }
+}

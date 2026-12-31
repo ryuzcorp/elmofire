@@ -7,6 +7,8 @@ test "repository creates projects and rejects duplicate slugs" {
         assert p is .Some
         let dup = try repo.create_project("org_1", "hello-void", "Duplicate", "usr_1", 1001)
         assert dup is .Err
+        let reserved = try repo.create_project("org_1", "api", "Shadow API", "usr_1", 1002)
+        assert reserved is .Err
         assert repo.find_project("hello-void") is .Some
     }
 }
@@ -26,14 +28,14 @@ test "repository records production deployment and updates active pointer" {
 test "migration runner creates all tables and is a no-op on second boot" {
     provide { std.sys.MemFs } {
         let first = migrate_sqlite("control.sqlite", 1000)?
-        assert first == MIGRATION_0004_VERSION
+        assert first == MIGRATION_0005_VERSION
         let second = migrate_sqlite("control.sqlite", 2000)?
-        assert second == MIGRATION_0004_VERSION
+        assert second == MIGRATION_0005_VERSION
         let db = bsqlite.Database.open_rw("control.sqlite")?
         defer bsqlite.Database.close(move db)
         let tables = db.query("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")?
         assert tables.len() > 20
-        for want in ["platform_settings", "plans", "users", "orgs", "projects", "deployments", "project_domains", "sessions", "control_invitations", "project_flags", "usage_rollups", "runtime_logs", "request_logs", "auth_codes", "auth_otps", "auth_enroll_grants", "auth_webauthn"] {
+        for want in ["platform_settings", "plans", "users", "orgs", "projects", "deployments", "project_domains", "sessions", "control_invitations", "project_flags", "usage_rollups", "runtime_logs", "request_logs", "auth_codes", "auth_otps", "auth_enroll_grants", "auth_webauthn", "auth_accounts", "auth_verifications"] {
             let found = db.query_params("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?", [bsqlite.OwnedVal.text(want)])?
             assert !found.is_empty()
         }
@@ -473,5 +475,83 @@ test "persist_auth_state_sqlite removes deleted passkeys across reload" {
         let loaded2 = load_auth_state_sqlite("passkeys.sqlite", 3000)?
         assert loaded2.passkeys.len() == 1
         assert loaded2.passkeys[0].credentialId == "cred_2"
+    }
+}
+
+test "SqliteAuthAdapter satisfies bxum.auth.Adapter across all tables" {
+    provide { std.sys.MemFs } {
+        let _ = migrate_sqlite("adapter.sqlite", 1000)?
+        provide { SqliteAuthAdapter("adapter.sqlite") } {
+            let user = bxum.auth.Adapter.create_user(bxum.auth.User {
+                id: "u_1",
+                name: "Ada",
+                email: "ada@elmofire.com",
+                emailVerified: true,
+                role: "owner",
+                createdAtMs: 1000,
+                updatedAtMs: 1000,
+            })?
+            assert bxum.auth.Adapter.find_user_by_email("ADA@ELMOFIRE.COM")? is .Some(u) && u.id == user.id
+
+            let _ = bxum.auth.Adapter.create_session(bxum.auth.Session {
+                id: "s_1",
+                userId: "u_1",
+                tokenHash: "hash_1",
+                expiresAtMs: 5000,
+                mfaVerified: true,
+                createdAtMs: 1000,
+                updatedAtMs: 1000,
+            })?
+            assert bxum.auth.Adapter.find_session_by_token_hash("hash_1")? is .Some(s) && s.is_active(2000)
+            assert bxum.auth.Adapter.revoke_user_sessions("u_1", 2500)? == 1
+            assert bxum.auth.Adapter.find_session_by_token_hash("hash_1")? is .Some(s) && !s.is_active(2500)
+            assert bxum.auth.Adapter.delete_expired_sessions(2500)? == 1
+
+            let _ = bxum.auth.Adapter.upsert_account(bxum.auth.Account {
+                id: "a_1",
+                userId: "u_1",
+                accountId: "gh_42",
+                providerId: "github",
+                scope: "read:user",
+                createdAtMs: 1000,
+                updatedAtMs: 1000,
+            })?
+            assert bxum.auth.Adapter.find_account("github", "gh_42")? is .Some(a) && a.userId == "u_1"
+            assert bxum.auth.Adapter.list_user_accounts("u_1")?.len() == 1
+            bxum.auth.Adapter.delete_account("github", "gh_42")?
+            assert bxum.auth.Adapter.find_account("github", "gh_42")? is .None
+
+            let _ = bxum.auth.Adapter.upsert_verification(bxum.auth.Verification {
+                id: "v_1",
+                identifier: "otp:ada@elmofire.com",
+                value: "hashed_code",
+                expiresAtMs: 2000,
+                createdAtMs: 1000,
+                updatedAtMs: 1000,
+            })?
+            assert bxum.auth.Adapter.find_verification("otp:ada@elmofire.com")? is .Some(v) && v.is_live(1500)
+            assert bxum.auth.Adapter.delete_expired_verifications(3000)? == 1
+
+            let qx: Vec<u8> = []
+            let qy: Vec<u8> = []
+            for _ in 0..32 {
+                qx.push(7u8)
+                qy.push(8u8)
+            }
+            let _ = bxum.auth.Adapter.create_passkey(bxum.auth.Passkey {
+                id: "pk_a",
+                userId: "u_1",
+                credentialId: "cred_a",
+                publicKeyX: qx,
+                publicKeyY: qy,
+                signCount: 1,
+                name: "Laptop",
+                createdAtMs: 1000,
+            })?
+            bxum.auth.Adapter.update_passkey_sign_count("cred_a", 5, 2000)?
+            assert bxum.auth.Adapter.find_passkey_by_credential_id("cred_a")? is .Some(pk) && pk.signCount == 5
+            bxum.auth.Adapter.delete_passkey("u_1", "cred_a")?
+            assert bxum.auth.Adapter.list_user_passkeys("u_1")?.is_empty()
+        }
     }
 }

@@ -10,6 +10,17 @@ test "slug validation enforces lowercase DNS-safe labels" {
     assert !is_valid_slug("bad_underscore")
 }
 
+test "reserved slugs block system hostnames" {
+    assert is_reserved_slug("api")
+    assert is_reserved_slug("SSH")
+    assert is_reserved_slug("www")
+    assert is_reserved_slug("mail")
+    assert is_reserved_slug("cf-bounce")
+    assert is_reserved_slug("elmofire")
+    assert !is_reserved_slug("my-app")
+    assert !is_reserved_slug("api-demo")
+}
+
 test "sha256 validation checks 64 lowercase hex digits" {
     assert is_valid_sha256("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
     assert !is_valid_sha256("e3b0c442")

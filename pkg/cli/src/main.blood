@@ -64,11 +64,25 @@ layer CloudflareEmailSender(account_id: str, token: str, from_addr: str, mail_di
     }
 }
 
-priv fn tenant_host_guard(mut req: bxum.Request, app_domain: str, store: view std.sync.Mutex<elmo.db.Repository>) -> Result<(), bxum.Response> {
+priv fn host_of_url(url: str) -> str {
+    let trimmed = url.trim()
+    let after = match try trimmed.find("://") {
+        .Ok(i) => trimmed[i + 3..trimmed.len()].clone(),
+        .Err(_) => trimmed,
+    }
+    let end = match try after.find("/") {
+        .Ok(i) => i,
+        .Err(_) => after.len(),
+    }
+    elmo.edge.normalize_host(after[0..end].clone())
+}
+
+priv fn tenant_host_guard(mut req: bxum.Request, api_url: str, app_domain: str, store: view std.sync.Mutex<elmo.db.Repository>) -> Result<(), bxum.Response> {
     let .Some(raw_host) = req.headers.get("host") else { return .Ok(()) }
     let norm = elmo.edge.normalize_host(raw_host.clone())
     let base = elmo.edge.normalize_host(app_domain.clone())
-    if !norm.ends_with(".${base}") {
+    let api_host = host_of_url(api_url)
+    if norm == api_host || norm == base || !norm.ends_with(".${base}") {
         return .Ok(())
     }
     let slug = match elmo.edge.classify_host(raw_host.clone(), app_domain) {
@@ -83,6 +97,15 @@ priv fn tenant_host_guard(mut req: bxum.Request, app_domain: str, store: view st
             res.status = .NotFound
             return .Err(res)
         },
+    }
+    if elmo.core.is_reserved_slug(slug.clone()) {
+        let body = std.json.encode(elmo.core.ErrorBody {
+            error: "not_found",
+            message: "Hostname '${norm}' is reserved for system use.",
+        })
+        let res = bxum.Response.of(std.bytes.of_str(body), "application/json")
+        res.status = .NotFound
+        return .Err(res)
     }
     let found = store.with { mut s => s.find_project(slug.clone()) }
     match found {
@@ -183,8 +206,18 @@ pub fn main() needs { bxum.server.Peers, std.sys.Clock } fails { bxum.server.Ser
         }
         let store = std.sync.Mutex.new(repo)
         defer { let _ = std.sync.Mutex.into_inner(move store) }
+        let artifacts_dir = std.path.join(data_dir.clone(), "artifacts")
+        try {
+            let _ = std.sys.Process.run(std.sys.argv_command(["install", "-d", "-m", "750", artifacts_dir.clone()]))?
+        } catch {
+            _ => std.sys.Stdio.eprintln("elmofire: WARNING: failed to create ${artifacts_dir}"),
+        }
         let artifact_idx = std.sync.Mutex.new(elmo.artifacts.ArtifactIndex.new())
         defer { let _ = std.sync.Mutex.into_inner(move artifact_idx) }
+        let hydrated_blobs = artifact_idx.with { mut idx => idx.hydrate_blobs_fs(artifacts_dir.clone()) }
+        if hydrated_blobs > 0 {
+            std.sys.Stdio.write_out("elmofire: hydrated ${hydrated_blobs} artifact blob(s) from ${artifacts_dir}\n")?
+        }
 
         let auth_cfg = elmo.api.AuthConfig {
             smtpHost: std.sys.Env.var("ELMO_SMTP_HOST") ?? "",
@@ -255,12 +288,12 @@ pub fn main() needs { bxum.server.Peers, std.sys.Clock } fails { bxum.server.Ser
         // Project migrations execute for real here: `ProjectDbSqlite` runs
         // each migration against `<data_dir>/<physical_id>.sqlite`
         // transactionally (SPEC §7.5).
-        provide { elmo.db.PersistSqlite(db_path), elmo.db.ProjectDbSqlite(data_dir) } {
+        provide { elmo.db.PersistSqlite(db_path), elmo.db.ProjectDbSqlite(data_dir), elmo.artifacts.FsBlobStore(artifacts_dir) } {
             std.sys.Stdio.write_out("elmofire v${elmo.core.PLATFORM_VERSION} listening on http://127.0.0.1:$port (VOID_API_URL=${platform.api_url})\n")?
             if use_cf_email {
                 provide { CloudflareEmailSender(cf_account, cf_email_token, email_from, mail_dir) } {
                     bxum.server.serve(port, { mut r =>
-                        r.map_request({ mut req => tenant_host_guard(mut req, platform.app_domain.clone(), store) }) { mut r =>
+                        r.map_request({ mut req => tenant_host_guard(mut req, platform.api_url.clone(), platform.app_domain.clone(), store) }) { mut r =>
                             r.map_response({ mut res =>
                                 if res.headers.get("cache-control") is .None {
                                     let ct = res.headers.get("content-type") ?? ""
@@ -284,7 +317,7 @@ pub fn main() needs { bxum.server.Peers, std.sys.Clock } fails { bxum.server.Ser
             } else {
                 provide { elmo.api.LogOtpSender } {
                     bxum.server.serve(port, { mut r =>
-                        r.map_request({ mut req => tenant_host_guard(mut req, platform.app_domain.clone(), store) }) { mut r =>
+                        r.map_request({ mut req => tenant_host_guard(mut req, platform.api_url.clone(), platform.app_domain.clone(), store) }) { mut r =>
                             r.map_response({ mut res =>
                                 if res.headers.get("cache-control") is .None {
                                     let ct = res.headers.get("content-type") ?? ""

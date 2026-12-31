@@ -312,3 +312,67 @@ pub fn phases_for_status(status: str) -> Vec<str> {
 pub fn deploy_event(deployment_id: str, phase: str, seq: u64) -> DeployEvent {
     DeployEvent { deploymentId: deployment_id.clone(), phase: phase.clone(), seq }
 }
+
+/// Optional durable blob persistence backend for `ArtifactIndex`. The default
+/// layer is memory-only; `elmo.cli` provides `FsBlobStore` so uploaded blobs
+/// survive restarts.
+pub shareable service BlobStore default NoBlobStore {
+    fn put_blob(ns: str, sha256: str, data: [u8]) fails { elmo.core.ApiError }
+}
+
+pub layer NoBlobStore: BlobStore {
+    fn put_blob(ns: str, sha256: str, data: [u8]) fails { elmo.core.ApiError } {
+        let _ = ns
+        let _ = sha256
+        let _ = data
+    }
+}
+
+/// Encodes `(ns, sha256)` into a flat filename (`<ns>__<sha256>`).
+pub fn blob_filename(ns: str, sha256: str) -> str {
+    "${ns}__${sha256}"
+}
+
+/// Filesystem-backed `BlobStore` writing verified blobs to `<dir>/<ns>__<sha256>`.
+pub layer FsBlobStore(dir: str): BlobStore needs { std.sys.Fs } {
+    fn put_blob(ns: str, sha256: str, data: [u8]) fails { elmo.core.ApiError } {
+        if artifact.validate_namespace(ns) is .Some(reason) {
+            fail elmo.core.ApiError.new(.InvalidRequest, "Invalid artifact namespace: ${reason}")
+        }
+        if !elmo.core.is_valid_sha256(sha256) {
+            fail elmo.core.ApiError.new(.InvalidRequest, "Invalid blob sha256 '${sha256}'")
+        }
+        let target = std.path.join(dir.clone(), blob_filename(ns, sha256))
+        match try std.sys.Fs.write(target, data.to_vec()) {
+            .Ok(_) => (),
+            .Err(_) => fail elmo.core.ApiError.new(.InternalError, "Failed to persist artifact blob '${sha256}'."),
+        }
+    }
+}
+
+/// Reloads every persisted `<ns>__<sha256>` blob file in `dir` into `idx`,
+/// re-verifying its SHA-256 digest via `ingest_blob`.
+pub fn ArtifactIndex.hydrate_blobs_fs(mut idx: ArtifactIndex, dir: str) -> u64 needs { std.sys.Fs } {
+    let entries = (try std.sys.Fs.list(dir.clone())).ok() ?? []
+    let loaded: u64 = 0
+    for entry in entries {
+        let name = entry.name.clone()
+        let sep = match try name.find("__") {
+            .Ok(i) => i,
+            .Err(_) => continue,
+        }
+        let ns = name[0..sep].clone()
+        let sha = name[sep + 2..name.len()].clone()
+        if !elmo.core.is_valid_sha256(sha) { continue }
+        let full = std.path.join(dir.clone(), name)
+        let bytes = match try std.sys.Fs.read(full) {
+            .Ok(b) => b,
+            .Err(_) => continue,
+        }
+        match try idx.ingest_blob(ns, sha, bytes) {
+            .Ok(_) => { loaded += 1 },
+            .Err(_) => continue,
+        }
+    }
+    loaded
+}

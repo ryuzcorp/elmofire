@@ -269,6 +269,23 @@ pub fn is_valid_slug(slug: str) -> bool {
     true
 }
 
+/// System/infrastructure hostnames reserved under `*.<app_domain>` so tenant
+/// projects cannot shadow control-plane, mail, DNS, or brand subdomains.
+pub fn is_reserved_slug(slug: str) -> bool {
+    let s = std.text.lower(slug.trim())
+    match s {
+        "api" | "ssh" | "mail" | "www" | "admin" | "auth" | "account"
+        | "app" | "apps" | "blog" | "cdn" | "cf-bounce" | "dashboard"
+        | "dmarc" | "docs" | "domainkey" | "edge" | "elmo" | "elmofire"
+        | "email" | "ftp" | "git" | "health" | "help" | "imap"
+        | "internal" | "localhost" | "mx" | "ns" | "ns1" | "ns2"
+        | "oauth" | "platform" | "pop" | "proxy" | "root" | "smtp"
+        | "static" | "status" | "support" | "system" | "void"
+        | "webhooks" | "ws" => true,
+        _ => false,
+    }
+}
+
 /// Validates a 64-character lowercase hex SHA-256 digest.
 pub fn is_valid_sha256(digest: str) -> bool {
     if digest.len() != 64 { return false }

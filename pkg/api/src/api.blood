@@ -2999,7 +2999,7 @@ pub fn routes(
     auth_cfg: AuthConfig,
     aux: std.sync.Mutex<ControlAux>,
     authn: std.sync.Mutex<elmo.auth.AuthStore>,
-) needs { bxum.inertia.Rendering, elmo.db.Persister, elmo.db.ProjectDb, OtpSender, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+) needs { bxum.inertia.Rendering, elmo.artifacts.BlobStore, elmo.db.Persister, elmo.db.ProjectDb, OtpSender, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
     // NOTE: `aux`/`authn` are entrypoint-owned (like `store`): `routes`
     // returns right after registering handlers while the server keeps
     // using them, so shutdown `into_inner` lives in worker/CLI `main`.
@@ -5378,6 +5378,11 @@ pub fn routes(
                 .Ok(record) => {
                     store.with { mut s =>
                         let _ = s.known_blobs.insert(record.sha256.clone())
+                    }
+                    let persisted_blob = try elmo.artifacts.BlobStore.put_blob(ns.clone(), record.sha256.clone(), record.data.view_of())
+                    match persisted_blob {
+                        .Err(_) => return .Ok(bxum.StatusCode.InternalServerError),
+                        .Ok(_) => (),
                     }
                     match try elmo.db.Persister.persist_blobs([record.sha256.clone()], now_ms()) {
                         .Ok(_) => bxum.StatusCode.NoContent,

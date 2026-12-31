@@ -1,0 +1,435 @@
+/// Full `bxum.auth.Adapter` implementation backed by control SQLite
+/// (`users`, `sessions`, `passkey_credentials`, `auth_accounts`, `auth_verifications`).
+/// Passwords are never stored or accepted anywhere.
+namespace elmo.db
+
+priv fn auth_err(e: bsqlite.Error) -> bxum.auth.Error {
+    bxum.auth.Error.internal("auth database error: ${bsqlite.error_text(e)}")
+}
+
+priv fn opt_i64_val(v: Option<u64>) -> bsqlite.OwnedVal {
+    match v {
+        .Some(n) => bsqlite.OwnedVal.Int(n.to_i64()),
+        .None => bsqlite.OwnedVal.Null,
+    }
+}
+
+priv fn opt_u64_col(rows: bsqlite.RowSet, row: u64, col: u64) -> Option<u64> fails { bsqlite.Error } {
+    let raw = cell_u64(rows, row, col)?
+    if raw == 0 { .None } else { .Some(raw) }
+}
+
+priv fn row_to_user(rows: bsqlite.RowSet, i: u64) -> bxum.auth.User fails { bsqlite.Error } {
+    let created = cell_u64(rows, i, 5)?
+    bxum.auth.User {
+        id: cell_text(rows, i, 0)?,
+        email: cell_text(rows, i, 1)?,
+        emailVerified: cell_u64(rows, i, 2)? > 0,
+        name: cell_text(rows, i, 3)?,
+        role: cell_text(rows, i, 4)?,
+        createdAtMs: created,
+        updatedAtMs: created,
+    }
+}
+
+priv fn row_to_session(rows: bsqlite.RowSet, i: u64) -> bxum.auth.Session fails { bsqlite.Error } {
+    let created = cell_u64(rows, i, 8)?
+    bxum.auth.Session {
+        id: cell_text(rows, i, 0)?,
+        userId: cell_text(rows, i, 1)?,
+        tokenHash: cell_text(rows, i, 2)?,
+        mfaVerified: cell_u64(rows, i, 3)? > 0,
+        ipAddress: cell_text(rows, i, 4)?,
+        userAgent: cell_text(rows, i, 5)?,
+        expiresAtMs: cell_u64(rows, i, 6)?,
+        revokedAtMs: opt_u64_col(rows, i, 7)?,
+        createdAtMs: created,
+        updatedAtMs: created,
+    }
+}
+
+priv fn row_to_account(rows: bsqlite.RowSet, i: u64) -> bxum.auth.Account fails { bsqlite.Error } {
+    bxum.auth.Account {
+        id: cell_text(rows, i, 0)?,
+        userId: cell_text(rows, i, 1)?,
+        accountId: cell_text(rows, i, 2)?,
+        providerId: cell_text(rows, i, 3)?,
+        accessToken: cell_text(rows, i, 4)?,
+        refreshToken: cell_text(rows, i, 5)?,
+        idToken: cell_text(rows, i, 6)?,
+        accessTokenExpiresAtMs: opt_u64_col(rows, i, 7)?,
+        refreshTokenExpiresAtMs: opt_u64_col(rows, i, 8)?,
+        scope: cell_text(rows, i, 9)?,
+        createdAtMs: cell_u64(rows, i, 10)?,
+        updatedAtMs: cell_u64(rows, i, 11)?,
+    }
+}
+
+priv fn row_to_verification(rows: bsqlite.RowSet, i: u64) -> bxum.auth.Verification fails { bsqlite.Error } {
+    bxum.auth.Verification {
+        id: cell_text(rows, i, 0)?,
+        identifier: cell_text(rows, i, 1)?,
+        value: cell_text(rows, i, 2)?,
+        expiresAtMs: cell_u64(rows, i, 3)?,
+        attempts: cell_u64(rows, i, 4)?,
+        used: cell_u64(rows, i, 5)? > 0,
+        createdAtMs: cell_u64(rows, i, 6)?,
+        updatedAtMs: cell_u64(rows, i, 7)?,
+    }
+}
+
+priv fn row_to_passkey(rows: bsqlite.RowSet, i: u64) -> Option<bxum.auth.Passkey> fails { bsqlite.Error } {
+    let qx = bxum.auth.hex_decode(cell_text(rows, i, 3)?) ?? []
+    let qy = bxum.auth.hex_decode(cell_text(rows, i, 4)?) ?? []
+    if qx.len() != 32 || qy.len() != 32 { return .None }
+    .Some(bxum.auth.Passkey {
+        id: cell_text(rows, i, 0)?,
+        userId: cell_text(rows, i, 1)?,
+        credentialId: cell_text(rows, i, 2)?,
+        publicKeyX: qx,
+        publicKeyY: qy,
+        signCount: cell_u64(rows, i, 5)?,
+        name: cell_text(rows, i, 6)?,
+        createdAtMs: cell_u64(rows, i, 7)?,
+        lastUsedAtMs: opt_u64_col(rows, i, 8)?,
+    })
+}
+
+/// SQLite-backed `bxum.auth.Adapter` using WAL + `busy_timeout=5000`.
+pub layer SqliteAuthAdapter(path: str): bxum.auth.Adapter needs { std.sys.Fs } {
+    fn find_user_by_id(id: str) -> Option<bxum.auth.User> fails { bxum.auth.Error } {
+        try {
+            let db = bsqlite.Database.open(path.clone())?
+            defer bsqlite.Database.close(move db)
+            let rows = db.query_params("SELECT id, email, COALESCE(email_verified_at, 0), display_name, role, created_at FROM users WHERE id = ?", [bsqlite.OwnedVal.text(id)])?
+            if rows.is_empty() { return .None }
+            .Some(row_to_user(rows, 0)?)
+        } catch {
+            e => fail auth_err(e),
+        }
+    }
+
+    fn find_user_by_email(email: str) -> Option<bxum.auth.User> fails { bxum.auth.Error } {
+        try {
+            let db = bsqlite.Database.open(path.clone())?
+            defer bsqlite.Database.close(move db)
+            let rows = db.query_params("SELECT id, email, COALESCE(email_verified_at, 0), display_name, role, created_at FROM users WHERE lower(email) = lower(?)", [bsqlite.OwnedVal.text(email.trim())])?
+            if rows.is_empty() { return .None }
+            .Some(row_to_user(rows, 0)?)
+        } catch {
+            e => fail auth_err(e),
+        }
+    }
+
+    fn create_user(user: bxum.auth.User) -> bxum.auth.User fails { bxum.auth.Error } {
+        try {
+            let db = open_rw_wal(path.clone())?
+            defer bsqlite.Database.close(move db)
+            let verified = if user.emailVerified { bsqlite.OwnedVal.Int(user.createdAtMs.to_i64()) } else { bsqlite.OwnedVal.Null }
+            let _ = db.exec_params("INSERT INTO users(id, email, email_verified_at, display_name, role, created_at) VALUES(?, ?, ?, ?, ?, ?)", [
+                bsqlite.OwnedVal.text(user.id.clone()),
+                bsqlite.OwnedVal.text(user.email.trim()),
+                verified,
+                bsqlite.OwnedVal.text(user.name.clone()),
+                bsqlite.OwnedVal.text(user.role.clone()),
+                bsqlite.OwnedVal.Int(user.createdAtMs.to_i64()),
+            ])?
+            user.clone()
+        } catch {
+            bsqlite.Error.Constraint => fail bxum.auth.Error.conflict("A user with this email already exists."),
+            e => fail auth_err(e),
+        }
+    }
+
+    fn update_user(user: bxum.auth.User) -> bxum.auth.User fails { bxum.auth.Error } {
+        try {
+            let db = open_rw_wal(path.clone())?
+            defer bsqlite.Database.close(move db)
+            let verified = if user.emailVerified { bsqlite.OwnedVal.Int(user.updatedAtMs.to_i64()) } else { bsqlite.OwnedVal.Null }
+            let _ = db.exec_params("UPDATE users SET email = ?, email_verified_at = ?, display_name = ?, role = ? WHERE id = ?", [
+                bsqlite.OwnedVal.text(user.email.trim()),
+                verified,
+                bsqlite.OwnedVal.text(user.name.clone()),
+                bsqlite.OwnedVal.text(user.role.clone()),
+                bsqlite.OwnedVal.text(user.id.clone()),
+            ])?
+            user.clone()
+        } catch {
+            e => fail auth_err(e),
+        }
+    }
+
+    fn find_session_by_token_hash(token_hash: str) -> Option<bxum.auth.Session> fails { bxum.auth.Error } {
+        try {
+            let db = bsqlite.Database.open(path.clone())?
+            defer bsqlite.Database.close(move db)
+            let rows = db.query_params("SELECT id, user_id, token_hash, COALESCE(passkey_verified_at, 0), COALESCE(ip, ''), COALESCE(user_agent, ''), expires_at, COALESCE(revoked_at, 0), created_at FROM sessions WHERE token_hash = ?", [bsqlite.OwnedVal.text(token_hash)])?
+            if rows.is_empty() { return .None }
+            .Some(row_to_session(rows, 0)?)
+        } catch {
+            e => fail auth_err(e),
+        }
+    }
+
+    fn create_session(session: bxum.auth.Session) -> bxum.auth.Session fails { bxum.auth.Error } {
+        try {
+            let db = open_rw_wal(path.clone())?
+            defer bsqlite.Database.close(move db)
+            let verified_at = if session.mfaVerified { bsqlite.OwnedVal.Int(session.createdAtMs.to_i64()) } else { bsqlite.OwnedVal.Null }
+            let _ = db.exec_params("INSERT INTO sessions(id, user_id, token_hash, passkey_verified_at, ip, user_agent, expires_at, revoked_at, created_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)", [
+                bsqlite.OwnedVal.text(session.id.clone()),
+                bsqlite.OwnedVal.text(session.userId.clone()),
+                bsqlite.OwnedVal.text(session.tokenHash.clone()),
+                verified_at,
+                bsqlite.OwnedVal.text(session.ipAddress.clone()),
+                bsqlite.OwnedVal.text(session.userAgent.clone()),
+                bsqlite.OwnedVal.Int(session.expiresAtMs.to_i64()),
+                opt_i64_val(session.revokedAtMs.clone()),
+                bsqlite.OwnedVal.Int(session.createdAtMs.to_i64()),
+            ])?
+            session.clone()
+        } catch {
+            e => fail auth_err(e),
+        }
+    }
+
+    fn revoke_session_by_token_hash(token_hash: str, revoked_at_ms: u64) fails { bxum.auth.Error } {
+        try {
+            let db = open_rw_wal(path.clone())?
+            defer bsqlite.Database.close(move db)
+            let _ = db.exec_params("UPDATE sessions SET revoked_at = ? WHERE token_hash = ? AND revoked_at IS NULL", [
+                bsqlite.OwnedVal.Int(revoked_at_ms.to_i64()),
+                bsqlite.OwnedVal.text(token_hash),
+            ])?
+        } catch {
+            e => fail auth_err(e),
+        }
+    }
+
+    fn revoke_user_sessions(user_id: str, revoked_at_ms: u64) -> u64 fails { bxum.auth.Error } {
+        try {
+            let db = open_rw_wal(path.clone())?
+            defer bsqlite.Database.close(move db)
+            let before = db.query_params("SELECT COUNT(*) FROM sessions WHERE user_id = ? AND revoked_at IS NULL", [bsqlite.OwnedVal.text(user_id.clone())])?
+            let count = if before.is_empty() { 0u64 } else { cell_u64(before, 0, 0)? }
+            let _ = db.exec_params("UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL", [
+                bsqlite.OwnedVal.Int(revoked_at_ms.to_i64()),
+                bsqlite.OwnedVal.text(user_id),
+            ])?
+            count
+        } catch {
+            e => fail auth_err(e),
+        }
+    }
+
+    fn delete_expired_sessions(now_ms: u64) -> u64 fails { bxum.auth.Error } {
+        try {
+            let db = open_rw_wal(path.clone())?
+            defer bsqlite.Database.close(move db)
+            let before = db.query_params("SELECT COUNT(*) FROM sessions WHERE revoked_at IS NOT NULL OR expires_at < ?", [bsqlite.OwnedVal.Int(now_ms.to_i64())])?
+            let count = if before.is_empty() { 0u64 } else { cell_u64(before, 0, 0)? }
+            let _ = db.exec_params("DELETE FROM sessions WHERE revoked_at IS NOT NULL OR expires_at < ?", [bsqlite.OwnedVal.Int(now_ms.to_i64())])?
+            count
+        } catch {
+            e => fail auth_err(e),
+        }
+    }
+
+    fn find_account(provider_id: str, account_id: str) -> Option<bxum.auth.Account> fails { bxum.auth.Error } {
+        try {
+            let db = bsqlite.Database.open(path.clone())?
+            defer bsqlite.Database.close(move db)
+            let rows = db.query_params("SELECT id, user_id, account_id, provider_id, access_token, refresh_token, id_token, COALESCE(access_token_expires_at, 0), COALESCE(refresh_token_expires_at, 0), scope, created_at, updated_at FROM auth_accounts WHERE provider_id = ? AND account_id = ?", [
+                bsqlite.OwnedVal.text(provider_id),
+                bsqlite.OwnedVal.text(account_id),
+            ])?
+            if rows.is_empty() { return .None }
+            .Some(row_to_account(rows, 0)?)
+        } catch {
+            e => fail auth_err(e),
+        }
+    }
+
+    fn list_user_accounts(user_id: str) -> Vec<bxum.auth.Account> fails { bxum.auth.Error } {
+        try {
+            let db = bsqlite.Database.open(path.clone())?
+            defer bsqlite.Database.close(move db)
+            let rows = db.query_params("SELECT id, user_id, account_id, provider_id, access_token, refresh_token, id_token, COALESCE(access_token_expires_at, 0), COALESCE(refresh_token_expires_at, 0), scope, created_at, updated_at FROM auth_accounts WHERE user_id = ?", [bsqlite.OwnedVal.text(user_id)])?
+            let out: Vec<bxum.auth.Account> = []
+            for i in 0..rows.len() { out.push(row_to_account(rows, i)?) }
+            out
+        } catch {
+            e => fail auth_err(e),
+        }
+    }
+
+    fn upsert_account(account: bxum.auth.Account) -> bxum.auth.Account fails { bxum.auth.Error } {
+        try {
+            let db = open_rw_wal(path.clone())?
+            defer bsqlite.Database.close(move db)
+            let _ = db.exec_params("INSERT INTO auth_accounts(id, user_id, account_id, provider_id, access_token, refresh_token, id_token, access_token_expires_at, refresh_token_expires_at, scope, created_at, updated_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(provider_id, account_id) DO UPDATE SET access_token = excluded.access_token, refresh_token = excluded.refresh_token, id_token = excluded.id_token, access_token_expires_at = excluded.access_token_expires_at, refresh_token_expires_at = excluded.refresh_token_expires_at, scope = excluded.scope, updated_at = excluded.updated_at", [
+                bsqlite.OwnedVal.text(account.id.clone()),
+                bsqlite.OwnedVal.text(account.userId.clone()),
+                bsqlite.OwnedVal.text(account.accountId.clone()),
+                bsqlite.OwnedVal.text(account.providerId.clone()),
+                bsqlite.OwnedVal.text(account.accessToken.clone()),
+                bsqlite.OwnedVal.text(account.refreshToken.clone()),
+                bsqlite.OwnedVal.text(account.idToken.clone()),
+                opt_i64_val(account.accessTokenExpiresAtMs.clone()),
+                opt_i64_val(account.refreshTokenExpiresAtMs.clone()),
+                bsqlite.OwnedVal.text(account.scope.clone()),
+                bsqlite.OwnedVal.Int(account.createdAtMs.to_i64()),
+                bsqlite.OwnedVal.Int(account.updatedAtMs.to_i64()),
+            ])?
+            account.clone()
+        } catch {
+            e => fail auth_err(e),
+        }
+    }
+
+    fn delete_account(provider_id: str, account_id: str) fails { bxum.auth.Error } {
+        try {
+            let db = open_rw_wal(path.clone())?
+            defer bsqlite.Database.close(move db)
+            let _ = db.exec_params("DELETE FROM auth_accounts WHERE provider_id = ? AND account_id = ?", [
+                bsqlite.OwnedVal.text(provider_id),
+                bsqlite.OwnedVal.text(account_id),
+            ])?
+        } catch {
+            e => fail auth_err(e),
+        }
+    }
+
+    fn find_verification(identifier: str) -> Option<bxum.auth.Verification> fails { bxum.auth.Error } {
+        try {
+            let db = bsqlite.Database.open(path.clone())?
+            defer bsqlite.Database.close(move db)
+            let rows = db.query_params("SELECT id, identifier, value, expires_at, attempts, used, created_at, updated_at FROM auth_verifications WHERE identifier = ?", [bsqlite.OwnedVal.text(identifier)])?
+            if rows.is_empty() { return .None }
+            .Some(row_to_verification(rows, 0)?)
+        } catch {
+            e => fail auth_err(e),
+        }
+    }
+
+    fn upsert_verification(verification: bxum.auth.Verification) -> bxum.auth.Verification fails { bxum.auth.Error } {
+        try {
+            let db = open_rw_wal(path.clone())?
+            defer bsqlite.Database.close(move db)
+            let _ = db.exec_params("INSERT INTO auth_verifications(id, identifier, value, expires_at, attempts, used, created_at, updated_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(identifier) DO UPDATE SET value = excluded.value, expires_at = excluded.expires_at, attempts = excluded.attempts, used = excluded.used, updated_at = excluded.updated_at", [
+                bsqlite.OwnedVal.text(verification.id.clone()),
+                bsqlite.OwnedVal.text(verification.identifier.clone()),
+                bsqlite.OwnedVal.text(verification.value.clone()),
+                bsqlite.OwnedVal.Int(verification.expiresAtMs.to_i64()),
+                bsqlite.OwnedVal.Int(verification.attempts.to_i64()),
+                bsqlite.OwnedVal.Int(if verification.used { 1i64 } else { 0i64 }),
+                bsqlite.OwnedVal.Int(verification.createdAtMs.to_i64()),
+                bsqlite.OwnedVal.Int(verification.updatedAtMs.to_i64()),
+            ])?
+            verification.clone()
+        } catch {
+            e => fail auth_err(e),
+        }
+    }
+
+    fn delete_verification(identifier: str) fails { bxum.auth.Error } {
+        try {
+            let db = open_rw_wal(path.clone())?
+            defer bsqlite.Database.close(move db)
+            let _ = db.exec_params("DELETE FROM auth_verifications WHERE identifier = ?", [bsqlite.OwnedVal.text(identifier)])?
+        } catch {
+            e => fail auth_err(e),
+        }
+    }
+
+    fn delete_expired_verifications(now_ms: u64) -> u64 fails { bxum.auth.Error } {
+        try {
+            let db = open_rw_wal(path.clone())?
+            defer bsqlite.Database.close(move db)
+            let before = db.query_params("SELECT COUNT(*) FROM auth_verifications WHERE used = 1 OR expires_at < ?", [bsqlite.OwnedVal.Int(now_ms.to_i64())])?
+            let count = if before.is_empty() { 0u64 } else { cell_u64(before, 0, 0)? }
+            let _ = db.exec_params("DELETE FROM auth_verifications WHERE used = 1 OR expires_at < ?", [bsqlite.OwnedVal.Int(now_ms.to_i64())])?
+            count
+        } catch {
+            e => fail auth_err(e),
+        }
+    }
+
+    fn find_passkey_by_credential_id(credential_id: str) -> Option<bxum.auth.Passkey> fails { bxum.auth.Error } {
+        try {
+            let db = bsqlite.Database.open(path.clone())?
+            defer bsqlite.Database.close(move db)
+            let rows = db.query_params("SELECT id, user_id, credential_id_b64u, public_key_qx_hex, public_key_qy_hex, sign_count, label, created_at, COALESCE(last_used_at, 0) FROM passkey_credentials WHERE credential_id_b64u = ?", [bsqlite.OwnedVal.text(credential_id)])?
+            if rows.is_empty() { return .None }
+            row_to_passkey(rows, 0)?
+        } catch {
+            e => fail auth_err(e),
+        }
+    }
+
+    fn list_user_passkeys(user_id: str) -> Vec<bxum.auth.Passkey> fails { bxum.auth.Error } {
+        try {
+            let db = bsqlite.Database.open(path.clone())?
+            defer bsqlite.Database.close(move db)
+            let rows = db.query_params("SELECT id, user_id, credential_id_b64u, public_key_qx_hex, public_key_qy_hex, sign_count, label, created_at, COALESCE(last_used_at, 0) FROM passkey_credentials WHERE user_id = ?", [bsqlite.OwnedVal.text(user_id)])?
+            let out: Vec<bxum.auth.Passkey> = []
+            for i in 0..rows.len() {
+                if row_to_passkey(rows, i)? is .Some(pk) {
+                    out.push(pk)
+                }
+            }
+            out
+        } catch {
+            e => fail auth_err(e),
+        }
+    }
+
+    fn create_passkey(passkey: bxum.auth.Passkey) -> bxum.auth.Passkey fails { bxum.auth.Error } {
+        try {
+            let db = open_rw_wal(path.clone())?
+            defer bsqlite.Database.close(move db)
+            let _ = db.exec_params("INSERT INTO passkey_credentials(id, user_id, credential_id_b64u, public_key_qx_hex, public_key_qy_hex, alg, sign_count, transports_json, label, created_at, last_used_at) VALUES(?, ?, ?, ?, ?, -7, ?, '[]', ?, ?, ?)", [
+                bsqlite.OwnedVal.text(passkey.id.clone()),
+                bsqlite.OwnedVal.text(passkey.userId.clone()),
+                bsqlite.OwnedVal.text(passkey.credentialId.clone()),
+                bsqlite.OwnedVal.text(bxum.auth.hex_encode(passkey.publicKeyX.view_of())),
+                bsqlite.OwnedVal.text(bxum.auth.hex_encode(passkey.publicKeyY.view_of())),
+                bsqlite.OwnedVal.Int(passkey.signCount.to_i64()),
+                bsqlite.OwnedVal.text(passkey.name.clone()),
+                bsqlite.OwnedVal.Int(passkey.createdAtMs.to_i64()),
+                opt_i64_val(passkey.lastUsedAtMs.clone()),
+            ])?
+            passkey.clone()
+        } catch {
+            bsqlite.Error.Constraint => fail bxum.auth.Error.conflict("Passkey credential is already registered."),
+            e => fail auth_err(e),
+        }
+    }
+
+    fn update_passkey_sign_count(credential_id: str, sign_count: u64, last_used_at_ms: u64) fails { bxum.auth.Error } {
+        try {
+            let db = open_rw_wal(path.clone())?
+            defer bsqlite.Database.close(move db)
+            let _ = db.exec_params("UPDATE passkey_credentials SET sign_count = ?, last_used_at = ? WHERE credential_id_b64u = ?", [
+                bsqlite.OwnedVal.Int(sign_count.to_i64()),
+                bsqlite.OwnedVal.Int(last_used_at_ms.to_i64()),
+                bsqlite.OwnedVal.text(credential_id),
+            ])?
+        } catch {
+            e => fail auth_err(e),
+        }
+    }
+
+    fn delete_passkey(user_id: str, credential_id: str) fails { bxum.auth.Error } {
+        try {
+            let db = open_rw_wal(path.clone())?
+            defer bsqlite.Database.close(move db)
+            let _ = db.exec_params("DELETE FROM passkey_credentials WHERE user_id = ? AND credential_id_b64u = ?", [
+                bsqlite.OwnedVal.text(user_id),
+                bsqlite.OwnedVal.text(credential_id),
+            ])?
+        } catch {
+            e => fail auth_err(e),
+        }
+    }
+}

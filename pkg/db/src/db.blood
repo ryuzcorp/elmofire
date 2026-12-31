@@ -5,6 +5,7 @@ pub const MIGRATION_0001_NAME: str = "0001_init.sql"
 pub const MIGRATION_0002_NAME: str = "0002_control_persistence.sql"
 pub const MIGRATION_0003_NAME: str = "0003_control_aux.sql"
 pub const MIGRATION_0004_NAME: str = "0004_auth_exchange.sql"
+pub const MIGRATION_0005_NAME: str = "0005_bxum_auth.sql"
 
 @derive(std.Json, Eq, Show)
 pub struct UserRecord {
@@ -662,6 +663,9 @@ priv fn store_failed(e: bsqlite.Error) -> elmo.core.ApiError {
 pub fn Repository.create_project(mut repo: Repository, org_id: str, slug: str, name: str, owner_id: str, now_ms: u64) -> ProjectRecord needs { Persister } fails { elmo.core.ApiError } {
     if !elmo.core.is_valid_slug(slug) {
         fail elmo.core.ApiError.new(.InvalidRequest, "Project slug '${slug}' must be 1-63 lowercase alphanumeric characters or hyphens.")
+    }
+    if elmo.core.is_reserved_slug(slug) {
+        fail elmo.core.ApiError.new(.InvalidRequest, "Project slug '${slug}' is reserved for system use.")
     }
     if repo.slug_to_project.contains(slug) {
         fail elmo.core.ApiError.new(.ProjectSlugTaken, "A project with slug '${slug}' already exists.")
@@ -1603,6 +1607,7 @@ pub const MIGRATION_0001_VERSION: u64 = 1
 pub const MIGRATION_0002_VERSION: u64 = 2
 pub const MIGRATION_0003_VERSION: u64 = 3
 pub const MIGRATION_0004_VERSION: u64 = 4
+pub const MIGRATION_0005_VERSION: u64 = 5
 pub const SCHEMA_VERSION_KEY: str = "schema_version"
 
 /// Bootstrap rows `migrate_sqlite` seeds on a fresh database so the stub
@@ -1752,6 +1757,23 @@ pub fn migration_0004_statements() -> Vec<str> {
     out
 }
 
+/// Runnable statements of `MIGRATION_0005_SQL`, same line-comment/`PRAGMA`
+/// handling as `migration_statements()`.
+pub fn migration_0005_statements() -> Vec<str> {
+    let code: Vec<str> = []
+    for line in MIGRATION_0005_SQL.lines() {
+        code.push((line.split("--").get(0) ?? "").trim())
+    }
+    let out: Vec<str> = []
+    for chunk in std.text.join(code, "\n").split(";") {
+        let stmt = chunk.trim()
+        if stmt.is_empty() { continue }
+        if stmt.starts_with("PRAGMA") { continue }
+        out.push(stmt)
+    }
+    out
+}
+
 /// `0` when `platform_settings` (or its `schema_version` row) is absent,
 /// else the stored version (`MIGRATION_0001_VERSION` through `MIGRATION_0004_VERSION`).
 priv fn control_schema_version(mut db: bsqlite.Database) -> u64 needs { std.sys.Fs } fails { bsqlite.Error } {
@@ -1789,7 +1811,12 @@ priv fn run_pending_migrations(mut db: bsqlite.Database, from: u64, now_ms: u64)
             let _ = db.exec(stmt)?;
         }
     }
-    let _ = db.exec_params("INSERT INTO platform_settings(key, value_json, updated_at) VALUES(?, ?, ?) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at", [bsqlite.OwnedVal.text(SCHEMA_VERSION_KEY), bsqlite.OwnedVal.text("4"), bsqlite.OwnedVal.Int(now_ms.to_i64())])?;
+    if from <= MIGRATION_0004_VERSION {
+        for stmt in migration_0005_statements() {
+            let _ = db.exec(stmt)?;
+        }
+    }
+    let _ = db.exec_params("INSERT INTO platform_settings(key, value_json, updated_at) VALUES(?, ?, ?) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at", [bsqlite.OwnedVal.text(SCHEMA_VERSION_KEY), bsqlite.OwnedVal.text("5"), bsqlite.OwnedVal.Int(now_ms.to_i64())])?;
 }
 
 /// Opens a read-write SQLite connection configured with a 5s busy timeout
@@ -1815,11 +1842,11 @@ pub fn migrate_sqlite(path: str, now_ms: u64) -> u64 needs { std.sys.Fs } fails 
     defer bsqlite.Database.close(move db)
     let _ = db.query_params("PRAGMA journal_mode = WAL", [])?
     let from = control_schema_version(mut db)?
-    if from >= MIGRATION_0004_VERSION { return MIGRATION_0004_VERSION }
+    if from >= MIGRATION_0005_VERSION { return MIGRATION_0005_VERSION }
     db.transaction(|mut d: bsqlite.Database| {
         run_pending_migrations(mut d, from, now_ms)?
     })?
-    MIGRATION_0004_VERSION
+    MIGRATION_0005_VERSION
 }
 
 /// Inserts the bootstrap plan/org/user exactly once; unique conflicts mean a
@@ -3241,4 +3268,40 @@ CREATE TABLE IF NOT EXISTS auth_webauthn (
     expires_at INTEGER NOT NULL,
     used INTEGER NOT NULL DEFAULT 0
 );
+"
+
+/// Embedded copy of `migrations/0005_bxum_auth.sql`.
+pub const MIGRATION_0005_SQL: str = "
+PRAGMA foreign_keys = ON;
+
+CREATE TABLE IF NOT EXISTS auth_accounts (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    account_id TEXT NOT NULL,
+    provider_id TEXT NOT NULL,
+    access_token TEXT NOT NULL DEFAULT '',
+    refresh_token TEXT NOT NULL DEFAULT '',
+    id_token TEXT NOT NULL DEFAULT '',
+    access_token_expires_at INTEGER,
+    refresh_token_expires_at INTEGER,
+    scope TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL DEFAULT 0,
+    updated_at INTEGER NOT NULL DEFAULT 0,
+    UNIQUE(provider_id, account_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_auth_accounts_user ON auth_accounts(user_id);
+
+CREATE TABLE IF NOT EXISTS auth_verifications (
+    id TEXT PRIMARY KEY,
+    identifier TEXT NOT NULL UNIQUE,
+    value TEXT NOT NULL,
+    expires_at INTEGER NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    used INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL DEFAULT 0,
+    updated_at INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE INDEX IF NOT EXISTS idx_auth_verifications_expires ON auth_verifications(expires_at);
 "
