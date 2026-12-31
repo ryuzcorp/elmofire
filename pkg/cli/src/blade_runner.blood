@@ -391,6 +391,7 @@ pub fn relay_websocket_to_blade(req: bxum.Request, mut out: bxum.Wire) needs { s
     }
     let head_text = std.text.from_utf8_lossy(buf.view_range(0, head_end))
     let status_code: u16 = 502
+    let content_length: Option<u64> = .None
     let head_res = bxum.Response.new(.BadGateway)
     let lines = head_text.split("\r\n")
     if lines.len() >= 1 {
@@ -408,31 +409,55 @@ pub fn relay_websocket_to_blade(req: bxum.Request, mut out: bxum.Wire) needs { s
         if (try line.find(":")) is .Ok(colon) {
             let k = std.text.lower(line[0..colon].trim())
             let v = line[colon + 1..line.len()].trim()
+            if k == "content-length" {
+                content_length = try std.num.parse_u64(v.clone())
+            }
             if k != "content-length" && k != "transfer-encoding" {
                 head_res.headers.append(k, v)
             }
         }
     }
-    buf.consume(head_end + 4)
     if status_code == 101 {
-        if !out.start(move head_res) {
+        // Send blade's exact raw 101 Switching Protocols head straight to the client wire
+        // (`Wire.start` intentionally rejects <200 status codes and strips `Connection: Upgrade`).
+        if !out.send_raw(buf.view_range(0, head_end + 4)) {
             std.sys.Net.close_quiet(move fd)
             return
         }
+        buf.consume(head_end + 4)
         let upstream = bxum.Wire.of_socket(move fd, move buf)
         let _ = bxum.Wire.relay(mut out, mut upstream, std.time.seconds(3600))
+        out.abort()
         upstream.close()
         return
     }
-    // Non-101 response (e.g. 401/403/404): forward status, headers, and any body bytes.
+    buf.consume(head_end + 4)
+    // Non-101 response (e.g. 401/403/404): forward status, headers, and exact Content-Length body
+    // without blocking on HTTP/1.1 keep-alive EOF.
     if out.start(move head_res) {
-        if buf.len() > 0 { let _ = out.write(buf.view_of()) }
-        let chunk = std.bytes.Bytes.new()
-        while true {
-            chunk.clear()
-            let n = std.sys.Net.recv_upto(fd, mut chunk, 4096) ?? 0
-            if n == 0 { break }
-            if !out.write(chunk.view_of()) { break }
+        let sent_body: u64 = 0
+        if buf.len() > 0 {
+            let take = match content_length {
+                .Some(cl) if cl < buf.len() => cl,
+                _ => buf.len(),
+            }
+            if !out.write(buf.view_range(0, take)) {
+                std.sys.Net.close_quiet(move fd)
+                return
+            }
+            sent_body += take
+        }
+        if content_length is .Some(cl) {
+            let chunk = std.bytes.Bytes.new()
+            while sent_body < cl {
+                chunk.clear()
+                let rem = cl - sent_body
+                let want = if rem < 4096 { rem } else { 4096 }
+                let n = std.sys.Net.recv_upto(fd, mut chunk, want) ?? 0
+                if n == 0 { break }
+                if !out.write(chunk.view_of()) { break }
+                sent_body += n
+            }
         }
     }
     std.sys.Net.close_quiet(move fd)
