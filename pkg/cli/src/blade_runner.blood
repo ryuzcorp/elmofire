@@ -261,6 +261,8 @@ pub fn proxy_to_blade(port: u16, method: str, req_path: str, req_query: str, raw
     let full_target = if req_query.is_empty() { clean_path } else { "${clean_path}?${req_query}" }
     let url = "http://127.0.0.1:${port}${full_target}"
     let cmd = std.sys.argv_command(["curl", "-sS", "-i", "--max-time", "10", "-X", method.clone(), "-H", "X-Forwarded-Host: ${raw_host}", url])
+    cmd.stdout = .Capture
+    cmd.stderr = .Capture
     cmd.timeout_ns = 12_000_000_000
     let out = try { std.sys.Process.run(cmd)? } catch {
         _ => return .Err("upstream blade request failed"),
