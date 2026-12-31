@@ -81,12 +81,32 @@ const Login = (props: LoginProps) => {
       }
       let assertion: AuthenticatorAssertionResponse | null = null;
       let rawId: ArrayBuffer | null = null;
+      const decodeStep = (label: string, s: unknown): ArrayBuffer => {
+        try {
+          if (typeof s !== "string") throw new Error(`expected string, got ${typeof s}`);
+          return b64uToBuffer(s);
+        } catch (decErr) {
+          const preview = typeof s === "string" ? `${s.slice(0, 8)}…len=${s.length}` : String(s);
+          console.error("passkey decode failed", { label, preview, decErr });
+          throw new Error(`decode ${label} [${preview}]: ${decErr instanceof Error ? decErr.message : decErr}`);
+        }
+      };
+      let challengeBuf: ArrayBuffer;
+      let allowList: { type: "public-key"; id: ArrayBuffer }[];
+      try {
+        challengeBuf = decodeStep("challenge", opts.challenge);
+        allowList = allow.map((id, i) => ({ type: "public-key" as const, id: decodeStep(`allow[${i}]`, id) }));
+      } catch (decErr) {
+        const detail = decErr instanceof Error ? decErr.message : String(decErr);
+        statusError.set(`Passkey ceremony failed (BadEncoding: ${detail}). Try again when ready.`);
+        return;
+      }
       try {
         const cred = (await navigator.credentials.get({
           publicKey: {
-            challenge: b64uToBuffer(opts.challenge),
+            challenge: challengeBuf,
             rpId: opts.rpId,
-            allowCredentials: allow.map((id) => ({ type: "public-key" as const, id: b64uToBuffer(id) })),
+            allowCredentials: allowList,
             userVerification: opts.userVerification ?? "preferred",
             timeout: opts.timeout ?? 60000,
           },
