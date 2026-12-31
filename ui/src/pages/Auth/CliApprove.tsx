@@ -120,14 +120,16 @@ const CliApprove = (props: CliApproveProps) => {
         window.location.href = out.redirect_to;
         return;
       }
-      // Approved: stay on the page so both continuations are one click
-      // away — the loopback return (primary) and the manual token below.
-      // Probe the loopback without blocking render: the page defaults to
-      // the same-machine layout and flips to the manual-first layout only
-      // if the probe proves this browser cannot reach the CLI's callback.
+      // Approved: stay on the page with the manual token pre-fetched first
+      // (cross-machine path needs zero hunting) and the loopback return as
+      // a secondary action below. Probe the loopback without blocking
+      // render: the page defaults to the token-first layout and the probe
+      // only flips the copy/loopback emphasis when the CLI's callback is
+      // unreachable.
       const target = out.redirect_to ?? "";
       redirectTo.set(target);
       loopbackUnreachable.set(false);
+      void fetchManualToken();
       void probeLoopback(target).then((ok) => {
         if (!ok) loopbackUnreachable.set(true);
       });
@@ -278,7 +280,7 @@ const CliApprove = (props: CliApproveProps) => {
                   that machine.
                 </p>
                 <div class="elmo-stack">
-                  <h2>Generate a manual token</h2>
+                  <h2>Manual token</h2>
                   {renderManualToken(true)}
                 </div>
                 <div>
@@ -293,22 +295,17 @@ const CliApprove = (props: CliApproveProps) => {
                 <span class={badge({ variant: "outline" })}>Approved</span>
               </div>
               <p>
-                This browser approved the login. If it runs on the same machine as your CLI, finish
-                there.
+                If your CLI runs on another machine, use this token there instead of the local
+                redirect below.
               </p>
+              <div class="elmo-stack">
+                <h2>Manual token</h2>
+                {renderManualToken(false)}
+              </div>
               <div>
-                <Button class={button({ variant: "default" })} onClick={() => { window.location.href = redirectTo(); }}>
+                <Button class={button({ variant: "secondary" })} onClick={() => { window.location.href = redirectTo(); }}>
                   Return to your CLI
                 </Button>
-              </div>
-
-              <div class="elmo-stack">
-                <h2>CLI on another machine?</h2>
-                <p>
-                  The loopback callback cannot reach a CLI on a different machine. Generate a
-                  manual token here instead, then export it alongside the API URL on that machine.
-                </p>
-                {renderManualToken(false)}
               </div>
             </div>
             )
