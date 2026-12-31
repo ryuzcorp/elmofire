@@ -3026,7 +3026,7 @@ pub fn routes(
     })
 
     r.get0("/capabilities", { =>
-        bxum.Json { value: elmo.core.PlatformCapabilities.defaults() }
+        bxum.Json { value: elmo.core.PlatformCapabilities.for_config(platform.clone()) }
     })
 
     // 2. PaaS Auth API (1st factor: Passkey, 2nd factor: Email OTP, CLI exchange, GitHub OIDC)

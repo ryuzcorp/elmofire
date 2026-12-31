@@ -32,6 +32,10 @@ parts = [int(x) for x in ver.split(".")[:3]]
 assert parts >= [1, 22, 0], f"platformVersion too old: {ver}"
 assert d.get("apiUrl"), d
 assert d.get("authentication", {}).get("methods"), d
+providers = set(d.get("authenticationProviders", []))
+caps = d.get("capabilities", {})
+assert ("github" in providers) == bool(caps.get("githubOAuth")), f"github mismatch: {providers} vs {caps.get(\"githubOAuth\")}"
+assert ("google" in providers) == bool(caps.get("googleOAuth")), f"google mismatch: {providers} vs {caps.get(\"googleOAuth\")}"
 ' "$DISC" || fail "discovery invalid: $DISC"
 pass "discovery platformVersion >= 1.22.0"
 

@@ -37,8 +37,11 @@ test "discovery document serializes Void CLI capability flags" {
     assert json.contains("\"platformVersion\":\"1.22.0\"")
     assert ErrorCode.InvalidToken.as_str() == "invalid_token"
     assert !json.contains("\"id\":\"github\"")
+    assert json.contains("\"githubOAuth\":false")
     let gh = DiscoveryDocument.from_config(PlatformConfig { github_enabled: true, ..PlatformConfig.local() })
-    assert std.json.encode(gh).contains("\"id\":\"github\"")
+    let gh_json = std.json.encode(gh)
+    assert gh_json.contains("\"id\":\"github\"")
+    assert gh_json.contains("\"githubOAuth\":true")
 }
 test "discovery document carries application zoneName" {
     assert zone_name("apps.elmofire.com") == "elmofire.com"

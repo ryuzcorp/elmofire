@@ -118,7 +118,11 @@ pub struct PlatformCapabilities {
 }
 
 pub fn PlatformCapabilities.defaults() -> PlatformCapabilities {
-    PlatformCapabilities {}
+    PlatformCapabilities { githubOAuth: false }
+}
+
+pub fn PlatformCapabilities.for_config(cfg: PlatformConfig) -> PlatformCapabilities {
+    PlatformCapabilities { githubOAuth: cfg.github_enabled }
 }
 
 @derive(std.Json, Eq, Show)
@@ -241,7 +245,7 @@ pub fn DiscoveryDocument.from_config(cfg: PlatformConfig) -> DiscoveryDocument {
             protectedByAccess: false,
             setupPending: cfg.setup_pending,
         },
-        capabilities: PlatformCapabilities.defaults(),
+        capabilities: PlatformCapabilities.for_config(cfg),
         displayName: cfg.display_name.clone(),
         directWorkerUpload: true,
         installationId: cfg.installation_id.clone(),
