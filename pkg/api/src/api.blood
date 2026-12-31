@@ -977,6 +977,22 @@ pub fn verify_github_oidc_claims(payload: str, api_url: str, now_s: u64) -> (str
     (repository, git_ref)
 }
 
+/// RP ID for WebAuthn ceremonies: must be the origin host itself or a parent
+/// domain of it, or the browser rejects the ceremony before showing any
+/// prompt. The platform zone covers every first-party origin (API host and
+/// tenant apps share one credential); loopback keeps localhost/IP rules.
+pub fn webauthn_rp_id(origin: str) -> str {
+    let without_scheme = match try origin.find("://") {
+        .Ok(idx) => origin[idx + 3..].clone(),
+        .Err(_) => origin.clone(),
+    }
+    let host = elmo.edge.normalize_host(without_scheme)
+    if host == "localhost" || host == "127.0.0.1" || host == "[::1]" {
+        return host
+    }
+    elmo.core.zone_name(host)
+}
+
 /// WebAuthn ceremony origins: exactly the platform API origin, or a loopback
 /// address for local development (any port). Anything else — including an
 /// attacker-supplied `origin` body field — is rejected (H3).
@@ -2771,7 +2787,7 @@ pub fn routes(
         if !is_allowed_webauthn_origin(origin.clone(), platform.api_url.clone()) {
             return .Err(elmo.core.ApiError.new(.InvalidRequest, "This WebAuthn origin is not allowed for this platform."))
         }
-        let issued = authn.with { mut a => try a.issue_webauthn(email.clone(), kind, elmo.edge.normalize_host(platform.app_domain), origin.clone(), now) }?
+        let issued = authn.with { mut a => try a.issue_webauthn(email.clone(), kind, webauthn_rp_id(origin.clone()), origin.clone(), now) }?
         // M3: issuing options is not a ceremony completion — never create the
         // user here. Unknown emails simply get no allow-list (registration
         // enrolls at verify time); the bootstrap owner flow is untouched.
@@ -2795,9 +2811,9 @@ pub fn routes(
         })
     })
 
-    // Either factor alone opens a session: a valid Passkey assertion (or
-    // first-time registration) mints the session directly — no second step.
-    // Email OTP alone is the recovery path for lost passkeys.
+    // Passkey is the mandatory login factor: a valid assertion (or first-time
+    // registration) mints the session directly — no second step. Email OTP
+    // alone never opens a session; it only authorizes key enrollment.
     r.post2("/auth/passkey/verify", { (body: bxum.Json<PasskeyVerifyInput>, req: bxum.Request) -> Result<(bxum.extra.PrivateCookieJar, bxum.Json<TokenResponse>), elmo.core.ApiError> =>
         let now = now_ms()
         let email = body.value.email.trim()

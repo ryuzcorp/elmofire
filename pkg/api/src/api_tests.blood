@@ -254,6 +254,9 @@ test "oauth gates loopback and same-origin redirects and platform webauthn origi
     assert is_allowed_redirect_uri("https://api.elmo.example/cli/cb", api)
     assert !is_allowed_redirect_uri("https://evil.example/cb", api)
     assert !is_allowed_redirect_uri("", api)
+    assert webauthn_rp_id("https://api.elmofire.com") == "elmofire.com"
+    assert webauthn_rp_id("https://slug.apps.elmofire.com") == "elmofire.com"
+    assert webauthn_rp_id("http://localhost:5173") == "localhost"
     assert is_allowed_webauthn_origin(api, api)
     assert is_allowed_webauthn_origin("http://localhost:5173", api)
     assert !is_allowed_webauthn_origin("https://evil.example", api)
