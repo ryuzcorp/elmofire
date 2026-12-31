@@ -28,6 +28,7 @@ Applied automatically to the bundled `worker.js` (to be removed as upstream `bla
 5. **Rewrite `086_relations_structural`** `ALTER TABLE ... RENAME COLUMN` (`_emdash_content_references`) and `ALTER TABLE ... RENAME TO` (`_emdash_relations_new` → `_emdash_relations`) using create/copy/drop (preserving existing rows in `_emdash_relations_new`).
 6. **Rewrite `(translation_group, lower(locale))` expression unique indexes** to `(translation_group, locale)`.
 7. **Short-circuit `hasExactCaptureTriggers`** to skip creating `emdash_mu_*` media-usage capture triggers that `bsqlite` cannot parse during collection seeding/creation.
+8. **Inject canonical `SITE_URL`** (defaults to `https://<slug>.<domain>`, override via `SITE_URL=...`) into `getConfiguredOrigin` because `blade serve` strips `X-Forwarded-Proto` and constructs `request.url` with `http://`; this ensures WebAuthn passkey origin verification, `__Host-` `Secure` cookies, and canonical URLs all use `https://`.
 
 (FTS5 virtual table creation in `fts-manager` is already caught gracefully by EmDash, which falls back to `LIKE` search.)
 
