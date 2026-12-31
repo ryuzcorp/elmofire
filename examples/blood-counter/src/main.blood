@@ -1,0 +1,103 @@
+/// Pure Blood WebAssembly Worker + Durable Object (`Counter`) demo.
+/// Zero `bxum` dependency — built directly with `blade build` into `app.wasm`.
+namespace blood_counter
+
+@derive(std.Json)
+struct Stats {
+    stored: i64,
+    inMemory: u64,
+    runtime: str,
+}
+
+struct Counter {
+    state: worker.State,
+    seen: u64,
+}
+
+fn Counter.new(state: worker.State) -> Counter {
+    Counter { state, seen: 0 }
+}
+
+priv fn path_of(url: str) -> str {
+    let after = match try url.find("://") {
+        .Ok(i) => url[i + 3..url.len()].clone(),
+        .Err(_) => url,
+    }
+    let slash = match try after.find("/") {
+        .Ok(i) => after[i..after.len()].clone(),
+        .Err(_) => "/",
+    }
+    match try slash.find("?") {
+        .Ok(q) => slash[0..q].clone(),
+        .Err(_) => slash,
+    }
+}
+
+priv fn json_response(status: u16, body: str) -> worker.Response {
+    let r = worker.Response.new(status).with_header("content-type", "application/json")
+    r.body = .Bytes { bytes: std.text.into_bytes(body.clone()).into_vec() }
+    r
+}
+
+priv fn Counter.stats(c: Counter) -> Stats needs { worker.Host } fails { worker.Error } {
+    let _ = c.state.sql("CREATE TABLE IF NOT EXISTS hits (id INTEGER PRIMARY KEY, at INTEGER NOT NULL)", [])?
+    let rows = c.state.sql("SELECT count(*) AS stored FROM hits", [])?
+    let stored = if rows.is_empty() { 0i64 } else { rows[0].int("stored") ?? 0i64 }
+    Stats { stored, inMemory: c.seen, runtime: "blood-wasm" }
+}
+
+priv fn Counter.handle(mut c: Counter, req: worker.IncomingRequest) -> worker.Response needs { worker.Host } {
+    let path = path_of(req.url.clone())
+    if path == "/increment" {
+        match try {
+            c.seen += 1
+            let _ = c.state.sql("CREATE TABLE IF NOT EXISTS hits (id INTEGER PRIMARY KEY, at INTEGER NOT NULL)", [])?
+            let _ = c.state.sql("INSERT INTO hits(at) VALUES (?)", [worker.Value.int(1)])?
+            c.stats()?
+        } {
+            .Ok(s) => json_response(200, std.json.encode(s)),
+            .Err(e) => worker.Response.with_error(e),
+        }
+    } else if path == "/stats" {
+        match try c.stats() {
+            .Ok(s) => json_response(200, std.json.encode(s)),
+            .Err(e) => worker.Response.with_error(e),
+        }
+    } else {
+        worker.Response.with_text(404, "not found\n")
+    }
+}
+
+priv fn handle_fetch(req: worker.IncomingRequest) -> worker.Response needs { worker.Host } {
+    let path = path_of(req.url.clone())
+    if path == "/" || path.is_empty() {
+        let greeting = (try worker.text("GREETING")).ok() ?? "hello from pure blood wasm"
+        return worker.Response.with_text(200, greeting)
+    }
+    let parts = path.split("/")
+    let action = if parts.len() >= 2 { parts[1].clone() } else { "" }
+    let name = if parts.len() >= 3 && !parts[2].is_empty() { parts[2].clone() } else { "main" }
+    if action == "increment" || action == "stats" {
+        let forwarded = worker.Request.new(.Get, "https://counter/${action}")
+        match try {
+            worker.objects("COUNTER")?.named(name)?.fetch(forwarded)?.into_response()
+        } {
+            .Ok(res) => res,
+            .Err(e) => worker.Response.with_error(e),
+        }
+    } else {
+        worker.Response.with_text(404, "not found\n")
+    }
+}
+
+@export("worker")
+pub fn main() needs { worker.Host } {
+    provide { worker.Live } {
+        worker.run { mut w =>
+            w.fetch { req => handle_fetch(req) }
+            w.object("Counter", Counter.new, { mut counter, mut on =>
+                on.fetch { req => counter.handle(req) }
+            })
+        }
+    }
+}

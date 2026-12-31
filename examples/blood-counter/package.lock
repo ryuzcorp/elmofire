@@ -1,0 +1,15 @@
+Lock {
+  deps: [
+    LockedDep {
+      name: "worker"
+      url: "https://github.com/ryuzcorp/blade.git"
+      version: "0.1.0-beta.11"
+      ref: "refs/tags/v0.1.0-beta.11"
+      commit: "d71b7b06e07abf6f4d176c3392edcf68ee156e87"
+      hash: "blake3:0318cd72e9dfdf257fbea10ff313b43e6bef76bafcabd65dd50a4ead2de868c4"
+      path: "pkg/worker"
+      caps: [.Fs, .Net, .Scheduler]
+      allow_ffi: true
+    }
+  ]
+}

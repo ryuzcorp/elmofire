@@ -95,10 +95,6 @@ pub fn materialize_worker_app(
         if (try std.sys.Fs.write(wasm_path, worker_blob.data)) is .Err(_) {
             return .Err("failed to write app.wasm")
         }
-        let shim = "import module from \"./app.wasm\";\nimport { handlers } from \"./blood.js\";\nexport default handlers(module);\n"
-        if (try std.sys.Fs.write(std.path.join(app_dir.clone(), "worker.js"), std.bytes.of_str(shim))) is .Err(_) {
-            return .Err("failed to write worker.js shim")
-        }
     } else {
         if (try std.sys.Fs.write(std.path.join(app_dir.clone(), "worker.js"), worker_blob.data)) is .Err(_) {
             return .Err("failed to write worker.js")
@@ -108,6 +104,7 @@ pub fn materialize_worker_app(
     let assets = decoded ?? []
     let has_assets = false
     let has_wrangler = false
+    let has_worker_entry = !is_wasm_module(worker_blob.data.view_of())
     if !assets.is_empty() {
         let assets_dir = std.path.join(app_dir.clone(), "assets")
         let ans_res: Result<str, elmo.core.ApiError> = try elmo.artifacts.assets_namespace(proj_id.clone())
@@ -117,9 +114,10 @@ pub fn materialize_worker_app(
                 if !is_safe_asset_path(rel.clone()) { continue }
                 let ablob = artifact_idx.with { mut idx => idx.blobs.lookup(elmo.artifacts.blob_key(ans.clone(), m.sha256.clone())) }
                 if ablob is .Some(b) {
-                    if rel == "wrangler.json" {
-                        if (try std.sys.Fs.write(std.path.join(app_dir.clone(), "wrangler.json"), b.data)) is .Ok(_) {
-                            has_wrangler = true
+                    if rel == "wrangler.json" || rel == "blood.js" || rel == "worker.js" {
+                        if (try std.sys.Fs.write(std.path.join(app_dir.clone(), rel.clone()), b.data)) is .Ok(_) {
+                            if rel == "wrangler.json" { has_wrangler = true }
+                            if rel == "worker.js" { has_worker_entry = true }
                         }
                         continue
                     }
@@ -140,6 +138,12 @@ pub fn materialize_worker_app(
                     let _ = try std.sys.Fs.write(full, b.data)
                 }
             }
+        }
+    }
+    if !has_worker_entry {
+        let shim = "import module from \"./app.wasm\";\nimport { handlers } from \"./blood.js\";\nexport default handlers(module);\n"
+        if (try std.sys.Fs.write(std.path.join(app_dir.clone(), "worker.js"), std.bytes.of_str(shim))) is .Err(_) {
+            return .Err("failed to write worker.js shim")
         }
     }
     if !has_wrangler {
