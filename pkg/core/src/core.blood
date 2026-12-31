@@ -2,6 +2,9 @@
 namespace elmo.core
 
 pub const PLATFORM_VERSION: str = "0.1.0"
+/// Void Platform API compatibility version reported in `/.well-known/void-platform`.
+/// Stock `void` CLI enforces `platformVersion >= 1.22.0`.
+pub const VOID_PLATFORM_VERSION: str = "1.22.0"
 pub const DISCOVERY_SCHEMA_VERSION: u64 = 3
 pub const USAGE_PROTOCOL_VERSION: u64 = 2
 
@@ -232,7 +235,7 @@ pub fn DiscoveryDocument.from_config(cfg: PlatformConfig) -> DiscoveryDocument {
         displayName: cfg.display_name.clone(),
         directWorkerUpload: true,
         installationId: cfg.installation_id.clone(),
-        platformVersion: PLATFORM_VERSION,
+        platformVersion: VOID_PLATFORM_VERSION,
         proxyUrl: cfg.proxy_url.clone(),
         schemaVersion: DISCOVERY_SCHEMA_VERSION,
         usageProtocolVersion: USAGE_PROTOCOL_VERSION,

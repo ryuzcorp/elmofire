@@ -23,6 +23,7 @@ test "discovery document serializes Void CLI capability flags" {
     assert json.contains("\"workerModuleStore\":true")
     assert json.contains("\"assetSegments\":true")
     assert json.contains("\"id\":\"oidc\"")
+    assert json.contains("\"platformVersion\":\"1.22.0\"")
 }
 test "discovery document carries application zoneName" {
     assert zone_name("apps.elmofire.com") == "elmofire.com"
