@@ -86,9 +86,19 @@ const Login = (props: LoginProps) => {
           if (typeof s !== "string") throw new Error(`expected string, got ${typeof s}`);
           return b64uToBuffer(s);
         } catch (decErr) {
+          let bad = "none-ascii";
+          if (typeof s === "string") {
+            for (let i = 0; i < s.length; i++) {
+              const c = s.charCodeAt(i);
+              if (!((c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 45 || c === 95 || c === 61)) {
+                bad = `U+${c.toString(16).toUpperCase().padStart(4, "0")} at ${i}`;
+                break;
+              }
+            }
+          }
           const preview = typeof s === "string" ? `${s.slice(0, 8)}…len=${s.length}` : String(s);
-          console.error("passkey decode failed", { label, preview, decErr });
-          throw new Error(`decode ${label} [${preview}]: ${decErr instanceof Error ? decErr.message : decErr}`);
+          console.error("passkey decode failed", { label, preview, bad, full: s });
+          throw new Error(`decode ${label} [${preview} first-bad=${bad}]: ${decErr instanceof Error ? decErr.message : decErr}`);
         }
       };
       let challengeBuf: ArrayBuffer;
@@ -173,9 +183,19 @@ const Login = (props: LoginProps) => {
           if (typeof s !== "string") throw new Error(`expected string, got ${typeof s}`);
           return b64uToBuffer(s);
         } catch (decErr) {
+          let bad = "none-ascii";
+          if (typeof s === "string") {
+            for (let i = 0; i < s.length; i++) {
+              const c = s.charCodeAt(i);
+              if (!((c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 45 || c === 95 || c === 61)) {
+                bad = `U+${c.toString(16).toUpperCase().padStart(4, "0")} at ${i}`;
+                break;
+              }
+            }
+          }
           const preview = typeof s === "string" ? `${s.slice(0, 8)}…len=${s.length}` : String(s);
-          console.error("passkey decode failed", { label, preview, decErr });
-          throw new Error(`decode ${label} [${preview}]: ${decErr instanceof Error ? decErr.message : decErr}`);
+          console.error("passkey decode failed", { label, preview, bad, full: s });
+          throw new Error(`decode ${label} [${preview} first-bad=${bad}]: ${decErr instanceof Error ? decErr.message : decErr}`);
         }
       };
       let challengeBuf: ArrayBuffer;
@@ -372,9 +392,19 @@ const Login = (props: LoginProps) => {
           if (typeof s !== "string") throw new Error(`expected string, got ${typeof s}`);
           return b64uToBuffer(s);
         } catch (decErr) {
+          let bad = "none-ascii";
+          if (typeof s === "string") {
+            for (let i = 0; i < s.length; i++) {
+              const c = s.charCodeAt(i);
+              if (!((c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 45 || c === 95 || c === 61)) {
+                bad = `U+${c.toString(16).toUpperCase().padStart(4, "0")} at ${i}`;
+                break;
+              }
+            }
+          }
           const preview = typeof s === "string" ? `${s.slice(0, 8)}…len=${s.length}` : String(s);
-          console.error("passkey decode failed", { label, preview, decErr });
-          throw new Error(`decode ${label} [${preview}]: ${decErr instanceof Error ? decErr.message : decErr}`);
+          console.error("passkey decode failed", { label, preview, bad, full: s });
+          throw new Error(`decode ${label} [${preview} first-bad=${bad}]: ${decErr instanceof Error ? decErr.message : decErr}`);
         }
       };
       let challengeBuf: ArrayBuffer;
