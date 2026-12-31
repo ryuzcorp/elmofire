@@ -127,10 +127,28 @@ const Bootstrap = (props: BootstrapProps) => {
       const opts = await optRes.json();
       let attestation: AuthenticatorAttestationResponse | null = null;
       let rawId: ArrayBuffer | null = null;
+      const decodeStep = (label: string, s: unknown): ArrayBuffer => {
+        try {
+          if (typeof s !== "string") throw new Error(`expected string, got ${typeof s}`);
+          return b64uToBuffer(s);
+        } catch (decErr) {
+          const preview = typeof s === "string" ? `${s.slice(0, 8)}…len=${s.length}` : String(s);
+          console.error("passkey decode failed", { label, preview, decErr });
+          throw new Error(`decode ${label} [${preview}]: ${decErr instanceof Error ? decErr.message : decErr}`);
+        }
+      };
+      let challengeBuf: ArrayBuffer;
+      try {
+        challengeBuf = decodeStep("challenge", opts.challenge);
+      } catch (decErr) {
+        const detail = decErr instanceof Error ? decErr.message : String(decErr);
+        statusError.set(`Passkey enrollment failed (BadEncoding: ${detail}). Try again when ready.`);
+        return;
+      }
       try {
         const cred = (await navigator.credentials.create({
           publicKey: {
-            challenge: b64uToBuffer(opts.challenge),
+            challenge: challengeBuf,
             rp: { name: "elmofire", id: opts.rpId },
             user: {
               id: new TextEncoder().encode(email()),
