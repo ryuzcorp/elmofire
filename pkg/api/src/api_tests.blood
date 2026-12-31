@@ -668,3 +668,52 @@ test "cli token exchange accepts the void cli body shape and returns token" {
     assert res.token == "ef_shape_session" && res.access_token == "ef_shape_session"
     assert std.json.encode(res).contains("\"token\":\"ef_shape_session\"")
 }
+
+test "auth exchange flush round-trips mint, restart, single consume" {
+    // Every short-lived exchange artifact is minted through the real mint
+    // paths, flushed exactly like the routes do, then consumed from a fresh
+    // store hydrated from the same file: login survives the restart, and
+    // single-use holds on both sides of it.
+    provide { std.sys.MemFs } {
+        let _ = elmo.db.migrate_sqlite("exchange.sqlite", 1000)?
+        provide { elmo.db.PersistSqlite("exchange.sqlite") } {
+            let auth = elmo.auth.AuthStore {}
+            let user = auth.find_or_create_user("dev@elmo.cloud", 1000)
+            let verifier = "verifier-1"
+            let redirect = "http://127.0.0.1:9/cb"
+            let challenge = elmo.auth.pkce_challenge(verifier.clone())
+            auth.codes.insert(elmo.auth.hash_token("ef_test_code"), elmo.auth.CliAuthCode { codeHash: elmo.auth.hash_token("ef_test_code"), userId: user.id.clone(), scope: "deploy", redirectUri: redirect.clone(), challenge: challenge.clone(), method: "S256", kind: "oauth", expiresAtMs: 602_000, used: false })
+            auth.codes.insert(elmo.auth.hash_token("ef_late_code"), elmo.auth.CliAuthCode { codeHash: elmo.auth.hash_token("ef_late_code"), userId: user.id.clone(), scope: "deploy", redirectUri: redirect.clone(), challenge: challenge.clone(), method: "S256", kind: "oauth", expiresAtMs: 602_000, used: false })
+            auth.otp.insert("dev@elmo.cloud", elmo.auth.StoredOtp { challenge: elmo.auth.OtpChallenge.new("dev@elmo.cloud", "123456", 2000), used: false })
+            auth.enrollGrants.insert(elmo.auth.sha256_hex("ee_test_grant"), elmo.auth.EnrollGrant { email: "dev@elmo.cloud", expiresAtMs: 602_000, used: false })
+            auth.webauthn.insert("wch-test", elmo.auth.WebauthnChallenge { challenge: "wch-test", email: "dev@elmo.cloud", kind: "registration", rpId: "rp", origin: "https://rp", expiresAtMs: 302_000, used: false })
+            let authn = std.sync.Mutex.new(auth)
+            defer { let _ = std.sync.Mutex.into_inner(move authn) }
+            flush_auth_codes(authn, 2000)?
+            flush_auth_otps(authn, 2000)?
+            flush_auth_grants(authn, 2000)?
+            flush_auth_webauthn(authn, 2000)?
+            // Simulated restart: a fresh store hydrated from the same file.
+            let reboot = std.sync.Mutex.new(elmo.auth.AuthStore {})
+            defer { let _ = std.sync.Mutex.into_inner(move reboot) }
+            let snap = elmo.db.load_auth_exchange_sqlite("exchange.sqlite")?
+            let exchange = auth_exchange_from_records(snap)
+            reboot.with { mut a => a.restore_exchange_snapshot(exchange, 2000) }
+            // The approval code exchanges exactly once after hydrate.
+            assert reboot.with { mut a => a.exchange_code("ef_test_code", redirect.clone(), verifier.clone(), 2000) } is .Ok
+            assert reboot.with { mut a => a.exchange_code("ef_test_code", redirect.clone(), verifier.clone(), 2000) } is .Err
+            // A code left unexchanged past its TTL fails after hydrate.
+            assert reboot.with { mut a => a.exchange_code("ef_late_code", redirect.clone(), verifier.clone(), 602_001) } is .Err
+            // The OTP verifies exactly once after hydrate.
+            assert reboot.with { mut a => a.verify_otp("dev@elmo.cloud", "wrong", 2000) } is .Err
+            flush_auth_otps(reboot, 2000)?
+            assert reboot.with { mut a => a.verify_otp("dev@elmo.cloud", "123456", 2000) } is .Ok
+            assert reboot.with { mut a => a.verify_otp("dev@elmo.cloud", "123456", 2000) } is .Err
+            // The grant and the WebAuthn challenge are single-use too.
+            assert reboot.with { mut a => a.consume_enroll_grant("ee_test_grant", "dev@elmo.cloud", 2000) } is .Ok
+            assert reboot.with { mut a => a.consume_enroll_grant("ee_test_grant", "dev@elmo.cloud", 2000) } is .Err
+            assert reboot.with { mut a => a.consume_webauthn("wch-test", 2000) } is .Some
+            assert reboot.with { mut a => a.consume_webauthn("wch-test", 2000) } is .None
+        }
+    }
+}

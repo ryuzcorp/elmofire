@@ -4,6 +4,7 @@ namespace elmo.db
 pub const MIGRATION_0001_NAME: str = "0001_init.sql"
 pub const MIGRATION_0002_NAME: str = "0002_control_persistence.sql"
 pub const MIGRATION_0003_NAME: str = "0003_control_aux.sql"
+pub const MIGRATION_0004_NAME: str = "0004_auth_exchange.sql"
 
 @derive(std.Json, Eq, Show)
 pub struct UserRecord {
@@ -173,6 +174,66 @@ pub struct StoredEmailDomain {
     pub updatedAt: u64,
 }
 
+/// Persisted mirror of one `elmo.auth` CLI/OAuth authorization code: the
+/// single-use, PKCE-bound, redirect-locked exchange artifact the CLI approval
+/// handoff mints and the token endpoints consume exactly once.
+@derive(std.Json, Eq, Show)
+pub struct AuthCodeRecord {
+    pub codeHash: str,
+    pub userId: str,
+    pub scope: str,
+    pub redirectUri: str,
+    pub challenge: str = "",
+    pub method: str = "S256",
+    pub kind: str = "oauth",
+    pub expiresAtMs: u64,
+    pub used: bool = false,
+}
+
+/// Persisted mirror of one `elmo.auth` Email OTP challenge (keyed by email).
+@derive(std.Json, Eq, Show)
+pub struct AuthOtpRecord {
+    pub email: str,
+    pub codeHash: str,
+    pub expiresAtMs: u64,
+    pub attempts: u64 = 0,
+    pub used: bool = false,
+}
+
+/// Persisted mirror of one `elmo.auth` enrollment grant (keyed by token
+/// hash; the plaintext grant never touches the store).
+@derive(std.Json, Eq, Show)
+pub struct AuthGrantRecord {
+    pub key: str,
+    pub email: str,
+    pub expiresAtMs: u64,
+    pub used: bool = false,
+}
+
+/// Persisted mirror of one `elmo.auth` WebAuthn ceremony challenge (keyed by
+/// the challenge nonce).
+@derive(std.Json, Eq, Show)
+pub struct AuthWebauthnRecord {
+    pub challenge: str,
+    pub email: str,
+    pub kind: str,
+    pub rpId: str,
+    pub origin: str,
+    pub expiresAtMs: u64,
+    pub used: bool = false,
+}
+
+/// Whole-table snapshot of every single-use auth exchange scope, written on
+/// each mint/consume and reloaded at boot into a fresh `elmo.auth.AuthStore`
+/// (converted by `elmo.api`).
+@derive(std.Json, Eq, Show)
+pub struct AuthExchangeSnapshot {
+    pub codes: Vec<AuthCodeRecord> = [],
+    pub otps: Vec<AuthOtpRecord> = [],
+    pub grants: Vec<AuthGrantRecord> = [],
+    pub challenges: Vec<AuthWebauthnRecord> = [],
+}
+
 /// Persisted mirror of one `elmo.api` usage day: quota-relevant counters per
 /// `(project_id, day)`, stored as `usage_rollups` metric rows.
 pub struct StoredUsage {
@@ -290,6 +351,15 @@ pub shareable service Persister default PersistNone {
     fn persist_runtime_logs(project_id: str, entries: [elmo.tail.RuntimeLogEntry]) fails { elmo.core.ApiError }
     /// Replaces one project's request log ring (newest 1000 kept), atomically.
     fn persist_request_logs(project_id: str, entries: [elmo.tail.RequestLogEntry]) fails { elmo.core.ApiError }
+    /// Replaces every outstanding CLI/OAuth authorization code, atomically.
+    /// Snapshots carry live rows only; a consume+flush deletes the row.
+    fn persist_auth_codes(codes: [AuthCodeRecord]) fails { elmo.core.ApiError }
+    /// Replaces every outstanding Email OTP challenge, atomically.
+    fn persist_auth_otps(otps: [AuthOtpRecord]) fails { elmo.core.ApiError }
+    /// Replaces every outstanding enrollment grant, atomically.
+    fn persist_auth_grants(grants: [AuthGrantRecord]) fails { elmo.core.ApiError }
+    /// Replaces every outstanding WebAuthn ceremony challenge, atomically.
+    fn persist_auth_webauthn(challenges: [AuthWebauthnRecord]) fails { elmo.core.ApiError }
     /// Deletes every persisted row of one project, including the project row
     /// itself, so a hard delete survives a restart (hydrate would otherwise
     /// resurrect it or fail on orphaned deployments).
@@ -377,6 +447,18 @@ pub layer PersistNone: Persister {
     fn persist_request_logs(project_id: str, entries: [elmo.tail.RequestLogEntry]) fails { elmo.core.ApiError } {
         let _ = project_id
         let _ = entries
+    }
+    fn persist_auth_codes(codes: [AuthCodeRecord]) fails { elmo.core.ApiError } {
+        let _ = codes
+    }
+    fn persist_auth_otps(otps: [AuthOtpRecord]) fails { elmo.core.ApiError } {
+        let _ = otps
+    }
+    fn persist_auth_grants(grants: [AuthGrantRecord]) fails { elmo.core.ApiError } {
+        let _ = grants
+    }
+    fn persist_auth_webauthn(challenges: [AuthWebauthnRecord]) fails { elmo.core.ApiError } {
+        let _ = challenges
     }
     fn purge_project(project_id: str) fails { elmo.core.ApiError } {
         let _ = project_id
@@ -522,6 +604,30 @@ pub layer PersistSqlite(move path: str): Persister needs { std.sys.Fs } {
     }
     fn persist_request_logs(project_id: str, entries: [elmo.tail.RequestLogEntry]) fails { elmo.core.ApiError } {
         match try persist_request_logs_sqlite(path.clone(), project_id, entries) {
+            .Ok(_) => (),
+            .Err(e) => fail store_failed(e),
+        }
+    }
+    fn persist_auth_codes(codes: [AuthCodeRecord]) fails { elmo.core.ApiError } {
+        match try persist_auth_codes_sqlite(path.clone(), codes) {
+            .Ok(_) => (),
+            .Err(e) => fail store_failed(e),
+        }
+    }
+    fn persist_auth_otps(otps: [AuthOtpRecord]) fails { elmo.core.ApiError } {
+        match try persist_auth_otps_sqlite(path.clone(), otps) {
+            .Ok(_) => (),
+            .Err(e) => fail store_failed(e),
+        }
+    }
+    fn persist_auth_grants(grants: [AuthGrantRecord]) fails { elmo.core.ApiError } {
+        match try persist_auth_grants_sqlite(path.clone(), grants) {
+            .Ok(_) => (),
+            .Err(e) => fail store_failed(e),
+        }
+    }
+    fn persist_auth_webauthn(challenges: [AuthWebauthnRecord]) fails { elmo.core.ApiError } {
+        match try persist_auth_webauthn_sqlite(path.clone(), challenges) {
             .Ok(_) => (),
             .Err(e) => fail store_failed(e),
         }
@@ -1470,7 +1576,7 @@ pub fn Repository.purge_persisted(repo: Repository, project_id: str) -> () needs
 ///
 /// `Repository` is the in-memory working set; these helpers back it with the
 /// control-plane SQLite database defined by `migrations/0001_init.sql`,
-/// `0002_control_persistence.sql`, and `0003_control_aux.sql`: a `bsqlite`
+/// `0002_control_persistence.sql`, `0003_control_aux.sql`, and `0004_auth_exchange.sql`: a `bsqlite`
 /// file for standalone `elmo.cli serve`, `worker.d1("CONTROL_DB")` for the
 /// BLADE worker (which reuses the `*_SQL` texts and
 /// `migration_*_statements()` below with `worker.Value` bindings). Every
@@ -1481,6 +1587,7 @@ pub fn Repository.purge_persisted(repo: Repository, project_id: str) -> () needs
 pub const MIGRATION_0001_VERSION: u64 = 1
 pub const MIGRATION_0002_VERSION: u64 = 2
 pub const MIGRATION_0003_VERSION: u64 = 3
+pub const MIGRATION_0004_VERSION: u64 = 4
 pub const SCHEMA_VERSION_KEY: str = "schema_version"
 
 /// Bootstrap rows `migrate_sqlite` seeds on a fresh database so the stub
@@ -1544,6 +1651,18 @@ pub const RUNTIME_LOG_DELETE_SQL: str = "DELETE FROM runtime_logs WHERE project_
 pub const RUNTIME_LOG_INSERT_SQL: str = "INSERT INTO runtime_logs(project_id, deployment_id, ts_ms, level, outcome, cpu_ms, wall_ms, message_json) VALUES(?, ?, ?, ?, ?, ?, ?, ?)"
 pub const REQUEST_LOG_DELETE_SQL: str = "DELETE FROM request_logs WHERE project_id = ?"
 pub const REQUEST_LOG_INSERT_SQL: str = "INSERT INTO request_logs(project_id, deployment_id, ts_ms, method, path, status, duration_ms, bytes_out) VALUES(?, ?, ?, ?, ?, ?, ?, 0)"
+pub const AUTH_CODE_DELETE_SQL: str = "DELETE FROM auth_codes"
+pub const AUTH_CODE_INSERT_SQL: str = "INSERT INTO auth_codes(code_hash, user_id, scope, redirect_uri, challenge, method, kind, expires_at, used) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)"
+pub const AUTH_CODE_SELECT_SQL: str = "SELECT code_hash, user_id, scope, redirect_uri, challenge, method, kind, expires_at, used FROM auth_codes"
+pub const AUTH_OTP_DELETE_SQL: str = "DELETE FROM auth_otps"
+pub const AUTH_OTP_INSERT_SQL: str = "INSERT INTO auth_otps(email, code_hash, expires_at, attempts, used) VALUES(?, ?, ?, ?, ?)"
+pub const AUTH_OTP_SELECT_SQL: str = "SELECT email, code_hash, expires_at, attempts, used FROM auth_otps"
+pub const AUTH_GRANT_DELETE_SQL: str = "DELETE FROM auth_enroll_grants"
+pub const AUTH_GRANT_INSERT_SQL: str = "INSERT INTO auth_enroll_grants(key, email, expires_at, used) VALUES(?, ?, ?, ?)"
+pub const AUTH_GRANT_SELECT_SQL: str = "SELECT key, email, expires_at, used FROM auth_enroll_grants"
+pub const AUTH_WEBAUTHN_DELETE_SQL: str = "DELETE FROM auth_webauthn"
+pub const AUTH_WEBAUTHN_INSERT_SQL: str = "INSERT INTO auth_webauthn(challenge, email, kind, rp_id, origin, expires_at, used) VALUES(?, ?, ?, ?, ?, ?, ?)"
+pub const AUTH_WEBAUTHN_SELECT_SQL: str = "SELECT challenge, email, kind, rp_id, origin, expires_at, used FROM auth_webauthn"
 pub const DEPLOYMENT_DELETE_SQL: str = "DELETE FROM deployments WHERE project_id = ?"
 pub const PROJECT_DELETE_SQL: str = "DELETE FROM projects WHERE id = ?"
 
@@ -1601,8 +1720,25 @@ pub fn migration_0003_statements() -> Vec<str> {
     out
 }
 
+/// Runnable statements of `MIGRATION_0004_SQL`, same line-comment/`PRAGMA`
+/// handling as `migration_statements()`.
+pub fn migration_0004_statements() -> Vec<str> {
+    let code: Vec<str> = []
+    for line in MIGRATION_0004_SQL.lines() {
+        code.push((line.split("--").get(0) ?? "").trim())
+    }
+    let out: Vec<str> = []
+    for chunk in std.text.join(code, "\n").split(";") {
+        let stmt = chunk.trim()
+        if stmt.is_empty() { continue }
+        if stmt.starts_with("PRAGMA") { continue }
+        out.push(stmt)
+    }
+    out
+}
+
 /// `0` when `platform_settings` (or its `schema_version` row) is absent,
-/// else the stored version (`MIGRATION_0001_VERSION` through `MIGRATION_0003_VERSION`).
+/// else the stored version (`MIGRATION_0001_VERSION` through `MIGRATION_0004_VERSION`).
 priv fn control_schema_version(mut db: bsqlite.Database) -> u64 needs { std.sys.Fs } fails { bsqlite.Error } {
     let tables = db.query_params("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?", [bsqlite.OwnedVal.text("platform_settings")])?
     if tables.is_empty() { return 0 }
@@ -1633,10 +1769,15 @@ priv fn run_pending_migrations(mut db: bsqlite.Database, from: u64, now_ms: u64)
             let _ = db.exec(stmt)?;
         }
     }
-    let _ = db.exec_params("INSERT INTO platform_settings(key, value_json, updated_at) VALUES(?, ?, ?) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at", [bsqlite.OwnedVal.text(SCHEMA_VERSION_KEY), bsqlite.OwnedVal.text("3"), bsqlite.OwnedVal.Int(now_ms.to_i64())])?;
+    if from <= MIGRATION_0003_VERSION {
+        for stmt in migration_0004_statements() {
+            let _ = db.exec(stmt)?;
+        }
+    }
+    let _ = db.exec_params("INSERT INTO platform_settings(key, value_json, updated_at) VALUES(?, ?, ?) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at", [bsqlite.OwnedVal.text(SCHEMA_VERSION_KEY), bsqlite.OwnedVal.text("4"), bsqlite.OwnedVal.Int(now_ms.to_i64())])?;
 }
 
-/// Idempotent migration runner: no-op returning `MIGRATION_0003_VERSION` when
+/// Idempotent migration runner: no-op returning `MIGRATION_0004_VERSION` when
 /// already applied, else applies every pending statement, seeds bootstrap
 /// rows, and records the version — all inside one transaction, so a crash
 /// mid-migration rolls back and the next boot retries cleanly from version 0
@@ -1645,11 +1786,11 @@ pub fn migrate_sqlite(path: str, now_ms: u64) -> u64 needs { std.sys.Fs } fails 
     let db = bsqlite.Database.open_rw(path)?
     defer bsqlite.Database.close(move db)
     let from = control_schema_version(mut db)?
-    if from >= MIGRATION_0003_VERSION { return MIGRATION_0003_VERSION }
+    if from >= MIGRATION_0004_VERSION { return MIGRATION_0004_VERSION }
     db.transaction(|mut d: bsqlite.Database| {
         run_pending_migrations(mut d, from, now_ms)?
     })?
-    MIGRATION_0003_VERSION
+    MIGRATION_0004_VERSION
 }
 
 /// Inserts the bootstrap plan/org/user exactly once; unique conflicts mean a
@@ -1929,6 +2070,127 @@ pub fn persist_request_logs_sqlite(path: str, project_id: str, entries: [elmo.ta
 
 /// Deletes every persisted row of one project (children first, project row
 /// last) so a hard delete survives a restart.
+priv fn bool_int(used: bool) -> bsqlite.OwnedVal {
+    if used { bsqlite.OwnedVal.Int(1) } else { bsqlite.OwnedVal.Int(0) }
+}
+
+priv fn cell_bool(rs: bsqlite.RowSet, row: u64, col: u64) -> bool fails { bsqlite.Error } {
+    cell_u64(rs, row, col)? != 0
+}
+
+/// Snapshot writers behind `PersistSqlite` for the single-use auth exchange
+/// scopes; `migrate_sqlite` must have run first (tables arrive with
+/// `MIGRATION_0004_SQL`). Each scope is replaced in one transaction, so a
+/// crash never leaves a half-written scope. Callers pass live rows only
+/// (`AuthStore.snapshot_auth_*` filters used/expired), so a consume+flush
+/// deletes the persisted row.
+pub fn persist_auth_codes_sqlite(path: str, codes: [AuthCodeRecord]) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    defer bsqlite.Database.close(move db)
+    db.transaction(|mut d: bsqlite.Database| {
+        let _ = d.exec(AUTH_CODE_DELETE_SQL)?
+        for c in codes {
+            let _ = d.exec_params(AUTH_CODE_INSERT_SQL, [bsqlite.OwnedVal.text(c.codeHash), bsqlite.OwnedVal.text(c.userId), bsqlite.OwnedVal.text(c.scope), bsqlite.OwnedVal.text(c.redirectUri), bsqlite.OwnedVal.text(c.challenge), bsqlite.OwnedVal.text(c.method), bsqlite.OwnedVal.text(c.kind), bsqlite.OwnedVal.Int(c.expiresAtMs.to_i64()), bool_int(c.used)])?
+        }
+    })?
+}
+
+pub fn persist_auth_otps_sqlite(path: str, otps: [AuthOtpRecord]) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    defer bsqlite.Database.close(move db)
+    db.transaction(|mut d: bsqlite.Database| {
+        let _ = d.exec(AUTH_OTP_DELETE_SQL)?
+        for stored in otps {
+            let _ = d.exec_params(AUTH_OTP_INSERT_SQL, [bsqlite.OwnedVal.text(stored.email), bsqlite.OwnedVal.text(stored.codeHash), bsqlite.OwnedVal.Int(stored.expiresAtMs.to_i64()), bsqlite.OwnedVal.Int(stored.attempts.to_i64()), bool_int(stored.used)])?
+        }
+    })?
+}
+
+pub fn persist_auth_grants_sqlite(path: str, grants: [AuthGrantRecord]) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    defer bsqlite.Database.close(move db)
+    db.transaction(|mut d: bsqlite.Database| {
+        let _ = d.exec(AUTH_GRANT_DELETE_SQL)?
+        for entry in grants {
+            let _ = d.exec_params(AUTH_GRANT_INSERT_SQL, [bsqlite.OwnedVal.text(entry.key), bsqlite.OwnedVal.text(entry.email), bsqlite.OwnedVal.Int(entry.expiresAtMs.to_i64()), bool_int(entry.used)])?
+        }
+    })?
+}
+
+pub fn persist_auth_webauthn_sqlite(path: str, challenges: [AuthWebauthnRecord]) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    defer bsqlite.Database.close(move db)
+    db.transaction(|mut d: bsqlite.Database| {
+        let _ = d.exec(AUTH_WEBAUTHN_DELETE_SQL)?
+        for rec in challenges {
+            let _ = d.exec_params(AUTH_WEBAUTHN_INSERT_SQL, [bsqlite.OwnedVal.text(rec.challenge), bsqlite.OwnedVal.text(rec.email), bsqlite.OwnedVal.text(rec.kind), bsqlite.OwnedVal.text(rec.rpId), bsqlite.OwnedVal.text(rec.origin), bsqlite.OwnedVal.Int(rec.expiresAtMs.to_i64()), bool_int(rec.used)])?
+        }
+    })?
+}
+
+/// Loads the persisted auth exchange snapshot for a fresh `AuthStore` at
+/// boot; pair with `AuthStore.restore_exchange_snapshot`, which drops expired
+/// rows. Tables are skipped when absent so older databases still load.
+pub fn load_auth_exchange_sqlite(path: str) -> AuthExchangeSnapshot needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open(path)?
+    defer bsqlite.Database.close(move db)
+    let snap = AuthExchangeSnapshot {}
+    if has_table(mut db, "auth_codes")? {
+        let rows = db.query(AUTH_CODE_SELECT_SQL)?
+        for i in 0..rows.len() {
+            snap.codes.push(AuthCodeRecord {
+                codeHash: cell_text(rows, i, 0)?,
+                userId: cell_text(rows, i, 1)?,
+                scope: cell_text(rows, i, 2)?,
+                redirectUri: cell_text(rows, i, 3)?,
+                challenge: cell_text(rows, i, 4)?,
+                method: cell_text(rows, i, 5)?,
+                kind: cell_text(rows, i, 6)?,
+                expiresAtMs: cell_u64(rows, i, 7)?,
+                used: cell_bool(rows, i, 8)?,
+            })
+        }
+    }
+    if has_table(mut db, "auth_otps")? {
+        let rows = db.query(AUTH_OTP_SELECT_SQL)?
+        for i in 0..rows.len() {
+            snap.otps.push(AuthOtpRecord {
+                email: cell_text(rows, i, 0)?,
+                codeHash: cell_text(rows, i, 1)?,
+                expiresAtMs: cell_u64(rows, i, 2)?,
+                attempts: cell_u64(rows, i, 3)?,
+                used: cell_bool(rows, i, 4)?,
+            })
+        }
+    }
+    if has_table(mut db, "auth_enroll_grants")? {
+        let rows = db.query(AUTH_GRANT_SELECT_SQL)?
+        for i in 0..rows.len() {
+            snap.grants.push(AuthGrantRecord {
+                key: cell_text(rows, i, 0)?,
+                email: cell_text(rows, i, 1)?,
+                expiresAtMs: cell_u64(rows, i, 2)?,
+                used: cell_bool(rows, i, 3)?,
+            })
+        }
+    }
+    if has_table(mut db, "auth_webauthn")? {
+        let rows = db.query(AUTH_WEBAUTHN_SELECT_SQL)?
+        for i in 0..rows.len() {
+            snap.challenges.push(AuthWebauthnRecord {
+                challenge: cell_text(rows, i, 0)?,
+                email: cell_text(rows, i, 1)?,
+                kind: cell_text(rows, i, 2)?,
+                rpId: cell_text(rows, i, 3)?,
+                origin: cell_text(rows, i, 4)?,
+                expiresAtMs: cell_u64(rows, i, 5)?,
+                used: cell_bool(rows, i, 6)?,
+            })
+        }
+    }
+    snap
+}
+
 pub fn purge_project_sqlite(path: str, project_id: str) needs { std.sys.Fs } fails { bsqlite.Error } {
     let db = bsqlite.Database.open_rw(path)?
     defer bsqlite.Database.close(move db)
@@ -2033,10 +2295,11 @@ priv fn deployment_url(slug: str, dep_id: str, environment: str, app_domain: str
 /// deployments, domains (with `verified_at`), secrets (+versions/epochs),
 /// resources, blobs, tokens, members, migrations, invitations, email
 /// destinations/domains (+alias), usage rollups (+AI totals), db_url
-/// overrides, and runtime/request log rings. Tables from
-/// `MIGRATION_0002_SQL`/`MIGRATION_0003_SQL` are skipped when absent so older
-/// databases still load. `next_seq` resumes past the highest seq-minted id
-/// of any scope.
+/// overrides, and runtime/request log rings (auth exchange state lives in
+/// the `auth_*` tables, loaded separately via `load_auth_exchange_sqlite`).
+/// Tables from `MIGRATION_0002_SQL` through `MIGRATION_0004_SQL` are skipped
+/// when absent so older databases still load. `next_seq` resumes past the
+/// highest seq-minted id of any scope.
 pub fn Repository.hydrate_sqlite(move repo: Repository, path: str, app_domain: str) -> Repository needs { std.sys.Fs } fails { bsqlite.Error } {
     let db = bsqlite.Database.open(path)?
     defer bsqlite.Database.close(move db)
@@ -2735,4 +2998,55 @@ CREATE TABLE IF NOT EXISTS control_invitations (
 );
 
 CREATE INDEX IF NOT EXISTS idx_control_invitations_project ON control_invitations(project_id);
+"
+/// Embedded copy of `migrations/0004_auth_exchange.sql` (the file is the
+/// reviewed source; this const is what ships inside binaries).
+/// Generated: `sed 's/"/\"/g' migrations/0004_auth_exchange.sql`.
+pub const MIGRATION_0004_SQL: str = "
+-- elmofire control-plane persistence round four: single-use auth exchange
+-- state (CLI/OAuth authorization codes, Email OTP challenges, enrollment
+-- grants, WebAuthn ceremony challenges). These rows are written on every mint
+-- and rewritten on every consume; a consume+flush deletes the row, so an
+-- in-flight CLI login survives a restart between browser approval and token
+-- exchange without ever resurrecting a used code. No foreign keys: codes may
+-- outlive their user row and must hydrate leniently, never fail the boot.
+PRAGMA foreign_keys = ON;
+
+CREATE TABLE IF NOT EXISTS auth_codes (
+    code_hash TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    scope TEXT NOT NULL DEFAULT '',
+    redirect_uri TEXT NOT NULL DEFAULT '',
+    challenge TEXT NOT NULL DEFAULT '',
+    method TEXT NOT NULL DEFAULT 'S256',
+    kind TEXT NOT NULL DEFAULT 'oauth',
+    expires_at INTEGER NOT NULL,
+    used INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS auth_otps (
+    email TEXT PRIMARY KEY,
+    code_hash TEXT NOT NULL,
+    expires_at INTEGER NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    used INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS auth_enroll_grants (
+    key TEXT PRIMARY KEY,
+    email TEXT NOT NULL,
+    expires_at INTEGER NOT NULL,
+    used INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS auth_webauthn (
+    challenge TEXT PRIMARY KEY,
+    email TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    rp_id TEXT NOT NULL,
+    origin TEXT NOT NULL,
+    expires_at INTEGER NOT NULL,
+    used INTEGER NOT NULL DEFAULT 0
+);
 "

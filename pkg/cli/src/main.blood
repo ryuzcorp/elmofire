@@ -95,6 +95,16 @@ pub fn main() needs { bxum.server.Peers, std.sys.Clock } fails { bxum.server.Ser
         store.with { mut s => aux.with { mut a => a.restore_from_repository(s) } }
         let authn = std.sync.Mutex.new(elmo.auth.AuthStore.new())
         defer { let _ = std.sync.Mutex.into_inner(move authn) }
+        // Reload in-flight CLI/OAuth exchanges (codes, OTPs, grants,
+        // WebAuthn challenges) so logins survive a restart between browser
+        // approval and token exchange.
+        match try elmo.db.load_auth_exchange_sqlite(db_path.clone()) {
+            .Ok(snap) => {
+                let exchange = elmo.api.auth_exchange_from_records(snap)
+                authn.with { mut a => a.restore_exchange_snapshot(exchange, now_ms) }
+            },
+            .Err(e) => std.sys.Stdio.eprintln("elmofire: auth exchange hydrate failed: ${bsqlite.error_text(e)}"),
+        }
         // Project migrations execute for real here: `ProjectDbSqlite` runs
         // each migration against `<data_dir>/<physical_id>.sqlite`
         // transactionally (SPEC §7.5).

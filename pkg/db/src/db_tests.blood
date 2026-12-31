@@ -26,14 +26,14 @@ test "repository records production deployment and updates active pointer" {
 test "migration runner creates all tables and is a no-op on second boot" {
     provide { std.sys.MemFs } {
         let first = migrate_sqlite("control.sqlite", 1000)?
-        assert first == MIGRATION_0003_VERSION
+        assert first == MIGRATION_0004_VERSION
         let second = migrate_sqlite("control.sqlite", 2000)?
-        assert second == MIGRATION_0003_VERSION
+        assert second == MIGRATION_0004_VERSION
         let db = bsqlite.Database.open_rw("control.sqlite")?
         defer bsqlite.Database.close(move db)
         let tables = db.query("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")?
         assert tables.len() > 20
-        for want in ["platform_settings", "plans", "users", "orgs", "projects", "deployments", "project_domains", "sessions", "control_invitations", "project_flags", "usage_rollups", "runtime_logs", "request_logs"] {
+        for want in ["platform_settings", "plans", "users", "orgs", "projects", "deployments", "project_domains", "sessions", "control_invitations", "project_flags", "usage_rollups", "runtime_logs", "request_logs", "auth_codes", "auth_otps", "auth_enroll_grants", "auth_webauthn"] {
             let found = db.query_params("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?", [bsqlite.OwnedVal.text(want)])?
             assert !found.is_empty()
         }
@@ -399,6 +399,48 @@ test "restart round-trips members, tokens, invitations, email, usage, db_url, an
             assert qlogs.len() == 1
             assert qlogs[0].method == "GET" && qlogs[0].path == "/" && qlogs[0].status == 200
             assert fresh.next_seq == 10
+        }
+    }
+}
+
+test "auth exchange snapshots replace whole scopes through SQL" {
+    provide { std.sys.MemFs } {
+        let _ = migrate_sqlite("auth.sqlite", 1000)?
+        provide { PersistSqlite("auth.sqlite") } {
+            let codes: Vec<AuthCodeRecord> = []
+            codes.push(AuthCodeRecord { codeHash: "hash_live", userId: "usr_1", scope: "deploy", redirectUri: "http://127.0.0.1:9/cb", challenge: "ch", method: "S256", kind: "oauth", expiresAtMs: 700_000, used: false })
+            codes.push(AuthCodeRecord { codeHash: "hash_old", userId: "usr_1", scope: "deploy", redirectUri: "http://127.0.0.1:9/cb", challenge: "ch", method: "S256", kind: "oauth", expiresAtMs: 1500, used: false })
+            Persister.persist_auth_codes(codes)?
+            let otps: Vec<AuthOtpRecord> = []
+            otps.push(AuthOtpRecord { email: "dev@elmo.cloud", codeHash: "otp_hash", expiresAtMs: 601_000, attempts: 2, used: false })
+            Persister.persist_auth_otps(otps)?
+            let grants: Vec<AuthGrantRecord> = []
+            grants.push(AuthGrantRecord { key: "grant_hash", email: "dev@elmo.cloud", expiresAtMs: 700_000, used: false })
+            Persister.persist_auth_grants(grants)?
+            let challenges: Vec<AuthWebauthnRecord> = []
+            challenges.push(AuthWebauthnRecord { challenge: "wch-1", email: "dev@elmo.cloud", kind: "registration", rpId: "rp", origin: "https://rp", expiresAtMs: 700_000, used: false })
+            Persister.persist_auth_webauthn(challenges)?
+            let snap = load_auth_exchange_sqlite("auth.sqlite")?
+            assert snap.codes.len() == 2
+            assert snap.codes[0].codeHash == "hash_live" && snap.codes[0].userId == "usr_1"
+            assert snap.codes[0].scope == "deploy" && snap.codes[0].redirectUri == "http://127.0.0.1:9/cb"
+            assert snap.codes[0].challenge == "ch" && snap.codes[0].method == "S256" && snap.codes[0].kind == "oauth"
+            assert snap.codes[0].expiresAtMs == 700_000 && !snap.codes[0].used
+            assert snap.otps.len() == 1
+            assert snap.otps[0].email == "dev@elmo.cloud" && snap.otps[0].codeHash == "otp_hash"
+            assert snap.otps[0].expiresAtMs == 601_000 && snap.otps[0].attempts == 2 && !snap.otps[0].used
+            assert snap.grants.len() == 1
+            assert snap.grants[0].key == "grant_hash" && snap.grants[0].email == "dev@elmo.cloud"
+            assert snap.grants[0].expiresAtMs == 700_000 && !snap.grants[0].used
+            assert snap.challenges.len() == 1
+            assert snap.challenges[0].challenge == "wch-1" && snap.challenges[0].kind == "registration"
+            assert snap.challenges[0].rpId == "rp" && snap.challenges[0].origin == "https://rp"
+            // A second snapshot replaces the scope: consumed rows disappear.
+            let remaining: Vec<AuthCodeRecord> = []
+            remaining.push(AuthCodeRecord { codeHash: "hash_next", userId: "usr_2", scope: "", redirectUri: "", challenge: "", method: "S256", kind: "link", expiresAtMs: 700_000, used: false })
+            Persister.persist_auth_codes(remaining)?
+            let again = load_auth_exchange_sqlite("auth.sqlite")?
+            assert again.codes.len() == 1 && again.codes[0].codeHash == "hash_next"
         }
     }
 }

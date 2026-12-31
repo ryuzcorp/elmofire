@@ -367,6 +367,34 @@ test "email_has_passkeys gates first-key enrollment vs grant-required rotation" 
     assert !auth.email_has_passkeys("other@elmo.cloud")
 }
 
+test "auth exchange snapshots keep live rows and restore drops spent rows" {
+    let auth = AuthStore {}
+    let challenge = pkce_challenge("verifier-1")
+    auth.codes.insert(hash_token("ef_live"), CliAuthCode { codeHash: hash_token("ef_live"), userId: "usr_1", scope: "deploy", redirectUri: "http://127.0.0.1:9/cb", challenge: challenge.clone(), method: "S256", kind: "oauth", expiresAtMs: 700_000, used: false })
+    auth.codes.insert(hash_token("ef_spent"), CliAuthCode { codeHash: hash_token("ef_spent"), userId: "usr_1", scope: "deploy", redirectUri: "", method: "S256", kind: "link", expiresAtMs: 700_000, used: true })
+    auth.codes.insert(hash_token("ef_old"), CliAuthCode { codeHash: hash_token("ef_old"), userId: "usr_1", scope: "deploy", redirectUri: "", method: "S256", kind: "link", expiresAtMs: 1500, used: false })
+    // Snapshots carry live rows only: a consume+flush deletes the row.
+    let live = auth.snapshot_auth_codes(2000)
+    assert live.len() == 1 && live[0].codeHash == hash_token("ef_live")
+    auth.otp.insert("a@b.c", StoredOtp { challenge: OtpChallenge.new("a@b.c", "123456", 1000), used: false })
+    auth.otp.insert("old@b.c", StoredOtp { challenge: OtpChallenge { email: "old@b.c", codeHash: sha256_hex("123456"), expiresAtMs: 1500, attempts: 0 }, used: false })
+    assert auth.snapshot_auth_otps(2000).len() == 1
+    auth.enrollGrants.insert(sha256_hex("ee_live"), EnrollGrant { email: "a@b.c", expiresAtMs: 700_000, used: false })
+    auth.enrollGrants.insert(sha256_hex("ee_old"), EnrollGrant { email: "a@b.c", expiresAtMs: 1500, used: false })
+    assert auth.snapshot_auth_grants(2000).len() == 1
+    auth.webauthn.insert("wch-live", WebauthnChallenge { challenge: "wch-live", email: "a@b.c", kind: "login", rpId: "rp", origin: "https://rp", expiresAtMs: 700_000, used: false })
+    auth.webauthn.insert("wch-old", WebauthnChallenge { challenge: "wch-old", email: "a@b.c", kind: "login", rpId: "rp", origin: "https://rp", expiresAtMs: 1500, used: false })
+    assert auth.snapshot_auth_webauthn(2000).len() == 1
+    // Restore drops expired and used rows even when present in the snapshot.
+    let stale_codes: Vec<CliAuthCode> = []
+    stale_codes.push(CliAuthCode { codeHash: hash_token("ef_old"), userId: "usr_1", scope: "", redirectUri: "", method: "S256", kind: "link", expiresAtMs: 1500, used: false })
+    stale_codes.push(CliAuthCode { codeHash: hash_token("ef_spent"), userId: "usr_1", scope: "", redirectUri: "", method: "S256", kind: "link", expiresAtMs: 700_000, used: true })
+    let fresh = AuthStore {}
+    fresh.restore_exchange_snapshot(AuthExchangeSnapshot { codes: stale_codes, otps: [], grants: [], challenges: [] }, 2000)
+    assert fresh.exchange_code("ef_old", "", "", 2000) is .Err
+    assert fresh.exchange_code("ef_spent", "", "", 2000) is .Err
+}
+
 test "auth store enrollment grants are single-use, email-bound, and expiring" {
     let auth = AuthStore {}
     assert auth.consume_enroll_grant("ee_bogus", "a@b.c", 2000) is .Err

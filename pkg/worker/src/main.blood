@@ -124,6 +124,30 @@ pub layer PersistD1(move db: worker.D1): elmo.db.Persister needs { worker.Host }
             .Err(e) => fail persist_failed(e.message),
         }
     }
+    fn persist_auth_codes(codes: [elmo.db.AuthCodeRecord]) fails { elmo.core.ApiError } {
+        match try persist_auth_codes_d1(db, codes) {
+            .Ok(_) => (),
+            .Err(e) => fail persist_failed(e.message),
+        }
+    }
+    fn persist_auth_otps(otps: [elmo.db.AuthOtpRecord]) fails { elmo.core.ApiError } {
+        match try persist_auth_otps_d1(db, otps) {
+            .Ok(_) => (),
+            .Err(e) => fail persist_failed(e.message),
+        }
+    }
+    fn persist_auth_grants(grants: [elmo.db.AuthGrantRecord]) fails { elmo.core.ApiError } {
+        match try persist_auth_grants_d1(db, grants) {
+            .Ok(_) => (),
+            .Err(e) => fail persist_failed(e.message),
+        }
+    }
+    fn persist_auth_webauthn(challenges: [elmo.db.AuthWebauthnRecord]) fails { elmo.core.ApiError } {
+        match try persist_auth_webauthn_d1(db, challenges) {
+            .Ok(_) => (),
+            .Err(e) => fail persist_failed(e.message),
+        }
+    }
     fn purge_project(project_id: str) fails { elmo.core.ApiError } {
         match try purge_project_d1(db, project_id) {
             .Ok(_) => (),
@@ -320,6 +344,44 @@ priv fn persist_request_logs_d1(db: worker.D1, project_id: str, entries: [elmo.t
     }
 }
 
+/// Snapshot writers behind `PersistD1` for the single-use auth exchange
+/// scopes: one `DELETE` plus `INSERT`s per scope (callers pass live rows
+/// only, so a consume+flush deletes the row). D1 runs each statement in its
+/// own commit, so a crash can leave a scope partially written; the next flush
+/// rewrites it whole and converges, and the `DELETE`-first order fails
+/// closed (a lost code denies the exchange rather than double-spending it).
+priv fn persist_auth_codes_d1(db: worker.D1, codes: [elmo.db.AuthCodeRecord]) needs { worker.Host } fails { worker.Error } {
+    let _ = db.run(elmo.db.AUTH_CODE_DELETE_SQL, d1_no_params())?;
+    for c in codes {
+        let _ = db.run(elmo.db.AUTH_CODE_INSERT_SQL, [worker.Value.text(c.codeHash), worker.Value.text(c.userId), worker.Value.text(c.scope), worker.Value.text(c.redirectUri), worker.Value.text(c.challenge), worker.Value.text(c.method), worker.Value.text(c.kind), d1_int(c.expiresAtMs), d1_used(c.used)])?;
+    }
+}
+
+priv fn persist_auth_otps_d1(db: worker.D1, otps: [elmo.db.AuthOtpRecord]) needs { worker.Host } fails { worker.Error } {
+    let _ = db.run(elmo.db.AUTH_OTP_DELETE_SQL, d1_no_params())?;
+    for stored in otps {
+        let _ = db.run(elmo.db.AUTH_OTP_INSERT_SQL, [worker.Value.text(stored.email), worker.Value.text(stored.codeHash), d1_int(stored.expiresAtMs), d1_int(stored.attempts), d1_used(stored.used)])?;
+    }
+}
+
+priv fn persist_auth_grants_d1(db: worker.D1, grants: [elmo.db.AuthGrantRecord]) needs { worker.Host } fails { worker.Error } {
+    let _ = db.run(elmo.db.AUTH_GRANT_DELETE_SQL, d1_no_params())?;
+    for entry in grants {
+        let _ = db.run(elmo.db.AUTH_GRANT_INSERT_SQL, [worker.Value.text(entry.key), worker.Value.text(entry.email), d1_int(entry.expiresAtMs), d1_used(entry.used)])?;
+    }
+}
+
+priv fn persist_auth_webauthn_d1(db: worker.D1, challenges: [elmo.db.AuthWebauthnRecord]) needs { worker.Host } fails { worker.Error } {
+    let _ = db.run(elmo.db.AUTH_WEBAUTHN_DELETE_SQL, d1_no_params())?;
+    for rec in challenges {
+        let _ = db.run(elmo.db.AUTH_WEBAUTHN_INSERT_SQL, [worker.Value.text(rec.challenge), worker.Value.text(rec.email), worker.Value.text(rec.kind), worker.Value.text(rec.rpId), worker.Value.text(rec.origin), d1_int(rec.expiresAtMs), d1_used(rec.used)])?;
+    }
+}
+
+priv fn d1_used(used: bool) -> worker.Value {
+    if used { d1_int(1) } else { d1_int(0) }
+}
+
 priv fn purge_project_d1(db: worker.D1, project_id: str) needs { worker.Host } fails { worker.Error } {
     for stmt in [elmo.db.RUNTIME_LOG_DELETE_SQL, elmo.db.REQUEST_LOG_DELETE_SQL, elmo.db.USAGE_DAY_DELETE_SQL, elmo.db.USAGE_AI_DELETE_SQL, elmo.db.EMAIL_DEST_DELETE_SQL, elmo.db.EMAIL_DOMAIN_DELETE_SQL, elmo.db.INVITATION_DELETE_SQL, elmo.db.TOKEN_DELETE_SQL, elmo.db.PROJECT_MEMBER_DELETE_SQL, elmo.db.MIGRATION_DELETE_SQL, elmo.db.DOMAIN_DELETE_SQL, elmo.db.SECRET_DELETE_SQL, elmo.db.RESOURCE_DELETE_SQL, elmo.db.DEPLOYMENT_DELETE_SQL] {
         let _ = db.run(stmt, [worker.Value.text(project_id.clone())])?;
@@ -348,7 +410,7 @@ priv fn control_version_d1(db: worker.D1) -> u64 needs { worker.Host } fails { w
 /// transaction through this API, so v1 and v2 steps commit separately).
 priv fn migrate_d1(db: worker.D1, now_ms: u64) -> u64 needs { worker.Host } fails { worker.Error } {
     let from = control_version_d1(db)?
-    if from >= elmo.db.MIGRATION_0003_VERSION { return elmo.db.MIGRATION_0003_VERSION }
+    if from >= elmo.db.MIGRATION_0004_VERSION { return elmo.db.MIGRATION_0004_VERSION }
     if from == 0 {
         for stmt in elmo.db.migration_statements() {
             let _ = db.run(stmt, d1_no_params())?;
@@ -365,8 +427,13 @@ priv fn migrate_d1(db: worker.D1, now_ms: u64) -> u64 needs { worker.Host } fail
             let _ = db.run(stmt, d1_no_params())?;
         }
     }
-    let _ = db.run("INSERT INTO platform_settings(key, value_json, updated_at) VALUES(?, ?, ?) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at", [worker.Value.text(elmo.db.SCHEMA_VERSION_KEY), worker.Value.text("3"), d1_int(now_ms)])?;
-    elmo.db.MIGRATION_0003_VERSION
+    if from <= elmo.db.MIGRATION_0003_VERSION {
+        for stmt in elmo.db.migration_0004_statements() {
+            let _ = db.run(stmt, d1_no_params())?;
+        }
+    }
+    let _ = db.run("INSERT INTO platform_settings(key, value_json, updated_at) VALUES(?, ?, ?) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at", [worker.Value.text(elmo.db.SCHEMA_VERSION_KEY), worker.Value.text("4"), d1_int(now_ms)])?;
+    elmo.db.MIGRATION_0004_VERSION
 }
 
 priv fn seed_bootstrap_d1(db: worker.D1, now_ms: u64) needs { worker.Host } fails { worker.Error } {
@@ -507,6 +574,71 @@ priv fn deployment_of(row: worker.Row, slug: str, app_domain: str) -> elmo.db.De
         createdAt: d1_u64(row, "created_at")?,
         activatedAt: d1_opt_u64(row, "activated_at")?,
     }
+}
+
+/// Loads the persisted auth exchange snapshot from `CONTROL_DB`; pair with
+/// `AuthStore.restore_exchange_snapshot`, which drops expired rows. Tables
+/// are skipped when absent so older databases still load.
+priv fn hydrate_auth_d1(db: worker.D1) -> elmo.db.AuthExchangeSnapshot needs { worker.Host } fails { worker.Error } {
+    let snap = elmo.db.AuthExchangeSnapshot {}
+    if has_table_d1(db, "auth_codes")? {
+        let codes = db.run(elmo.db.AUTH_CODE_SELECT_SQL, d1_no_params())?;
+        let code_rows = codes.rows
+        for row in move code_rows {
+            snap.codes.push(elmo.db.AuthCodeRecord {
+                codeHash: d1_text(row, "code_hash")?,
+                userId: d1_text(row, "user_id")?,
+                scope: d1_text(row, "scope")?,
+                redirectUri: d1_text(row, "redirect_uri")?,
+                challenge: d1_text(row, "challenge")?,
+                method: d1_text(row, "method")?,
+                kind: d1_text(row, "kind")?,
+                expiresAtMs: d1_u64(row, "expires_at")?,
+                used: d1_u64(row, "used")? != 0,
+            })
+        }
+    }
+    if has_table_d1(db, "auth_otps")? {
+        let otps = db.run(elmo.db.AUTH_OTP_SELECT_SQL, d1_no_params())?;
+        let otp_rows = otps.rows
+        for row in move otp_rows {
+            snap.otps.push(elmo.db.AuthOtpRecord {
+                email: d1_text(row, "email")?,
+                codeHash: d1_text(row, "code_hash")?,
+                expiresAtMs: d1_u64(row, "expires_at")?,
+                attempts: d1_u64(row, "attempts")?,
+                used: d1_u64(row, "used")? != 0,
+            })
+        }
+    }
+    if has_table_d1(db, "auth_enroll_grants")? {
+        let grants = db.run(elmo.db.AUTH_GRANT_SELECT_SQL, d1_no_params())?;
+        let grant_rows = grants.rows
+        for row in move grant_rows {
+            snap.grants.push(elmo.db.AuthGrantRecord {
+                key: d1_text(row, "key")?,
+                email: d1_text(row, "email")?,
+                expiresAtMs: d1_u64(row, "expires_at")?,
+                used: d1_u64(row, "used")? != 0,
+            })
+        }
+    }
+    if has_table_d1(db, "auth_webauthn")? {
+        let challenges = db.run(elmo.db.AUTH_WEBAUTHN_SELECT_SQL, d1_no_params())?;
+        let challenge_rows = challenges.rows
+        for row in move challenge_rows {
+            snap.challenges.push(elmo.db.AuthWebauthnRecord {
+                challenge: d1_text(row, "challenge")?,
+                email: d1_text(row, "email")?,
+                kind: d1_text(row, "kind")?,
+                rpId: d1_text(row, "rp_id")?,
+                origin: d1_text(row, "origin")?,
+                expiresAtMs: d1_u64(row, "expires_at")?,
+                used: d1_u64(row, "used")? != 0,
+            })
+        }
+    }
+    snap
 }
 
 /// Hydrates every persisted scope from `CONTROL_DB`. Mirrors
@@ -863,6 +995,19 @@ pub fn main() needs { worker.Host } {
         match try worker.d1("CONTROL_DB") {
             .Ok(control) => {
                 let repo = boot_control_repo(control, platform.app_domain.clone())
+                // Reload in-flight CLI/OAuth exchanges (codes, OTPs, grants,
+                // WebAuthn challenges) so logins survive a worker restart.
+                match try hydrate_auth_d1(control) {
+                    .Ok(snap) => {
+                        let now = match try d1_now_ms(control) {
+                            .Ok(n) => n,
+                            .Err(_) => 0,
+                        }
+                        let exchange = elmo.api.auth_exchange_from_records(snap)
+                        authn.with { mut a => a.restore_exchange_snapshot(exchange, now) }
+                    },
+                    .Err(e) => worker.log("elmofire: CONTROL_DB auth hydrate failed (${e.message}); starting with empty exchange state"),
+                }
                 let store = std.sync.Mutex.new(repo)
                 defer { let _ = std.sync.Mutex.into_inner(move store) }
                 store.with { mut s => aux.with { mut a => a.restore_from_repository(s) } }

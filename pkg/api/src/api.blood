@@ -372,6 +372,95 @@ priv fn mint_session(authn: view std.sync.Mutex<elmo.auth.AuthStore>, user: elmo
     .Ok((move jar, TokenResponse { access_token: token, expires_in: 86_400 }))
 }
 
+/// Converts a live `AuthStore` code snapshot into persistable rows (mirrors
+/// `StoredToken`/`ProjectToken`: `elmo.db` owns rows, `elmo.auth` owns state).
+priv fn auth_code_records(codes: [elmo.auth.CliAuthCode]) -> Vec<elmo.db.AuthCodeRecord> {
+    let out: Vec<elmo.db.AuthCodeRecord> = []
+    for c in codes {
+        out.push(elmo.db.AuthCodeRecord { codeHash: c.codeHash.clone(), userId: c.userId.clone(), scope: c.scope.clone(), redirectUri: c.redirectUri.clone(), challenge: c.challenge.clone(), method: c.method.clone(), kind: c.kind.clone(), expiresAtMs: c.expiresAtMs, used: c.used })
+    }
+    out
+}
+
+priv fn auth_otp_records(otps: [elmo.auth.StoredOtp]) -> Vec<elmo.db.AuthOtpRecord> {
+    let out: Vec<elmo.db.AuthOtpRecord> = []
+    for stored in otps {
+        out.push(elmo.db.AuthOtpRecord { email: stored.challenge.email.clone(), codeHash: stored.challenge.codeHash.clone(), expiresAtMs: stored.challenge.expiresAtMs, attempts: stored.challenge.attempts, used: stored.used })
+    }
+    out
+}
+
+priv fn auth_grant_records(grants: [elmo.auth.StoredEnrollGrant]) -> Vec<elmo.db.AuthGrantRecord> {
+    let out: Vec<elmo.db.AuthGrantRecord> = []
+    for entry in grants {
+        out.push(elmo.db.AuthGrantRecord { key: entry.key.clone(), email: entry.grant.email.clone(), expiresAtMs: entry.grant.expiresAtMs, used: entry.grant.used })
+    }
+    out
+}
+
+priv fn auth_webauthn_records(challenges: [elmo.auth.WebauthnChallenge]) -> Vec<elmo.db.AuthWebauthnRecord> {
+    let out: Vec<elmo.db.AuthWebauthnRecord> = []
+    for rec in challenges {
+        out.push(elmo.db.AuthWebauthnRecord { challenge: rec.challenge.clone(), email: rec.email.clone(), kind: rec.kind.clone(), rpId: rec.rpId.clone(), origin: rec.origin.clone(), expiresAtMs: rec.expiresAtMs, used: rec.used })
+    }
+    out
+}
+
+/// Rebuilds an `AuthStore`-ready exchange snapshot from persisted rows for
+/// boot hydration (both entrypoints) and restart tests. Pair with
+/// `AuthStore.restore_exchange_snapshot`, which drops expired rows.
+pub fn auth_exchange_from_records(snap: elmo.db.AuthExchangeSnapshot) -> elmo.auth.AuthExchangeSnapshot {
+    let out = elmo.auth.AuthExchangeSnapshot {}
+    let codes = snap.codes.clone()
+    for c in codes {
+        out.codes.push(elmo.auth.CliAuthCode { codeHash: c.codeHash.clone(), userId: c.userId.clone(), scope: c.scope.clone(), redirectUri: c.redirectUri.clone(), challenge: c.challenge.clone(), method: c.method.clone(), kind: c.kind.clone(), expiresAtMs: c.expiresAtMs, used: c.used })
+    }
+    let otps = snap.otps.clone()
+    for stored in otps {
+        out.otps.push(elmo.auth.StoredOtp {
+            challenge: elmo.auth.OtpChallenge { email: stored.email.clone(), codeHash: stored.codeHash.clone(), expiresAtMs: stored.expiresAtMs, attempts: stored.attempts },
+            used: stored.used,
+        })
+    }
+    let grants = snap.grants.clone()
+    for entry in grants {
+        out.grants.push(elmo.auth.StoredEnrollGrant {
+            key: entry.key.clone(),
+            grant: elmo.auth.EnrollGrant { email: entry.email.clone(), expiresAtMs: entry.expiresAtMs, used: entry.used },
+        })
+    }
+    let challenges = snap.challenges.clone()
+    for rec in challenges {
+        out.challenges.push(elmo.auth.WebauthnChallenge { challenge: rec.challenge.clone(), email: rec.email.clone(), kind: rec.kind.clone(), rpId: rec.rpId.clone(), origin: rec.origin.clone(), expiresAtMs: rec.expiresAtMs, used: rec.used })
+    }
+    out
+}
+
+/// Write-through flushes for the single-use auth exchange scopes. Each mint
+/// or consume of a code, OTP challenge, enrollment grant, or WebAuthn
+/// challenge calls its matching flush so the row survives a restart; consume
+/// paths flush after marking used, and snapshots carry live rows only, so the
+/// flushed row is deleted rather than resurrected.
+priv fn flush_auth_codes(authn: view std.sync.Mutex<elmo.auth.AuthStore>, now: u64) -> Result<(), elmo.core.ApiError> needs { elmo.db.Persister } {
+    let codes = authn.with { mut a => a.snapshot_auth_codes(now) }
+    try { elmo.db.Persister.persist_auth_codes(auth_code_records(codes))? }
+}
+
+priv fn flush_auth_otps(authn: view std.sync.Mutex<elmo.auth.AuthStore>, now: u64) -> Result<(), elmo.core.ApiError> needs { elmo.db.Persister } {
+    let otps = authn.with { mut a => a.snapshot_auth_otps(now) }
+    try { elmo.db.Persister.persist_auth_otps(auth_otp_records(otps))? }
+}
+
+priv fn flush_auth_grants(authn: view std.sync.Mutex<elmo.auth.AuthStore>, now: u64) -> Result<(), elmo.core.ApiError> needs { elmo.db.Persister } {
+    let grants = authn.with { mut a => a.snapshot_auth_grants(now) }
+    try { elmo.db.Persister.persist_auth_grants(auth_grant_records(grants))? }
+}
+
+priv fn flush_auth_webauthn(authn: view std.sync.Mutex<elmo.auth.AuthStore>, now: u64) -> Result<(), elmo.core.ApiError> needs { elmo.db.Persister } {
+    let challenges = authn.with { mut a => a.snapshot_auth_webauthn(now) }
+    try { elmo.db.Persister.persist_auth_webauthn(auth_webauthn_records(challenges))? }
+}
+
 /// Best-effort client key for OTP rate limiting (direct serve has no proxy
 /// addresses worth distinguishing; the email key does the real work).
 priv fn peer_ip(req: bxum.Request) -> str {
@@ -2788,6 +2877,7 @@ pub fn routes(
             return .Err(elmo.core.ApiError.new(.InvalidRequest, "This WebAuthn origin is not allowed for this platform."))
         }
         let issued = authn.with { mut a => try a.issue_webauthn(email.clone(), kind, webauthn_rp_id(origin.clone()), origin.clone(), now) }?
+        flush_auth_webauthn(authn, now)?
         // M3: issuing options is not a ceremony completion — never create the
         // user here. Unknown emails simply get no allow-list (registration
         // enrolls at verify time); the bootstrap owner flow is untouched.
@@ -2820,6 +2910,7 @@ pub fn routes(
         let .Some(issued) = authn.with { mut a => a.consume_webauthn(body.value.challenge.trim(), now) } else {
             return .Err(elmo.core.ApiError.new(.Unauthorized, "Passkey challenge is unknown, expired, or was already used."))
         }
+        flush_auth_webauthn(authn, now)?
         if issued.email != email {
             return .Err(elmo.core.ApiError.new(.Unauthorized, "Passkey challenge was issued for a different email."))
         }
@@ -2833,6 +2924,7 @@ pub fn routes(
             let needs_grant = authn.with { mut a => elmo.auth.AuthStore.email_has_passkeys(a, email.clone()) }
             if needs_grant {
                 authn.with { mut a => a.consume_enroll_grant(body.value.enrollmentToken.trim(), email.clone(), now) }?
+                flush_auth_grants(authn, now)?
             }
             let .Some(att) = oidc.b64u_decode(body.value.attestationObject.trim()) else {
                 return .Err(elmo.core.ApiError.new(.InvalidRequest, "attestationObject must be base64url."))
@@ -2900,14 +2992,10 @@ pub fn routes(
             },
             .Ok(_) => {},
         }
-        let code = authn.with { mut a => a.issue_otp(email.clone(), ip.clone(), now) }
-        match code {
-            .Ok(_) => {
-                log_otp(platform.display_name, email.clone(), auth_cfg.smtpHost.clone())
-                .Ok((bxum.HeaderMap.new(), .NoContent))
-            },
-            .Err(e) => .Err(e),
-        }
+        authn.with { mut a => a.issue_otp(email.clone(), ip.clone(), now) }?
+        flush_auth_otps(authn, now)?
+        log_otp(platform.display_name, email.clone(), auth_cfg.smtpHost.clone())
+        .Ok((bxum.HeaderMap.new(), .NoContent))
     })
 
     // Email-ownership proof: a valid Email OTP alone never opens a session. It
@@ -2918,12 +3006,12 @@ pub fn routes(
     r.post("/auth/otp/verify", { (body: bxum.Json<OtpVerifyInput>) -> Result<bxum.Json<OtpVerifyOutput>, elmo.core.ApiError> =>
         let email = body.value.email.trim()
         let now = now_ms()
-        authn.with { mut a => a.verify_otp(email.clone(), body.value.code.trim(), now) }?
-        let grant = authn.with { mut a => a.issue_enroll_grant(email.clone(), now) }
-        match grant {
-            .Ok(g) => .Ok(bxum.Json { value: OtpVerifyOutput { enrollment_token: g, expires_in: elmo.auth.ENROLL_GRANT_TTL_MS / 1000 } }),
-            .Err(e) => .Err(e),
-        }
+        let verified = authn.with { mut a => a.verify_otp(email.clone(), body.value.code.trim(), now) }
+        flush_auth_otps(authn, now)?
+        verified?
+        let grant = authn.with { mut a => a.issue_enroll_grant(email.clone(), now) }?
+        flush_auth_grants(authn, now)?
+        .Ok(bxum.Json { value: OtpVerifyOutput { enrollment_token: grant, expires_in: elmo.auth.ENROLL_GRANT_TTL_MS / 1000 } })
     })
 
     // Logged-in add-key: the session plus an OTP-issued enrollment grant for
@@ -2936,6 +3024,7 @@ pub fn routes(
         let .Some(issued) = authn.with { mut a => a.consume_webauthn(body.value.challenge.trim(), now) } else {
             return .Err(elmo.core.ApiError.new(.Unauthorized, "Passkey challenge is unknown, expired, or was already used."))
         }
+        flush_auth_webauthn(authn, now)?
         if issued.kind != "registration" {
             return .Err(elmo.core.ApiError.new(.InvalidRequest, "This endpoint enrolls new keys; request a registration challenge."))
         }
@@ -2965,6 +3054,7 @@ pub fn routes(
         let .Some(issued) = authn.with { mut a => a.consume_webauthn(body.value.challenge.trim(), now) } else {
             return .Err(elmo.core.ApiError.new(.Unauthorized, "Passkey challenge is unknown, expired, or was already used."))
         }
+        flush_auth_webauthn(authn, now)?
         if issued.kind != "registration" {
             return .Err(elmo.core.ApiError.new(.InvalidRequest, "Recovery enrolls a new key; request a registration challenge."))
         }
@@ -3026,6 +3116,7 @@ pub fn routes(
     r.post("/auth/exchange", { (body: bxum.Json<ExchangeInput>) -> Result<bxum.Json<TokenResponse>, elmo.core.ApiError> =>
         let now = now_ms()
         let (user_id, _scope) = authn.with { mut a => a.exchange_code(body.value.code.trim(), body.value.redirectUri, body.value.verifier, now) }?
+        flush_auth_codes(authn, now)?
         let user = authn.with { mut a => a.lookup_user(user_id) }
         let .Some(u) = user else {
             return .Err(elmo.core.ApiError.new(.Unauthorized, "Authorization code user no longer exists."))
@@ -3048,6 +3139,7 @@ pub fn routes(
         let code = body.value.code.trim()
         let (redirect_uri, verifier) = cli_exchange_params(authn, body.value)?
         let (user_id, _scope) = authn.with { mut a => a.exchange_code(code.clone(), redirect_uri, verifier, now) }?
+        flush_auth_codes(authn, now)?
         let user = authn.with { mut a => a.lookup_user(user_id) }
         let .Some(u) = user else {
             return .Err(elmo.core.ApiError.new(.Unauthorized, "Authorization code user no longer exists."))
@@ -3078,6 +3170,7 @@ pub fn routes(
         }
         let now = now_ms()
         let code = authn.with { mut a => try a.issue_code(user.id.clone(), body.value.scope, body.value.redirectUri, body.value.codeChallenge, "S256", "oauth", now) }?
+        flush_auth_codes(authn, now)?
         .Ok(bxum.Json { value: ApproveOutput { code, redirectUri: body.value.redirectUri.clone(), state: body.value.state.clone() } })
     })
 
@@ -3087,6 +3180,7 @@ pub fn routes(
         }
         let now = now_ms()
         let (user_id, _scope) = authn.with { mut a => a.exchange_code(body.value.code.trim(), body.value.redirectUri, body.value.verifier, now) }?
+        flush_auth_codes(authn, now)?
         let user = authn.with { mut a => a.lookup_user(user_id) }
         let .Some(u) = user else {
             return .Err(elmo.core.ApiError.new(.Unauthorized, "Authorization code user no longer exists."))
@@ -3201,6 +3295,7 @@ pub fn routes(
         let user = enforce_authed(req.headers, authn, now_ms())?
         let now = now_ms()
         let code = authn.with { mut a => try a.issue_code(user.id.clone(), "cli", "", "", "plain", "link", now) }?
+        flush_auth_codes(authn, now)?
         .Ok(bxum.Json { value: LinkOutput { code } })
     })
 
@@ -3230,6 +3325,7 @@ pub fn routes(
         let scope = body.value.scope.trim()
         let scope_value = if scope.is_empty() { "deploy" } else { scope }
         let code = authn.with { mut a => try a.issue_code(user.id.clone(), scope_value.clone(), body.value.redirect_uri.clone(), body.value.code_challenge.clone(), "S256", "oauth", now) }?
+        flush_auth_codes(authn, now)?
         .Ok(bxum.Json { value: LinkConfirmOutput { confirmed: true, redirect_to: build_link_redirect_to(body.value.redirect_uri.clone(), code.clone(), body.value.state.clone()) } })
     })
 

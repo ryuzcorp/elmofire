@@ -715,6 +715,24 @@ pub struct CliAuthCode {
     pub used: bool = false,
 }
 
+/// A persisted enrollment grant row: the map key (SHA-256 of the plaintext
+/// `ee_...` token) plus the grant. The plaintext never touches the store.
+@derive(std.Json, Eq, Show)
+pub struct StoredEnrollGrant {
+    pub key: str,
+    pub grant: EnrollGrant,
+}
+
+/// Whole-table snapshot of every single-use auth exchange scope, written by
+/// `elmo.db` after each mint/consume and reloaded at boot into a fresh store.
+@derive(std.Json, Eq, Show)
+pub struct AuthExchangeSnapshot {
+    pub codes: Vec<CliAuthCode> = [],
+    pub otps: Vec<StoredOtp> = [],
+    pub grants: Vec<StoredEnrollGrant> = [],
+    pub challenges: Vec<WebauthnChallenge> = [],
+}
+
 /// In-process PaaS auth state. Sessions, OTPs, challenges, and codes are
 /// short-lived by design; long-term identity lives in SQLite (`elmo.db`), and
 /// the `AuthChallengeStore` Durable Object mirrors these semantics for fleet.
@@ -1112,6 +1130,127 @@ pub fn AuthStore.issue_code(mut auth: AuthStore, user_id: str, scope: str, redir
 /// redirect-locked, and PKCE-verified. OAuth-kind codes must carry an S256
 /// challenge; `link`-kind codes are same-account handoffs whose check happens
 /// at the call site (H1 backstop: `plain`/missing never verifies for OAuth).
+/// Live authorization codes for a write-through flush: unused and unexpired
+/// as of `now_ms`. Used or expired rows are omitted so a consume+flush
+/// deletes the persisted row and a restart can never resurrect a spent code.
+pub fn AuthStore.snapshot_auth_codes(auth: AuthStore, now_ms: u64) -> Vec<CliAuthCode> {
+    let out: Vec<CliAuthCode> = []
+    let hashes: Vec<str> = []
+    for hash in auth.codes.keys_view() {
+        hashes.push(hash.clone())
+    }
+    let i: u64 = 0
+    while i < hashes.len() {
+        if auth.codes.lookup(hashes[i].clone()) is .Some(rec) {
+            if !rec.used && now_ms <= rec.expiresAtMs {
+                out.push(rec.clone())
+            }
+        }
+        i += 1
+    }
+    out
+}
+
+/// Live Email OTP challenges for a write-through flush (keyed by email).
+pub fn AuthStore.snapshot_auth_otps(auth: AuthStore, now_ms: u64) -> Vec<StoredOtp> {
+    let out: Vec<StoredOtp> = []
+    let emails: Vec<str> = []
+    for email in auth.otp.keys_view() {
+        emails.push(email.clone())
+    }
+    let i: u64 = 0
+    while i < emails.len() {
+        if auth.otp.lookup(emails[i].clone()) is .Some(stored) {
+            if !stored.used && now_ms <= stored.challenge.expiresAtMs {
+                out.push(stored.clone())
+            }
+        }
+        i += 1
+    }
+    out
+}
+
+/// Live enrollment grants for a write-through flush (keyed by token hash).
+pub fn AuthStore.snapshot_auth_grants(auth: AuthStore, now_ms: u64) -> Vec<StoredEnrollGrant> {
+    let out: Vec<StoredEnrollGrant> = []
+    let keys: Vec<str> = []
+    for key in auth.enrollGrants.keys_view() {
+        keys.push(key.clone())
+    }
+    let i: u64 = 0
+    while i < keys.len() {
+        if auth.enrollGrants.lookup(keys[i].clone()) is .Some(grant) {
+            if !grant.used && now_ms <= grant.expiresAtMs {
+                out.push(StoredEnrollGrant { key: keys[i].clone(), grant: grant.clone() })
+            }
+        }
+        i += 1
+    }
+    out
+}
+
+/// Live WebAuthn ceremony challenges for a write-through flush.
+pub fn AuthStore.snapshot_auth_webauthn(auth: AuthStore, now_ms: u64) -> Vec<WebauthnChallenge> {
+    let out: Vec<WebauthnChallenge> = []
+    let challenges: Vec<str> = []
+    for challenge in auth.webauthn.keys_view() {
+        challenges.push(challenge.clone())
+    }
+    let i: u64 = 0
+    while i < challenges.len() {
+        if auth.webauthn.lookup(challenges[i].clone()) is .Some(rec) {
+            if !rec.used && now_ms <= rec.expiresAtMs {
+                out.push(rec.clone())
+            }
+        }
+        i += 1
+    }
+    out
+}
+
+/// Reloads a persisted exchange snapshot into a fresh store at boot. Expired
+/// or used rows are skipped (never persisted, but defense in depth for rows
+/// written before their TTL lapsed): anything loaded here is live as of
+/// `now_ms`, and the existing consume paths re-check expiry on use.
+pub fn AuthStore.restore_exchange_snapshot(mut auth: AuthStore, snap: AuthExchangeSnapshot, now_ms: u64) {
+    let codes = snap.codes.clone()
+    let i: u64 = 0
+    while i < codes.len() {
+        let rec = codes[i].clone()
+        if !rec.used && now_ms <= rec.expiresAtMs {
+            auth.codes.insert(rec.codeHash.clone(), rec)
+        }
+        i += 1
+    }
+    let otps = snap.otps.clone()
+    let j: u64 = 0
+    while j < otps.len() {
+        let stored = otps[j].clone()
+        if !stored.used && now_ms <= stored.challenge.expiresAtMs {
+            auth.otp.insert(stored.challenge.email.clone(), stored)
+        }
+        j += 1
+    }
+    let grants = snap.grants.clone()
+    let k: u64 = 0
+    while k < grants.len() {
+        let entry = grants[k].clone()
+        if !entry.grant.used && now_ms <= entry.grant.expiresAtMs {
+            auth.enrollGrants.insert(entry.key.clone(), entry.grant)
+        }
+        k += 1
+    }
+    let challenges = snap.challenges.clone()
+    let m: u64 = 0
+    while m < challenges.len() {
+        let rec = challenges[m].clone()
+        if !rec.used && now_ms <= rec.expiresAtMs {
+            auth.webauthn.insert(rec.challenge.clone(), rec)
+        }
+        m += 1
+    }
+}
+
 pub fn AuthStore.exchange_code(mut auth: AuthStore, code: str, redirect_uri: str, verifier: str, now_ms: u64) -> Result<(str, str), elmo.core.ApiError> {
     let .Some(rec) = auth.codes.lookup(hash_token(code.trim())) else {
         return .Err(elmo.core.ApiError.new(.Unauthorized, "Authorization code is invalid or was already used."))
