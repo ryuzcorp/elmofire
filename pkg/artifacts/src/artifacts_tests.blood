@@ -91,17 +91,32 @@ test "events replay real phases per deployment status" {
     assert encoded.contains("\"seq\":3")
 }
 
-test "FsBlobStore persists blobs and hydrate_blobs_fs reloads them verified" {
+test "FsBlobStore persists blobs, releases, and active pointer across reload" {
     provide { std.sys.MemFs } {
         let data = [104u8, 101, 108, 108, 111].to_vec()
         let sha = elmo.auth.encode_hex_sha256(data.clone())
+        let pack = ReleasePack {
+            projectId: "prj_1",
+            deploymentId: "dpl_1",
+            releaseRef: "refs/deployments/dpl_1",
+            workerSha256: .None,
+            assetSha256s: [sha.clone()].to_vec(),
+            createdAt: 1000,
+        }
         provide { FsBlobStore(".") } {
-            BlobStore.put_blob("sys-workers-prj_1", sha.clone(), data.view_of())?
+            BlobStore.put_blob("sys-assets-prj_1", sha.clone(), data.view_of())?
+            BlobStore.put_release(pack)?
+            BlobStore.set_active_release("prj_1", "dpl_1")?
         }
         let fresh = ArtifactIndex.new()
         let loaded = fresh.hydrate_blobs_fs(".")
         assert loaded == 1
-        assert fresh.has_blob("sys-workers-prj_1", sha.clone())
-        assert !fresh.has_blob("sys-assets-prj_1", sha)
+        assert fresh.has_blob("sys-assets-prj_1", sha.clone())
+        assert !fresh.has_blob("sys-workers-prj_1", sha)
+        assert fresh.active_release("prj_1") is .Some(live) && live.deploymentId == "dpl_1"
+        assert content_type_for_path("/index.html") == "text/html; charset=utf-8"
+        assert content_type_for_path("/assets/app.js") == "application/javascript; charset=utf-8"
+        assert content_type_for_path("/styles.css") == "text/css; charset=utf-8"
+        assert content_type_for_path("/blob.bin") == "application/octet-stream"
     }
 }

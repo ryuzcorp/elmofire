@@ -313,11 +313,13 @@ pub fn deploy_event(deployment_id: str, phase: str, seq: u64) -> DeployEvent {
     DeployEvent { deploymentId: deployment_id.clone(), phase: phase.clone(), seq }
 }
 
-/// Optional durable blob persistence backend for `ArtifactIndex`. The default
-/// layer is memory-only; `elmo.cli` provides `FsBlobStore` so uploaded blobs
-/// survive restarts.
+/// Optional durable blob + release persistence backend for `ArtifactIndex`.
+/// The default layer is memory-only; `elmo.cli` provides `FsBlobStore` so
+/// uploaded blobs, release packs, and live pointers survive restarts.
 pub shareable service BlobStore default NoBlobStore {
     fn put_blob(ns: str, sha256: str, data: [u8]) fails { elmo.core.ApiError }
+    fn put_release(pack: ReleasePack) fails { elmo.core.ApiError }
+    fn set_active_release(project_id: str, deployment_id: str) fails { elmo.core.ApiError }
 }
 
 pub layer NoBlobStore: BlobStore {
@@ -326,6 +328,13 @@ pub layer NoBlobStore: BlobStore {
         let _ = sha256
         let _ = data
     }
+    fn put_release(pack: ReleasePack) fails { elmo.core.ApiError } {
+        let _ = pack
+    }
+    fn set_active_release(project_id: str, deployment_id: str) fails { elmo.core.ApiError } {
+        let _ = project_id
+        let _ = deployment_id
+    }
 }
 
 /// Encodes `(ns, sha256)` into a flat filename (`<ns>__<sha256>`).
@@ -333,7 +342,37 @@ pub fn blob_filename(ns: str, sha256: str) -> str {
     "${ns}__${sha256}"
 }
 
-/// Filesystem-backed `BlobStore` writing verified blobs to `<dir>/<ns>__<sha256>`.
+pub fn release_filename(project_id: str, deployment_id: str) -> str {
+    "release__${clean_id(project_id)}__${clean_id(deployment_id)}.json"
+}
+
+pub fn active_release_filename(project_id: str) -> str {
+    "prod__${clean_id(project_id)}.txt"
+}
+
+/// Best-effort Content-Type for static assets served directly on `*.<app_domain>`.
+pub fn content_type_for_path(path: str) -> str {
+    let p = std.text.lower(path.trim())
+    if p.ends_with(".html") || p.ends_with(".htm") { return "text/html; charset=utf-8" }
+    if p.ends_with(".css") { return "text/css; charset=utf-8" }
+    if p.ends_with(".js") || p.ends_with(".mjs") { return "application/javascript; charset=utf-8" }
+    if p.ends_with(".json") || p.ends_with(".map") { return "application/json; charset=utf-8" }
+    if p.ends_with(".svg") { return "image/svg+xml" }
+    if p.ends_with(".png") { return "image/png" }
+    if p.ends_with(".jpg") || p.ends_with(".jpeg") { return "image/jpeg" }
+    if p.ends_with(".webp") { return "image/webp" }
+    if p.ends_with(".gif") { return "image/gif" }
+    if p.ends_with(".ico") { return "image/x-icon" }
+    if p.ends_with(".txt") { return "text/plain; charset=utf-8" }
+    if p.ends_with(".xml") { return "application/xml; charset=utf-8" }
+    if p.ends_with(".woff2") { return "font/woff2" }
+    if p.ends_with(".woff") { return "font/woff" }
+    if p.ends_with(".wasm") { return "application/wasm" }
+    "application/octet-stream"
+}
+
+/// Filesystem-backed `BlobStore` writing verified blobs, release packs, and
+/// active production pointers to `dir`.
 pub layer FsBlobStore(dir: str): BlobStore needs { std.sys.Fs } {
     fn put_blob(ns: str, sha256: str, data: [u8]) fails { elmo.core.ApiError } {
         if artifact.validate_namespace(ns) is .Some(reason) {
@@ -348,15 +387,32 @@ pub layer FsBlobStore(dir: str): BlobStore needs { std.sys.Fs } {
             .Err(_) => fail elmo.core.ApiError.new(.InternalError, "Failed to persist artifact blob '${sha256}'."),
         }
     }
+    fn put_release(pack: ReleasePack) fails { elmo.core.ApiError } {
+        let target = std.path.join(dir.clone(), release_filename(pack.projectId.clone(), pack.deploymentId.clone()))
+        let encoded = std.json.encode(pack)
+        match try std.sys.Fs.write(target, std.bytes.of_str(encoded)) {
+            .Ok(_) => (),
+            .Err(_) => fail elmo.core.ApiError.new(.InternalError, "Failed to persist release pack '${pack.deploymentId}'."),
+        }
+    }
+    fn set_active_release(project_id: str, deployment_id: str) fails { elmo.core.ApiError } {
+        let target = std.path.join(dir.clone(), active_release_filename(project_id.clone()))
+        match try std.sys.Fs.write(target, std.bytes.of_str(deployment_id.clone())) {
+            .Ok(_) => (),
+            .Err(_) => fail elmo.core.ApiError.new(.InternalError, "Failed to persist active release for '${project_id}'."),
+        }
+    }
 }
 
-/// Reloads every persisted `<ns>__<sha256>` blob file in `dir` into `idx`,
-/// re-verifying its SHA-256 digest via `ingest_blob`.
+/// Reloads every persisted blob (`<ns>__<sha256>`), release pack
+/// (`release__<project>__<dep>.json`), and active pointer (`prod__<project>.txt`)
+/// in `dir` into `idx`. Blobs re-verify SHA-256 via `ingest_blob`.
 pub fn ArtifactIndex.hydrate_blobs_fs(mut idx: ArtifactIndex, dir: str) -> u64 needs { std.sys.Fs } {
     let entries = (try std.sys.Fs.list(dir.clone())).ok() ?? []
     let loaded: u64 = 0
     for entry in entries {
         let name = entry.name.clone()
+        if name.starts_with("release__") || name.starts_with("prod__") { continue }
         let sep = match try name.find("__") {
             .Ok(i) => i,
             .Err(_) => continue,
@@ -372,6 +428,34 @@ pub fn ArtifactIndex.hydrate_blobs_fs(mut idx: ArtifactIndex, dir: str) -> u64 n
         match try idx.ingest_blob(ns, sha, bytes) {
             .Ok(_) => { loaded += 1 },
             .Err(_) => continue,
+        }
+    }
+    for entry in entries {
+        let name = entry.name.clone()
+        if !name.starts_with("release__") || !name.ends_with(".json") { continue }
+        let full = std.path.join(dir.clone(), name)
+        let bytes = match try std.sys.Fs.read(full) {
+            .Ok(b) => b,
+            .Err(_) => continue,
+        }
+        let text = std.text.from_utf8_lossy(bytes)
+        let decoded: Option<ReleasePack> = try std.json.decode(text)
+        if decoded is .Some(pack) {
+            idx.releases.insert(release_key(pack.projectId.clone(), pack.deploymentId.clone()), pack)
+        }
+    }
+    for entry in entries {
+        let name = entry.name.clone()
+        if !name.starts_with("prod__") || !name.ends_with(".txt") { continue }
+        let project_id = name[6..name.len() - 4].clone()
+        let full = std.path.join(dir.clone(), name)
+        let bytes = match try std.sys.Fs.read(full) {
+            .Ok(b) => b,
+            .Err(_) => continue,
+        }
+        let dep_id = std.text.from_utf8_lossy(bytes).trim()
+        if !project_id.is_empty() && !dep_id.is_empty() {
+            idx.prod.insert(project_id, dep_id)
         }
     }
     loaded

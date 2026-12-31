@@ -3932,10 +3932,24 @@ pub fn routes(
             } }
             pre?
             let prev_active = proj.activeDeploymentId.clone()
+            let manifest_json = std.json.encode(body.value.assets.clone())
             let res: Result<elmo.db.DeploymentRecord, elmo.core.ApiError> = artifact_idx.with { mut idx =>
                 store.with { mut s => try {
                     let dep = if environment == "production" {
-                        s.record_deployment(proj.id.clone(), environment.clone(), worker_sha.clone(), app_domain.clone(), ts)?
+                        let base_dep = s.record_deployment(proj.id.clone(), environment.clone(), worker_sha.clone(), app_domain.clone(), ts)?
+                        let with_manifest = elmo.db.DeploymentRecord { assetManifestJson: manifest_json.clone(), ..base_dep }
+                        elmo.db.Persister.persist_deployment(with_manifest.clone())?
+                        let hist = s.deployments.lookup(proj.id.clone()) ?? []
+                        let next_hist: Vec<elmo.db.DeploymentRecord> = []
+                        for h in hist {
+                            if h.id == with_manifest.id {
+                                next_hist.push(with_manifest.clone())
+                            } else {
+                                next_hist.push(h.clone())
+                            }
+                        }
+                        s.deployments.insert(proj.id.clone(), next_hist)
+                        with_manifest
                     } else {
                         let list = s.deployments.lookup(proj.id.clone()) ?? []
                         let k = same_env_count(list.clone(), environment.clone()) + 1
@@ -3949,6 +3963,7 @@ pub fn routes(
                             status: "live",
                             releaseRef: elmo.artifacts.release_ref_for(dep_id.clone()),
                             workerSha256: worker_sha.clone(),
+                            assetManifestJson: manifest_json.clone(),
                             url: "https://${host}",
                             createdAt: ts,
                         }
@@ -3958,9 +3973,11 @@ pub fn routes(
                         staged
                     }
                     let staged_ok: Result<(), elmo.core.ApiError> = try {
-                        idx.stage_release(proj.id.clone(), dep.id.clone(), dep.workerSha256.clone(), asset_digests, ts)?
+                        let pack = idx.stage_release(proj.id.clone(), dep.id.clone(), dep.workerSha256.clone(), asset_digests, ts)?
+                        elmo.artifacts.BlobStore.put_release(pack)?
                         if environment == "production" {
                             let _ = idx.activate_release(proj.id.clone(), dep.id.clone())?
+                            elmo.artifacts.BlobStore.set_active_release(proj.id.clone(), dep.id.clone())?
                         }
                     }
                     match staged_ok {
@@ -4085,6 +4102,7 @@ pub fn routes(
                     // would silently promote a preview build to live traffic.
                     let _ = rollback_target(history, target.clone())?
                     idx.activate_release(p.id.clone(), target.clone())?
+                    elmo.artifacts.BlobStore.set_active_release(p.id.clone(), target.clone())?
                     let next = elmo.db.ProjectRecord { activeDeploymentId: .Some(target.clone()), ..p }
                     s.projects.insert(next.id.clone(), next.clone())
                     s.flush_project(next.id.clone())?

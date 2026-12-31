@@ -77,7 +77,76 @@ priv fn host_of_url(url: str) -> str {
     elmo.edge.normalize_host(after[0..end].clone())
 }
 
-priv fn tenant_host_guard(mut req: bxum.Request, api_url: str, app_domain: str, store: view std.sync.Mutex<elmo.db.Repository>) -> Result<(), bxum.Response> {
+priv fn normalize_asset_path(raw_path: str) -> str {
+    let trimmed = raw_path.trim()
+    let q = match try trimmed.find("?") {
+        .Ok(i) => trimmed[0..i].clone(),
+        .Err(_) => trimmed,
+    }
+    if q.is_empty() || q == "/" { return "/index.html" }
+    if q.starts_with("/") { q } else { "/${q}" }
+}
+
+priv fn find_asset_sha(assets: [elmo.artifacts.ModuleDescriptor], req_path: str) -> Option<(str, str)> {
+    let target = normalize_asset_path(req_path)
+    let without_slash = if target.starts_with("/") { target[1..target.len()].clone() } else { target.clone() }
+    for m in assets {
+        let norm = normalize_asset_path(m.path.clone())
+        if norm == target || m.path == without_slash {
+            return .Some((norm, m.sha256.clone()))
+        }
+    }
+    // SPA fallback for extensionless paths
+    let has_ext = match try target.find(".") {
+        .Ok(_) => true,
+        .Err(_) => false,
+    }
+    if !has_ext {
+        for m in assets {
+            let norm = normalize_asset_path(m.path.clone())
+            if norm == "/index.html" {
+                return .Some((norm, m.sha256.clone()))
+            }
+        }
+    }
+    .None
+}
+
+priv fn serve_static_deployment(
+    proj_id: str,
+    dep: elmo.db.DeploymentRecord,
+    req_path: str,
+    artifact_idx: view std.sync.Mutex<elmo.artifacts.ArtifactIndex>,
+) -> Option<bxum.Response> {
+    if dep.workerSha256 is .Some { return .None }
+    let decoded: Option<Vec<elmo.artifacts.ModuleDescriptor>> = try std.json.decode(dep.assetManifestJson.clone())
+    let .Some(assets) = decoded else { return .None }
+    if assets.is_empty() { return .None }
+    let .Some((matched_path, sha)) = find_asset_sha(assets, req_path) else { return .None }
+    let ns_res: Result<str, elmo.core.ApiError> = try elmo.artifacts.assets_namespace(proj_id)
+    let .Ok(ns) = ns_res else { return .None }
+    let found = artifact_idx.with { mut idx => idx.blobs.lookup(elmo.artifacts.blob_key(ns, sha)) }
+    let .Some(blob) = found else { return .None }
+    let ct = elmo.artifacts.content_type_for_path(matched_path.clone())
+    let cc = if matched_path.starts_with("/assets/") {
+        "public, max-age=31536000, immutable"
+    } else if ct.starts_with("text/html") {
+        "no-store"
+    } else {
+        "public, max-age=300"
+    }
+    let res = bxum.Response.of(blob.data, ct)
+    res.headers.insert("cache-control", cc)
+    .Some(res)
+}
+
+priv fn tenant_host_guard(
+    mut req: bxum.Request,
+    api_url: str,
+    app_domain: str,
+    store: view std.sync.Mutex<elmo.db.Repository>,
+    artifact_idx: view std.sync.Mutex<elmo.artifacts.ArtifactIndex>,
+) -> Result<(), bxum.Response> {
     let .Some(raw_host) = req.headers.get("host") else { return .Ok(()) }
     let norm = elmo.edge.normalize_host(raw_host.clone())
     let base = elmo.edge.normalize_host(app_domain.clone())
@@ -85,9 +154,10 @@ priv fn tenant_host_guard(mut req: bxum.Request, api_url: str, app_domain: str, 
     if norm == api_host || norm == base || !norm.ends_with(".${base}") {
         return .Ok(())
     }
-    let slug = match elmo.edge.classify_host(raw_host.clone(), app_domain) {
-        .Some(.Production { slug }) => slug,
-        .Some(.Preview { slug, .. }) => slug,
+    let req_path = req.uri.path.clone()
+    let (slug, preview_dep) = match elmo.edge.classify_host(raw_host.clone(), app_domain) {
+        .Some(.Production { slug }) => (slug, Option.None<str>),
+        .Some(.Preview { deployment_id, slug }) => (slug, Option.Some(deployment_id)),
         _ => {
             let body = std.json.encode(elmo.core.ErrorBody {
                 error: "not_found",
@@ -107,27 +177,56 @@ priv fn tenant_host_guard(mut req: bxum.Request, api_url: str, app_domain: str, 
         res.status = .NotFound
         return .Err(res)
     }
-    let found = store.with { mut s => s.find_project(slug.clone()) }
-    match found {
-        .Some(proj) => match proj.activeDeploymentId {
-            .Some(dep_id) => {
+    let resolved = store.with { mut s =>
+        let .Some(proj) = s.find_project(slug.clone()) else { return Option.None<(elmo.db.ProjectRecord, Option<elmo.db.DeploymentRecord>)> }
+        let target_id = match preview_dep {
+            .Some(id) => Option.Some(id),
+            .None => proj.activeDeploymentId.clone(),
+        }
+        let dep_found: Option<elmo.db.DeploymentRecord> = match target_id {
+            .Some(id) => {
+                let list = s.deployments.lookup(proj.id.clone()) ?? []
+                let hit: Option<elmo.db.DeploymentRecord> = .None
+                for d in list {
+                    if d.id == id { hit = .Some(d.clone()) }
+                }
+                hit
+            },
+            .None => .None,
+        }
+        Option.Some((proj, dep_found))
+    }
+    match resolved {
+        .Some((proj, .Some(dep))) => {
+            if serve_static_deployment(proj.id.clone(), dep.clone(), req_path, artifact_idx) is .Some(asset_res) {
+                return .Err(asset_res)
+            }
+            if dep.workerSha256 is .Some {
                 let body = std.json.encode(elmo.core.ErrorBody {
                     error: "platform_disabled",
-                    message: "Project '${proj.slug}' has active deployment '${dep_id}', but the Wasm edge worker runtime is not yet enabled on this host.",
+                    message: "Project '${proj.slug}' has active deployment '${dep.id}', but the Wasm edge worker runtime is not yet enabled on this host.",
                 })
                 let res = bxum.Response.of(std.bytes.of_str(body), "application/json")
                 res.status = .ServiceUnavailable
                 .Err(res)
-            },
-            .None => {
+            } else {
                 let body = std.json.encode(elmo.core.ErrorBody {
                     error: "not_found",
-                    message: "Project '${proj.slug}' has no active deployment.",
+                    message: "Asset not found in deployment '${dep.id}' for project '${proj.slug}'.",
                 })
                 let res = bxum.Response.of(std.bytes.of_str(body), "application/json")
                 res.status = .NotFound
                 .Err(res)
-            },
+            }
+        },
+        .Some((proj, .None)) => {
+            let body = std.json.encode(elmo.core.ErrorBody {
+                error: "not_found",
+                message: "Project '${proj.slug}' has no active deployment.",
+            })
+            let res = bxum.Response.of(std.bytes.of_str(body), "application/json")
+            res.status = .NotFound
+            .Err(res)
         },
         .None => {
             let body = std.json.encode(elmo.core.ErrorBody {
@@ -293,7 +392,7 @@ pub fn main() needs { bxum.server.Peers, std.sys.Clock } fails { bxum.server.Ser
             if use_cf_email {
                 provide { CloudflareEmailSender(cf_account, cf_email_token, email_from, mail_dir) } {
                     bxum.server.serve(port, { mut r =>
-                        r.map_request({ mut req => tenant_host_guard(mut req, platform.api_url.clone(), platform.app_domain.clone(), store) }) { mut r =>
+                        r.map_request({ mut req => tenant_host_guard(mut req, platform.api_url.clone(), platform.app_domain.clone(), store, artifact_idx) }) { mut r =>
                             r.map_response({ mut res =>
                                 if res.headers.get("cache-control") is .None {
                                     let ct = res.headers.get("content-type") ?? ""
@@ -317,7 +416,7 @@ pub fn main() needs { bxum.server.Peers, std.sys.Clock } fails { bxum.server.Ser
             } else {
                 provide { elmo.api.LogOtpSender } {
                     bxum.server.serve(port, { mut r =>
-                        r.map_request({ mut req => tenant_host_guard(mut req, platform.api_url.clone(), platform.app_domain.clone(), store) }) { mut r =>
+                        r.map_request({ mut req => tenant_host_guard(mut req, platform.api_url.clone(), platform.app_domain.clone(), store, artifact_idx) }) { mut r =>
                             r.map_response({ mut res =>
                                 if res.headers.get("cache-control") is .None {
                                     let ct = res.headers.get("content-type") ?? ""
