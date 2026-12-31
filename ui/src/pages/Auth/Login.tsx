@@ -94,8 +94,11 @@ const Login = (props: LoginProps) => {
         if (!cred) throw new Error("empty assertion");
         assertion = cred.response as AuthenticatorAssertionResponse;
         rawId = cred.rawId;
-      } catch {
-        statusError.set("Passkey ceremony was cancelled. Try again when ready.");
+      } catch (credErr) {
+        console.error("passkey ceremony failed", credErr);
+        const name = credErr instanceof Error ? credErr.name : "UnknownError";
+        const detail = credErr instanceof Error && credErr.message ? `: ${credErr.message}` : "";
+        statusError.set(`Passkey ceremony failed (${name}${detail}). Try again when ready.`);
         return;
       }
       if (!assertion || !rawId) {
@@ -158,8 +161,11 @@ const Login = (props: LoginProps) => {
         if (!cred) throw new Error("empty attestation");
         attestation = cred.response as AuthenticatorAttestationResponse;
         rawId = cred.rawId;
-      } catch {
-        statusError.set("Passkey enrollment was cancelled. Try again when ready.");
+      } catch (credErr) {
+        console.error("passkey enrollment failed", credErr);
+        const name = credErr instanceof Error ? credErr.name : "UnknownError";
+        const detail = credErr instanceof Error && credErr.message ? `: ${credErr.message}` : "";
+        statusError.set(`Passkey enrollment failed (${name}${detail}). Try again when ready.`);
         return;
       }
       if (!attestation || !rawId) {
@@ -336,8 +342,11 @@ const Login = (props: LoginProps) => {
         if (!cred) throw new Error("empty attestation");
         attestation = cred.response as AuthenticatorAttestationResponse;
         rawId = cred.rawId;
-      } catch {
-        statusError.set("Recovery enrollment was cancelled. Try again when ready.");
+      } catch (credErr) {
+        console.error("recovery enrollment failed", credErr);
+        const name = credErr instanceof Error ? credErr.name : "UnknownError";
+        const detail = credErr instanceof Error && credErr.message ? `: ${credErr.message}` : "";
+        statusError.set(`Recovery enrollment failed (${name}${detail}). Try again when ready.`);
         return;
       }
       if (!attestation || !rawId) {
