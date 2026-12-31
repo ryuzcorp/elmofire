@@ -69,7 +69,21 @@ ACC_CODE="$(curl -sS -o /dev/null -w '%{http_code}' "$BASE_URL/account")"
 [[ "$ACC_CODE" == "200" ]] || fail "expected 200 on /account, got $ACC_CODE"
 pass "/account renders 200"
 
-# 7. Optional authenticated checks if VOID_TOKEN is set
+# 7. Wildcard tenant host isolation (checks Host header directly when running on origin)
+if [[ "$BASE_URL" == http://127.0.0.1* || "$BASE_URL" == http://localhost* ]]; then
+  TENANT_RES="$(curl -sS -w '\n%{http_code}' -H 'Host: nonexistent-smoke.apps.elmofire.com' "$BASE_URL/")"
+  TENANT_CODE="$(echo "$TENANT_RES" | tail -n 1)"
+  TENANT_BODY="$(echo "$TENANT_RES" | sed '$d')"
+  [[ "$TENANT_CODE" == "404" ]] || fail "expected 404 on unknown tenant host, got $TENANT_CODE: $TENANT_BODY"
+  python3 -c '
+import json, sys
+d = json.loads(sys.argv[1])
+assert d.get("error") == "not_found", d
+' "$TENANT_BODY" || fail "expected JSON not_found on unknown tenant host, got: $TENANT_BODY"
+  pass "unknown *.apps.elmofire.com host returns JSON 404"
+fi
+
+# 8. Optional authenticated checks if VOID_TOKEN is set
 if [[ -n "${VOID_TOKEN:-}" ]]; then
   ME_BODY="$(curl -fsS -H "Authorization: Bearer $VOID_TOKEN" "$BASE_URL/me")"
   python3 -c '

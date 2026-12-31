@@ -2167,6 +2167,7 @@ pub struct PersistedAuthState {
 }
 
 pub const AUTH_USER_UPSERT_SQL: str = "INSERT INTO users(id, email, display_name, role, created_at) VALUES(?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET email = excluded.email, display_name = excluded.display_name, role = excluded.role"
+pub const AUTH_PASSKEY_DELETE_SQL: str = "DELETE FROM passkey_credentials"
 pub const AUTH_PASSKEY_UPSERT_SQL: str = "INSERT INTO passkey_credentials(id, user_id, credential_id_b64u, public_key_qx_hex, public_key_qy_hex, alg, sign_count, transports_json, label, created_at, last_used_at) VALUES(?, ?, ?, ?, ?, -7, ?, '[]', ?, ?, ?) ON CONFLICT(credential_id_b64u) DO UPDATE SET sign_count = excluded.sign_count, last_used_at = excluded.last_used_at, label = excluded.label"
 pub const AUTH_SESSION_DELETE_SQL: str = "DELETE FROM sessions"
 pub const AUTH_SESSION_INSERT_SQL: str = "INSERT INTO sessions(id, user_id, token_hash, passkey_verified_at, ip, user_agent, expires_at, revoked_at, created_at) VALUES(?, ?, ?, ?, ?, ?, ?, NULL, ?)"
@@ -2194,6 +2195,7 @@ pub fn persist_auth_state_sqlite(
                 bsqlite.OwnedVal.Int(u.createdAtMs.to_i64()),
             ])?
         }
+        let _ = d.exec(AUTH_PASSKEY_DELETE_SQL)?
         for pk in passkeys {
             let last_used = match pk.lastUsedAtMs {
                 .Some(ts) => bsqlite.OwnedVal.Int(ts.to_i64()),

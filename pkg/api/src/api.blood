@@ -5379,7 +5379,10 @@ pub fn routes(
                     store.with { mut s =>
                         let _ = s.known_blobs.insert(record.sha256.clone())
                     }
-                    bxum.StatusCode.NoContent
+                    match try elmo.db.Persister.persist_blobs([record.sha256.clone()], now_ms()) {
+                        .Ok(_) => bxum.StatusCode.NoContent,
+                        .Err(_) => bxum.StatusCode.InternalServerError,
+                    }
                 },
                 .Err(_) => bxum.StatusCode.BadRequest,
             }

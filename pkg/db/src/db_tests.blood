@@ -444,3 +444,34 @@ test "auth exchange snapshots replace whole scopes through SQL" {
         }
     }
 }
+
+test "persist_auth_state_sqlite removes deleted passkeys across reload" {
+    provide { std.sys.MemFs } {
+        let _ = migrate_sqlite("passkeys.sqlite", 1000)?
+        let user = bxum.auth.User {
+            id: "usr_pk",
+            email: "pk@example.com",
+            name: "PK",
+            role: "member",
+            emailVerified: true,
+            createdAtMs: 1000,
+            updatedAtMs: 1000,
+        }
+        let qx: Vec<u8> = []
+        let qy: Vec<u8> = []
+        for _ in 0..32 {
+            qx.push(1u8)
+            qy.push(2u8)
+        }
+        let pk1 = bxum.auth.Passkey { id: "pk_1", userId: "usr_pk", credentialId: "cred_1", publicKeyX: qx.clone(), publicKeyY: qy.clone(), signCount: 1, name: "Key 1", createdAtMs: 1000, lastUsedAtMs: .None }
+        let pk2 = bxum.auth.Passkey { id: "pk_2", userId: "usr_pk", credentialId: "cred_2", publicKeyX: qx.clone(), publicKeyY: qy.clone(), signCount: 2, name: "Key 2", createdAtMs: 1001, lastUsedAtMs: .None }
+        persist_auth_state_sqlite("passkeys.sqlite", [user.clone()], [pk1.clone(), pk2.clone()], [], 2000)?
+        let loaded1 = load_auth_state_sqlite("passkeys.sqlite", 2000)?
+        assert loaded1.passkeys.len() == 2
+        // Removing pk1 must delete it in SQLite so reload does not resurrect it.
+        persist_auth_state_sqlite("passkeys.sqlite", [user], [pk2], [], 3000)?
+        let loaded2 = load_auth_state_sqlite("passkeys.sqlite", 3000)?
+        assert loaded2.passkeys.len() == 1
+        assert loaded2.passkeys[0].credentialId == "cred_2"
+    }
+}

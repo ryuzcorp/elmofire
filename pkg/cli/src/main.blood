@@ -64,6 +64,60 @@ layer CloudflareEmailSender(account_id: str, token: str, from_addr: str, mail_di
     }
 }
 
+priv fn tenant_host_guard(mut req: bxum.Request, app_domain: str, store: view std.sync.Mutex<elmo.db.Repository>) -> Result<(), bxum.Response> {
+    let .Some(raw_host) = req.headers.get("host") else { return .Ok(()) }
+    let norm = elmo.edge.normalize_host(raw_host.clone())
+    let base = elmo.edge.normalize_host(app_domain.clone())
+    if !norm.ends_with(".${base}") {
+        return .Ok(())
+    }
+    let slug = match elmo.edge.classify_host(raw_host.clone(), app_domain) {
+        .Some(.Production { slug }) => slug,
+        .Some(.Preview { slug, .. }) => slug,
+        _ => {
+            let body = std.json.encode(elmo.core.ErrorBody {
+                error: "not_found",
+                message: "No deployment matched host '${norm}'.",
+            })
+            let res = bxum.Response.of(std.bytes.of_str(body), "application/json")
+            res.status = .NotFound
+            return .Err(res)
+        },
+    }
+    let found = store.with { mut s => s.find_project(slug.clone()) }
+    match found {
+        .Some(proj) => match proj.activeDeploymentId {
+            .Some(dep_id) => {
+                let body = std.json.encode(elmo.core.ErrorBody {
+                    error: "platform_disabled",
+                    message: "Project '${proj.slug}' has active deployment '${dep_id}', but the Wasm edge worker runtime is not yet enabled on this host.",
+                })
+                let res = bxum.Response.of(std.bytes.of_str(body), "application/json")
+                res.status = .ServiceUnavailable
+                .Err(res)
+            },
+            .None => {
+                let body = std.json.encode(elmo.core.ErrorBody {
+                    error: "not_found",
+                    message: "Project '${proj.slug}' has no active deployment.",
+                })
+                let res = bxum.Response.of(std.bytes.of_str(body), "application/json")
+                res.status = .NotFound
+                .Err(res)
+            },
+        },
+        .None => {
+            let body = std.json.encode(elmo.core.ErrorBody {
+                error: "not_found",
+                message: "No project matched host '${norm}'.",
+            })
+            let res = bxum.Response.of(std.bytes.of_str(body), "application/json")
+            res.status = .NotFound
+            .Err(res)
+        },
+    }
+}
+
 priv fn parse_port() -> u16 needs { std.sys.Env } {
     if std.sys.Env.var("ELMO_PORT") is .Some(raw) {
         let parsed: Option<u64> = try std.num.parse_u64(raw)
@@ -206,44 +260,48 @@ pub fn main() needs { bxum.server.Peers, std.sys.Clock } fails { bxum.server.Ser
             if use_cf_email {
                 provide { CloudflareEmailSender(cf_account, cf_email_token, email_from, mail_dir) } {
                     bxum.server.serve(port, { mut r =>
-                        r.map_response({ mut res =>
-                            if res.headers.get("cache-control") is .None {
-                                let ct = res.headers.get("content-type") ?? ""
-                                if ct.starts_with("text/html") {
-                                    res.headers.insert("cache-control", "no-store")
+                        r.map_request({ mut req => tenant_host_guard(mut req, platform.app_domain.clone(), store) }) { mut r =>
+                            r.map_response({ mut res =>
+                                if res.headers.get("cache-control") is .None {
+                                    let ct = res.headers.get("content-type") ?? ""
+                                    if ct.starts_with("text/html") {
+                                        res.headers.insert("cache-control", "no-store")
+                                    }
                                 }
-                            }
-                        }) { mut r =>
-                            if path_exists(assets_dir) {
-                                r.map_response({ mut res =>
-                                    res.headers.insert("cache-control", "public, max-age=31536000, immutable")
-                                }) { mut r =>
-                                    bxum.layers.serve_dir(mut r, "/assets", assets_dir)
+                            }) { mut r =>
+                                if path_exists(assets_dir) {
+                                    r.map_response({ mut res =>
+                                        res.headers.insert("cache-control", "public, max-age=31536000, immutable")
+                                    }) { mut r =>
+                                        bxum.layers.serve_dir(mut r, "/assets", assets_dir)
+                                    }
                                 }
+                                elmo.api.routes(mut r, platform, inertia_cfg, store, artifact_idx, auth_cfg, aux, authn)
                             }
-                            elmo.api.routes(mut r, platform, inertia_cfg, store, artifact_idx, auth_cfg, aux, authn)
                         }
                     })?
                 }
             } else {
                 provide { elmo.api.LogOtpSender } {
                     bxum.server.serve(port, { mut r =>
-                        r.map_response({ mut res =>
-                            if res.headers.get("cache-control") is .None {
-                                let ct = res.headers.get("content-type") ?? ""
-                                if ct.starts_with("text/html") {
-                                    res.headers.insert("cache-control", "no-store")
+                        r.map_request({ mut req => tenant_host_guard(mut req, platform.app_domain.clone(), store) }) { mut r =>
+                            r.map_response({ mut res =>
+                                if res.headers.get("cache-control") is .None {
+                                    let ct = res.headers.get("content-type") ?? ""
+                                    if ct.starts_with("text/html") {
+                                        res.headers.insert("cache-control", "no-store")
+                                    }
                                 }
-                            }
-                        }) { mut r =>
-                            if path_exists(assets_dir) {
-                                r.map_response({ mut res =>
-                                    res.headers.insert("cache-control", "public, max-age=31536000, immutable")
-                                }) { mut r =>
-                                    bxum.layers.serve_dir(mut r, "/assets", assets_dir)
+                            }) { mut r =>
+                                if path_exists(assets_dir) {
+                                    r.map_response({ mut res =>
+                                        res.headers.insert("cache-control", "public, max-age=31536000, immutable")
+                                    }) { mut r =>
+                                        bxum.layers.serve_dir(mut r, "/assets", assets_dir)
+                                    }
                                 }
+                                elmo.api.routes(mut r, platform, inertia_cfg, store, artifact_idx, auth_cfg, aux, authn)
                             }
-                            elmo.api.routes(mut r, platform, inertia_cfg, store, artifact_idx, auth_cfg, aux, authn)
                         }
                     })?
                 }

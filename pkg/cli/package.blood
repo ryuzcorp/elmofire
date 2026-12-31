@@ -13,6 +13,7 @@ Package {
         Dep { name: "elmo.core", caps: [.Fs, .Net, .Scheduler] }
         Dep { name: "elmo.artifacts", caps: [.Clock, .Env, .Fs, .Net, .Random, .Scheduler] }
         Dep { name: "elmo.auth", caps: [.Clock, .Env, .Fs, .Net, .Random, .Scheduler] }
+        Dep { name: "elmo.edge", caps: [.Clock, .Env, .Fs, .Net, .Random, .Scheduler] }
         Dep { name: "elmo.db", caps: [.Clock, .Fs, .Net, .Random, .Scheduler, .Stdio] }
         Dep { name: "elmo.ui", caps: [.Clock, .Fs, .Net, .Random, .Scheduler, .Stdio] }
         Dep { name: "elmo.api", caps: [.Clock, .Env, .Fs, .Net, .Random, .Scheduler, .Stdio] }
