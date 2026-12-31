@@ -22,20 +22,31 @@ Lock {
     LockedDep {
       name: "bxum"
       url: "https://github.com/ryuzcorp/bxum.git"
-      version: "0.7.0"
-      ref: "refs/tags/v0.7.0"
-      commit: "8a949dfa3b53789d475d22d23772c3fee20b2c27"
-      hash: "blake3:50857f1f8873542a1d485346ff19fa835b4c6fd39e552e572c439d0563e47f78"
+      version: "0.8.0"
+      ref: "refs/tags/v0.8.0"
+      commit: "3aafd467a1ca126fb7b1b408053ab4ff7cd247a9"
+      hash: "blake3:762cafacbc8b1056c35d533343dc4f5bdfc3d16db879eb71e53db11138502bac"
       path: "pkg/bxum"
       caps: [.Fs, .Net, .Scheduler]
     }
     LockedDep {
+      name: "bxum.auth"
+      url: "https://github.com/ryuzcorp/bxum.git"
+      version: "0.8.0"
+      ref: "refs/tags/v0.8.0"
+      commit: "3aafd467a1ca126fb7b1b408053ab4ff7cd247a9"
+      hash: "blake3:636f782a4375fdadf647e40eee98994c54a72cb23478b68021406aa3954270ce"
+      path: "pkg/auth"
+      deps: ["bxum", "bxum.extra"]
+      caps: [.Clock, .Fs, .Net, .Random, .Scheduler]
+    }
+    LockedDep {
       name: "bxum.extra"
       url: "https://github.com/ryuzcorp/bxum.git"
-      version: "0.7.0"
-      ref: "refs/tags/v0.7.0"
-      commit: "8a949dfa3b53789d475d22d23772c3fee20b2c27"
-      hash: "blake3:a9f77378fd1e032fb50b582119edf1312f0cb72173d64a8b2d4cbac45aa6897f"
+      version: "0.8.0"
+      ref: "refs/tags/v0.8.0"
+      commit: "3aafd467a1ca126fb7b1b408053ab4ff7cd247a9"
+      hash: "blake3:c4de51b2892842e0e4698e3107de617af1f9134cc44815f5c5c8cff69081b47a"
       path: "pkg/extra"
       deps: ["bxum"]
       caps: [.Fs, .Net, .Random, .Scheduler]
@@ -43,10 +54,10 @@ Lock {
     LockedDep {
       name: "bxum.inertia"
       url: "https://github.com/ryuzcorp/bxum.git"
-      version: "0.7.0"
-      ref: "refs/tags/v0.7.0"
-      commit: "8a949dfa3b53789d475d22d23772c3fee20b2c27"
-      hash: "blake3:59c4bd76b81061cf0c5167221022e141c628d6bf3c59c508051cf6cc64e019b4"
+      version: "0.8.0"
+      ref: "refs/tags/v0.8.0"
+      commit: "3aafd467a1ca126fb7b1b408053ab4ff7cd247a9"
+      hash: "blake3:8c7b50258af960c1bed489e2db71fd8f900d13e68a3292b891786550727b2625"
       path: "pkg/inertia"
       deps: ["bxum", "bxum.extra"]
       caps: [.Clock, .Fs, .Net, .Random, .Scheduler, .Stdio]
@@ -54,10 +65,10 @@ Lock {
     LockedDep {
       name: "bxum.layers"
       url: "https://github.com/ryuzcorp/bxum.git"
-      version: "0.7.0"
-      ref: "refs/tags/v0.7.0"
-      commit: "8a949dfa3b53789d475d22d23772c3fee20b2c27"
-      hash: "blake3:84a6e22a65d923257ef2c9e20fcc4c53c15cc060b89710c2c4dc0fb18bd9789c"
+      version: "0.8.0"
+      ref: "refs/tags/v0.8.0"
+      commit: "3aafd467a1ca126fb7b1b408053ab4ff7cd247a9"
+      hash: "blake3:bc943ea0c97a425be8bdaca84a9cda2036421a856d77b03e03733f8272e19a37"
       path: "pkg/layers"
       deps: ["bxum", "bxum.extra"]
       caps: [.Clock, .Fs, .Net, .Random, .Scheduler]
@@ -65,10 +76,10 @@ Lock {
     LockedDep {
       name: "bxum.server"
       url: "https://github.com/ryuzcorp/bxum.git"
-      version: "0.7.0"
-      ref: "refs/tags/v0.7.0"
-      commit: "8a949dfa3b53789d475d22d23772c3fee20b2c27"
-      hash: "blake3:0511dd53baa4813a0667694ec8aac425a8c1bfca6a162c8c28ae014f3c320311"
+      version: "0.8.0"
+      ref: "refs/tags/v0.8.0"
+      commit: "3aafd467a1ca126fb7b1b408053ab4ff7cd247a9"
+      hash: "blake3:87ddf33902e8c2f8c3ce67ace0af08dc58cb64d5cae7776c0f13ab517e98ff20"
       path: "pkg/server"
       deps: ["bxum"]
       caps: [.Clock, .Env, .Fs, .Net, .Process, .Scheduler, .Stdio]
@@ -76,12 +87,11 @@ Lock {
     LockedDep {
       name: "worker"
       url: "https://github.com/ryuzcorp/blade.git"
-      version: "0.1.0"
-      ref: "refs/tags/v0.1.0-beta.9"
-      commit: "6dd62d70ddedc987deb355701a0160ec81d28320"
-      hash: "blake3:2350567828fb6998c0239fc8663b6a57d75ff98e2b2d197ede41f247f591f3c2"
+      version: "0.1.0-beta.10"
+      ref: "refs/tags/v0.1.0-beta.10"
+      commit: "a0488bfa9733cb80245b26cf00a4f927f0779977"
+      hash: "blake3:efbc676935bb0af0c194fea3453a4c4592b525756aa22b4f76964da01122a55c"
       path: "pkg/worker"
-      deps: ["bxum"]
       caps: [.Clock, .Fs, .Net, .Random, .Scheduler, .Stdio]
       allow_ffi: true
     }

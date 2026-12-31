@@ -5,14 +5,15 @@ Package {
     entry: "elmo.cli.main"
     caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
     deps: [
-        Dep { name: "bxum", source: .Git { url: "https://github.com/ryuzcorp/bxum.git", tag: "v0.7.0", path: "pkg/bxum" }, caps: [.Fs, .Net, .Scheduler] }
-        Dep { name: "bxum.inertia", source: .Git { url: "https://github.com/ryuzcorp/bxum.git", tag: "v0.7.0", path: "pkg/inertia" }, caps: [.Clock, .Fs, .Net, .Random, .Scheduler, .Stdio] }
-        Dep { name: "bxum.layers", source: .Git { url: "https://github.com/ryuzcorp/bxum.git", tag: "v0.7.0", path: "pkg/layers" }, caps: [.Clock, .Fs, .Net, .Random, .Scheduler] }
-        Dep { name: "bxum.server", source: .Git { url: "https://github.com/ryuzcorp/bxum.git", tag: "v0.7.0", path: "pkg/server" }, caps: [.Clock, .Env, .Fs, .Net, .Process, .Scheduler, .Stdio] }
+        Dep { name: "bxum.auth", source: .Git { url: "https://github.com/ryuzcorp/bxum.git", tag: "v0.8.0", path: "pkg/auth" }, caps: [.Clock, .Fs, .Net, .Random, .Scheduler] }
+        Dep { name: "bxum", source: .Git { url: "https://github.com/ryuzcorp/bxum.git", tag: "v0.8.0", path: "pkg/bxum" }, caps: [.Fs, .Net, .Scheduler] }
+        Dep { name: "bxum.inertia", source: .Git { url: "https://github.com/ryuzcorp/bxum.git", tag: "v0.8.0", path: "pkg/inertia" }, caps: [.Clock, .Fs, .Net, .Random, .Scheduler, .Stdio] }
+        Dep { name: "bxum.layers", source: .Git { url: "https://github.com/ryuzcorp/bxum.git", tag: "v0.8.0", path: "pkg/layers" }, caps: [.Clock, .Fs, .Net, .Random, .Scheduler] }
+        Dep { name: "bxum.server", source: .Git { url: "https://github.com/ryuzcorp/bxum.git", tag: "v0.8.0", path: "pkg/server" }, caps: [.Clock, .Env, .Fs, .Net, .Process, .Scheduler, .Stdio] }
         Dep { name: "elmo.core", caps: [.Fs, .Net, .Scheduler] }
         Dep { name: "elmo.artifacts", caps: [.Clock, .Env, .Fs, .Net, .Random, .Scheduler] }
         Dep { name: "elmo.auth", caps: [.Clock, .Env, .Fs, .Net, .Random, .Scheduler] }
-        Dep { name: "elmo.db", caps: [.Clock, .Fs, .Net, .Scheduler, .Stdio] }
+        Dep { name: "elmo.db", caps: [.Clock, .Fs, .Net, .Random, .Scheduler, .Stdio] }
         Dep { name: "elmo.ui", caps: [.Clock, .Fs, .Net, .Random, .Scheduler, .Stdio] }
         Dep { name: "elmo.api", caps: [.Clock, .Env, .Fs, .Net, .Random, .Scheduler, .Stdio] }
     ]

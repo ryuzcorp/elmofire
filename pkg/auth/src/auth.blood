@@ -1273,6 +1273,158 @@ pub fn AuthStore.exchange_code(mut auth: AuthStore, code: str, redirect_uri: str
     .Ok((rec.userId.clone(), rec.scope.clone()))
 }
 
+/// Replaces the cookie encryption secret (used at boot to load the persisted
+/// 64-byte secret so encrypted browser session cookies survive restarts).
+pub fn AuthStore.set_cookie_secret(mut auth: AuthStore, secret: [u8]) {
+    auth.cookieSecret = secret.to_vec()
+}
+
+/// True when at least one non-bootstrap user exists or any passkey is enrolled.
+pub fn AuthStore.has_enrolled_owner(auth: AuthStore) -> bool {
+    for uid in auth.users.keys_view() {
+        if uid != "usr_bootstrap" {
+            return true
+        }
+        if (auth.passkeys.lookup(uid.clone()) ?? []).len() > 0 {
+            return true
+        }
+    }
+    false
+}
+
+/// Snapshots all users as `bxum.auth.User` records for database persistence.
+pub fn AuthStore.snapshot_users(auth: AuthStore) -> Vec<bxum.auth.User> {
+    let out: Vec<bxum.auth.User> = []
+    for uid in auth.users.keys_view() {
+        if auth.users.lookup(uid.clone()) is .Some(u) {
+            out.push(bxum.auth.User {
+                id: u.id.clone(),
+                name: u.displayName.clone(),
+                email: u.email.clone(),
+                emailVerified: true,
+                image: "",
+                role: u.role.clone(),
+                createdAtMs: u.createdAt,
+                updatedAtMs: u.createdAt,
+            })
+        }
+    }
+    out
+}
+
+/// Snapshots all passkeys as `bxum.auth.Passkey` records for database persistence.
+pub fn AuthStore.snapshot_passkeys(auth: AuthStore) -> Vec<bxum.auth.Passkey> {
+    let out: Vec<bxum.auth.Passkey> = []
+    for uid in auth.passkeys.keys_view() {
+        let list = auth.passkeys.lookup(uid.clone()) ?? []
+        for pk in list {
+            let last_used: Option<u64> = if pk.lastUsedAtMs == 0 { .None } else { .Some(pk.lastUsedAtMs) }
+            out.push(bxum.auth.Passkey {
+                id: "pk_${bxum.auth.sha256_hex(pk.credentialId.clone())[0..16]}",
+                userId: uid.clone(),
+                name: if pk.label.is_empty() { "Passkey" } else { pk.label.clone() },
+                credentialId: pk.credentialId.clone(),
+                publicKeyX: pk.x.clone(),
+                publicKeyY: pk.y.clone(),
+                signCount: pk.signCount,
+                deviceType: "multiDevice",
+                backedUp: false,
+                transports: [],
+                createdAtMs: pk.createdAtMs,
+                lastUsedAtMs: last_used,
+            })
+        }
+    }
+    out
+}
+
+/// Snapshots live (unexpired, unrevoked) sessions as `bxum.auth.Session` records.
+pub fn AuthStore.snapshot_sessions(auth: AuthStore, now_ms: u64) -> Vec<bxum.auth.Session> {
+    let out: Vec<bxum.auth.Session> = []
+    for hash in auth.sessions.keys_view() {
+        if auth.sessions.lookup(hash.clone()) is .Some(s) {
+            if !s.revoked && now_ms <= s.expiresAtMs {
+                let id_suffix = if s.tokenHash.len() >= 16 { s.tokenHash[0..16].clone() } else { s.tokenHash.clone() }
+                out.push(bxum.auth.Session {
+                    id: "ses_${id_suffix}",
+                    userId: s.userId.clone(),
+                    tokenHash: s.tokenHash.clone(),
+                    expiresAtMs: s.expiresAtMs,
+                    ipAddress: s.ip.clone(),
+                    userAgent: s.userAgent.clone(),
+                    mfaVerified: s.mfaVerified,
+                    revokedAtMs: .None,
+                    createdAtMs: s.createdAtMs,
+                    updatedAtMs: s.createdAtMs,
+                })
+            }
+        }
+    }
+    out
+}
+
+/// Reloads persisted `bxum.auth` users, passkeys, and active sessions into
+/// this `AuthStore` at boot. Expired or revoked sessions are dropped.
+pub fn AuthStore.restore_auth_state(
+    mut auth: AuthStore,
+    users: [bxum.auth.User],
+    passkeys: [bxum.auth.Passkey],
+    sessions: [bxum.auth.Session],
+    now_ms: u64,
+) {
+    for u in users {
+        let rec = AuthUser {
+            id: u.id.clone(),
+            email: u.email.clone(),
+            displayName: if u.name.is_empty() { u.email.clone() } else { u.name.clone() },
+            role: u.role.clone(),
+            createdAt: u.createdAtMs,
+        }
+        auth.usersByEmail.insert(rec.email.trim(), rec.id.clone())
+        auth.users.insert(rec.id.clone(), rec.clone())
+        if rec.id.starts_with("usr_") {
+            if (try std.num.parse_u64(rec.id[4..])).ok() is .Some(n) {
+                if n >= auth.nextUser {
+                    auth.nextUser = n + 1
+                }
+            }
+        }
+    }
+    for pk in passkeys {
+        let list = auth.passkeys.lookup(pk.userId.clone()) ?? []
+        let exists = false
+        for prev in list {
+            if prev.credentialId == pk.credentialId { exists = true }
+        }
+        if !exists {
+            list.push(PasskeyCredential {
+                credentialId: pk.credentialId.clone(),
+                x: pk.publicKeyX.clone(),
+                y: pk.publicKeyY.clone(),
+                signCount: pk.signCount,
+                label: pk.name.clone(),
+                createdAtMs: pk.createdAtMs,
+                lastUsedAtMs: pk.lastUsedAtMs ?? 0,
+            })
+            auth.passkeys.insert(pk.userId.clone(), list)
+        }
+    }
+    for s in sessions {
+        if s.is_active(now_ms) && auth.users.contains(s.userId.clone()) {
+            auth.sessions.insert(s.tokenHash.clone(), SessionRecord {
+                tokenHash: s.tokenHash.clone(),
+                userId: s.userId.clone(),
+                mfaVerified: s.mfaVerified,
+                revoked: false,
+                createdAtMs: s.createdAtMs,
+                expiresAtMs: s.expiresAtMs,
+                ip: s.ipAddress.clone(),
+                userAgent: s.userAgent.clone(),
+            })
+        }
+    }
+}
+
 /// The live passkey-verified user for a bearer token or session cookie value.
 pub fn AuthStore.check_token(auth: AuthStore, token: str, now_ms: u64) -> Option<AuthUser> {
     match auth.require_user(token, now_ms) {

@@ -358,7 +358,7 @@ pub fn secure_cookies(api_url: str) -> bool {
 
 /// Mints a session, stores it, and returns the encrypted cookie jar plus the
 /// bearer form of the same token (cookie for browsers, bearer for the CLI).
-priv fn mint_session(authn: view std.sync.Mutex<elmo.auth.AuthStore>, user: elmo.auth.AuthUser, ip: str, agent: str, now: u64, secure: bool) -> Result<(bxum.extra.PrivateCookieJar, TokenResponse), elmo.core.ApiError> needs { std.sys.Random } {
+priv fn mint_session(authn: view std.sync.Mutex<elmo.auth.AuthStore>, user: elmo.auth.AuthUser, ip: str, agent: str, now: u64, secure: bool) -> Result<(bxum.extra.PrivateCookieJar, TokenResponse), elmo.core.ApiError> needs { elmo.db.Persister, std.sys.Random } {
     let .Some(key) = cookie_key(authn) else {
         return .Err(elmo.core.ApiError.new(.InternalError, "Session encryption is unavailable."))
     }
@@ -367,6 +367,7 @@ priv fn mint_session(authn: view std.sync.Mutex<elmo.auth.AuthStore>, user: elmo
         .Err(e) => return .Err(e),
     }
     authn.with { mut a => a.create_session(user, token.clone(), true, ip, agent, now, elmo.auth.SESSION_TTL_MS) }
+    flush_auth_state(authn, now)?
     let jar = bxum.extra.PrivateCookieJar.from_headers(bxum.HeaderMap.new(), key)
     let cookie = bxum.extra.Cookie.new(elmo.auth.SESSION_COOKIE, token.clone()).with_path("/").with_http_only(true).with_secure(secure).with_same_site(.Lax)
     match try jar.add(cookie) {
@@ -463,6 +464,15 @@ priv fn flush_auth_grants(authn: view std.sync.Mutex<elmo.auth.AuthStore>, now: 
 priv fn flush_auth_webauthn(authn: view std.sync.Mutex<elmo.auth.AuthStore>, now: u64) -> Result<(), elmo.core.ApiError> needs { elmo.db.Persister } {
     let challenges = authn.with { mut a => a.snapshot_auth_webauthn(now) }
     try { elmo.db.Persister.persist_auth_webauthn(auth_webauthn_records(challenges))? }
+}
+
+/// Write-through flush of `bxum.auth` users, passkeys, and active sessions so
+/// logins and `VOID_TOKEN` bearer sessions survive restarts.
+priv fn flush_auth_state(authn: view std.sync.Mutex<elmo.auth.AuthStore>, now: u64) -> Result<(), elmo.core.ApiError> needs { elmo.db.Persister } {
+    let users = authn.with { mut a => a.snapshot_users() }
+    let passkeys = authn.with { mut a => a.snapshot_passkeys() }
+    let sessions = authn.with { mut a => a.snapshot_sessions(now) }
+    try { elmo.db.Persister.persist_auth_state(users, passkeys, sessions, now)? }
 }
 
 /// Best-effort client key for OTP rate limiting (direct serve has no proxy
@@ -3014,11 +3024,13 @@ pub fn routes(
             let .Some(cred) = elmo.auth.verify_registration(att.view_of(), client.view_of(), issued.challenge.clone(), issued.rpId.clone(), issued.origin.clone()) else {
                 return .Err(elmo.core.ApiError.new(.Unauthorized, "Passkey registration verification failed."))
             }
-            authn.with { mut a =>
+            let created = authn.with { mut a =>
                 let u = a.find_or_create_user(email.clone(), now)
-                a.add_passkey(u.id.clone(), elmo.auth.PasskeyCredential { credentialId: cred.credentialId.clone(), x: cred.x.clone(), y: cred.y.clone() })
+                a.add_passkey(u.id.clone(), elmo.auth.PasskeyCredential { credentialId: cred.credentialId.clone(), x: cred.x.clone(), y: cred.y.clone(), createdAtMs: now })
                 u
             }
+            store.with { mut s => s.setup_pending = false }
+            created
         } else {
             let .Some(auth_data) = oidc.b64u_decode(body.value.authData.trim()) else {
                 return .Err(elmo.core.ApiError.new(.InvalidRequest, "authData must be base64url."))
@@ -3120,7 +3132,8 @@ pub fn routes(
         let .Some(cred) = elmo.auth.verify_registration(att.view_of(), client.view_of(), issued.challenge.clone(), issued.rpId.clone(), issued.origin.clone()) else {
             return .Err(elmo.core.ApiError.new(.Unauthorized, "Passkey registration verification failed."))
         }
-        authn.with { mut a => a.add_passkey(user.id.clone(), elmo.auth.PasskeyCredential { credentialId: cred.credentialId.clone(), x: cred.x.clone(), y: cred.y.clone() }) }
+        authn.with { mut a => a.add_passkey(user.id.clone(), elmo.auth.PasskeyCredential { credentialId: cred.credentialId.clone(), x: cred.x.clone(), y: cred.y.clone(), createdAtMs: now }) }
+        flush_auth_state(authn, now)?
         .Ok(bxum.Json { value: PasskeyEnrollOutput { enrolled: true, credentialId: cred.credentialId.clone() } })
     })
 
@@ -3157,7 +3170,8 @@ pub fn routes(
         let .Some(cred) = elmo.auth.verify_registration(att.view_of(), client.view_of(), issued.challenge.clone(), issued.rpId.clone(), issued.origin.clone()) else {
             return .Err(elmo.core.ApiError.new(.Unauthorized, "Passkey registration verification failed."))
         }
-        authn.with { mut a => a.add_passkey(user.id.clone(), elmo.auth.PasskeyCredential { credentialId: cred.credentialId.clone(), x: cred.x.clone(), y: cred.y.clone() }) }
+        authn.with { mut a => a.add_passkey(user.id.clone(), elmo.auth.PasskeyCredential { credentialId: cred.credentialId.clone(), x: cred.x.clone(), y: cred.y.clone(), createdAtMs: now }) }
+        flush_auth_state(authn, now)?
         .Ok(bxum.Json { value: PasskeyEnrollOutput { enrolled: true, credentialId: cred.credentialId.clone() } })
     })
 
@@ -3205,6 +3219,7 @@ pub fn routes(
             .Err(e) => return .Err(e),
         }
         authn.with { mut a => a.create_session(u, token.clone(), true, "", "", now, elmo.auth.CLI_TOKEN_TTL_MS) }
+        flush_auth_state(authn, now)?
         .Ok(bxum.Json { value: TokenResponse.bearer(token) })
     })
 
@@ -3228,6 +3243,7 @@ pub fn routes(
             .Err(e) => return .Err(e),
         }
         authn.with { mut a => a.create_session(u, token.clone(), true, "", "cli", now, elmo.auth.CLI_TOKEN_TTL_MS) }
+        flush_auth_state(authn, now)?
         .Ok(bxum.Json { value: TokenResponse.bearer(token) })
     })
 
@@ -3258,6 +3274,7 @@ pub fn routes(
             .Err(e) => return .Err(e),
         }
         authn.with { mut a => a.create_session(user, token.clone(), true, "", "cli", now, elmo.auth.CLI_TOKEN_TTL_MS) }
+        flush_auth_state(authn, now)?
         .Ok(bxum.Json { value: TokenResponse.bearer(token) })
     })
 
@@ -3299,6 +3316,7 @@ pub fn routes(
             .Err(e) => return .Err(e),
         }
         authn.with { mut a => a.create_session(u, token.clone(), true, "", "oauth", now, elmo.auth.CLI_TOKEN_TTL_MS) }
+        flush_auth_state(authn, now)?
         .Ok(bxum.Json { value: TokenResponse { access_token: token, expires_in: 2_592_000 } })
     })
 
@@ -3317,6 +3335,7 @@ pub fn routes(
     r.post("/oauth/revoke", { (body: bxum.Json<RevokeInput>) -> bxum.Json<LinkConfirmOutput> =>
         if !body.value.token.is_empty() {
             authn.with { mut a => a.revoke_session(body.value.token.trim()) }
+            let _ = flush_auth_state(authn, now_ms())
         }
         bxum.Json { value: LinkConfirmOutput { confirmed: true } }
     })
@@ -3445,6 +3464,7 @@ pub fn routes(
         let jar = bxum.extra.PrivateCookieJar.from_headers(req.headers, key)
         if jar.get(elmo.auth.SESSION_COOKIE) is .Some(c) {
             authn.with { mut a => a.revoke_session(c.value.clone()) }
+            flush_auth_state(authn, now_ms())?
         }
         let out = bxum.extra.PrivateCookieJar.new(key)
         out.remove(bxum.extra.Cookie.named(elmo.auth.SESSION_COOKIE).with_path("/"))

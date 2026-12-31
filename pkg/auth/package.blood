@@ -5,6 +5,7 @@ Package {
     caps: [.Clock, .Env, .Fs, .Net, .Random, .Scheduler]
     test_caps: [.Clock, .Env, .Fs, .Net, .Random, .Scheduler]
     deps: [
+        Dep { name: "bxum.auth", source: .Git { url: "https://github.com/ryuzcorp/bxum.git", tag: "v0.8.0", path: "pkg/auth" }, caps: [.Clock, .Fs, .Net, .Random, .Scheduler] }
         Dep { name: "oidc", caps: [.Clock, .Env, .Fs, .Random] }
         Dep { name: "elmo.core", caps: [.Fs, .Net, .Scheduler] }
     ]

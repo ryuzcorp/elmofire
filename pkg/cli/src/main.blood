@@ -95,6 +95,33 @@ pub fn main() needs { bxum.server.Peers, std.sys.Clock } fails { bxum.server.Ser
         store.with { mut s => aux.with { mut a => a.restore_from_repository(s) } }
         let authn = std.sync.Mutex.new(elmo.auth.AuthStore.new())
         defer { let _ = std.sync.Mutex.into_inner(move authn) }
+        // Persist the 64-byte cookie encryption secret so browser session
+        // cookies stay valid across restarts alongside bearer tokens.
+        let env_secret = match std.sys.Env.var("ELMO_COOKIE_SECRET") {
+            .Some(hex) => bxum.auth.hex_decode(hex) ?? [],
+            .None => [],
+        }
+        if env_secret.len() >= 64 {
+            authn.with { mut a => a.set_cookie_secret(env_secret.view_of()) }
+        } else {
+            let fallback = authn.with { mut a => a.cookieSecret.clone() }
+            match try elmo.db.load_or_create_cookie_secret_sqlite(db_path.clone(), fallback.view_of(), now_ms) {
+                .Ok(secret) => authn.with { mut a => a.set_cookie_secret(secret.view_of()) },
+                .Err(e) => std.sys.Stdio.eprintln("elmofire: cookie secret hydrate failed: ${bsqlite.error_text(e)}"),
+            }
+        }
+        // Reload persisted `bxum.auth` users, passkeys, and active sessions so
+        // logins and `VOID_TOKEN` bearer tokens survive restarts.
+        match try elmo.db.load_auth_state_sqlite(db_path.clone(), now_ms) {
+            .Ok(state) => {
+                authn.with { mut a => a.restore_auth_state(state.users.view_of(), state.passkeys.view_of(), state.sessions.view_of(), now_ms) }
+                let enrolled = authn.with { mut a => a.has_enrolled_owner() }
+                if enrolled {
+                    store.with { mut s => s.setup_pending = false }
+                }
+            },
+            .Err(e) => std.sys.Stdio.eprintln("elmofire: auth state hydrate failed: ${bsqlite.error_text(e)}"),
+        }
         // Reload in-flight CLI/OAuth exchanges (codes, OTPs, grants,
         // WebAuthn challenges) so logins survive a restart between browser
         // approval and token exchange.

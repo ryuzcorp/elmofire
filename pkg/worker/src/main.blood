@@ -148,6 +148,12 @@ pub layer PersistD1(move db: worker.D1): elmo.db.Persister needs { worker.Host }
             .Err(e) => fail persist_failed(e.message),
         }
     }
+    fn persist_auth_state(users: [bxum.auth.User], passkeys: [bxum.auth.Passkey], sessions: [bxum.auth.Session], now_ms: u64) fails { elmo.core.ApiError } {
+        let _ = users
+        let _ = passkeys
+        let _ = sessions
+        let _ = now_ms
+    }
     fn purge_project(project_id: str) fails { elmo.core.ApiError } {
         match try purge_project_d1(db, project_id) {
             .Ok(_) => (),
@@ -957,6 +963,57 @@ priv fn worker_platform_config() -> elmo.core.PlatformConfig needs { worker.Host
 /// Boots the control database: migrates `CONTROL_DB`, hydrates a `Repository`,
 /// and serves with D1 write-through. When the binding is missing or corrupt,
 /// logs loudly and serves memory-only so the worker still boots.
+priv fn bxum_method(m: worker.Method) -> bxum.Method {
+    match m {
+        .Get => .Get,
+        .Post => .Post,
+        .Put => .Put,
+        .Delete => .Delete,
+        .Head => .Head,
+        .Options => .Options,
+        .Patch => .Patch,
+        .Trace => .Trace,
+        .Connect => .Connect,
+        .Query => bxum.Method.parse("QUERY"),
+        .Other { text } => bxum.Method.parse(text),
+    }
+}
+
+priv fn bxum_headers_from_worker(h: worker.Headers) -> bxum.HeaderMap {
+    let out = bxum.HeaderMap.new()
+    for f in h.fields() {
+        out.append(f.name, f.value)
+    }
+    out
+}
+
+priv fn worker_response_from_bxum(move res: bxum.Response) -> worker.Response {
+    let out = worker.Response.new(res.status.as_u16())
+    for f in res.headers.fields() {
+        out.headers.append(f.name, f.value)
+    }
+    out.body = match std.mem.replace(mut res.body, .Empty) {
+        .Empty => .Empty,
+        .Bytes { bytes } => .Bytes { bytes },
+        .File { .. } | .Stream => .Empty,
+    }
+    out
+}
+
+priv fn serve_bxum_worker(req: worker.IncomingRequest, app: (mut bxum.Router) -> ()) -> worker.Response needs { worker.Host, std.sys.Net, std.sys.Poll } {
+    let bxreq = bxum.Request.new(bxum_method(req.method), req.path.clone())
+    bxreq.headers = bxum_headers_from_worker(req.headers)
+    match try req.read_body(16_777_216) {
+        .Ok(.Some(bytes)) => { bxreq.body = .Ready { bytes } },
+        .Ok(.None) => { bxreq.body = .TooLarge { limit: 16_777_216 } },
+        .Err(e) => return worker.Response.with_error(e),
+    }
+    match try bxum.oneshot(move bxreq, app) {
+        .Ok(res) => worker_response_from_bxum(move res),
+        .Err(e) => worker.Response.with_text(500, "router error: ${e}"),
+    }
+}
+
 priv fn boot_control_repo(db: worker.D1, app_domain: str) -> elmo.db.Repository needs { worker.Host } {
     let now_ms = match try d1_now_ms(db) {
         .Ok(n) => n,
@@ -1017,9 +1074,11 @@ pub fn main() needs { worker.Host } {
                 // project databases live behind `$D1` objects, not this binding.
                 provide { PersistD1(control), elmo.db.ProjectDbRecordOnly } {
                     worker.run { mut w =>
-                        w.fetch { mut r =>
-                            elmo.api.routes(mut r, platform, inertia_cfg, store, artifact_idx, auth_cfg, aux, authn)
-                            elmo.api.verify_routes(mut r, platform, store, authn, aux)
+                        w.fetch { req =>
+                            serve_bxum_worker(req, { mut r =>
+                                elmo.api.routes(mut r, platform, inertia_cfg, store, artifact_idx, auth_cfg, aux, authn)
+                                elmo.api.verify_routes(mut r, platform, store, authn, aux)
+                            })
                         }
                         w.scheduled { e => worker.log("elmofire scheduled tick: ${e.cron}") }
                         elmo.coordinators.register_all(mut w)
@@ -1034,9 +1093,11 @@ pub fn main() needs { worker.Host } {
                 defer { let _ = std.sync.Mutex.into_inner(move artifact_idx) }
                 provide { elmo.db.PersistNone, elmo.db.ProjectDbRecordOnly } {
                     worker.run { mut w =>
-                        w.fetch { mut r =>
-                            elmo.api.routes(mut r, platform, inertia_cfg, store, artifact_idx, auth_cfg, aux, authn)
-                            elmo.api.verify_routes(mut r, platform, store, authn, aux)
+                        w.fetch { req =>
+                            serve_bxum_worker(req, { mut r =>
+                                elmo.api.routes(mut r, platform, inertia_cfg, store, artifact_idx, auth_cfg, aux, authn)
+                                elmo.api.verify_routes(mut r, platform, store, authn, aux)
+                            })
                         }
                         w.scheduled { e => worker.log("elmofire scheduled tick: ${e.cron}") }
                         elmo.coordinators.register_all(mut w)

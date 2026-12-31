@@ -360,6 +360,9 @@ pub shareable service Persister default PersistNone {
     fn persist_auth_grants(grants: [AuthGrantRecord]) fails { elmo.core.ApiError }
     /// Replaces every outstanding WebAuthn ceremony challenge, atomically.
     fn persist_auth_webauthn(challenges: [AuthWebauthnRecord]) fails { elmo.core.ApiError }
+    /// Persists `bxum.auth` users, passkeys, and active sessions atomically,
+    /// pruning expired or revoked sessions.
+    fn persist_auth_state(users: [bxum.auth.User], passkeys: [bxum.auth.Passkey], sessions: [bxum.auth.Session], now_ms: u64) fails { elmo.core.ApiError }
     /// Deletes every persisted row of one project, including the project row
     /// itself, so a hard delete survives a restart (hydrate would otherwise
     /// resurrect it or fail on orphaned deployments).
@@ -459,6 +462,12 @@ pub layer PersistNone: Persister {
     }
     fn persist_auth_webauthn(challenges: [AuthWebauthnRecord]) fails { elmo.core.ApiError } {
         let _ = challenges
+    }
+    fn persist_auth_state(users: [bxum.auth.User], passkeys: [bxum.auth.Passkey], sessions: [bxum.auth.Session], now_ms: u64) fails { elmo.core.ApiError } {
+        let _ = users
+        let _ = passkeys
+        let _ = sessions
+        let _ = now_ms
     }
     fn purge_project(project_id: str) fails { elmo.core.ApiError } {
         let _ = project_id
@@ -628,6 +637,12 @@ pub layer PersistSqlite(move path: str): Persister needs { std.sys.Fs } {
     }
     fn persist_auth_webauthn(challenges: [AuthWebauthnRecord]) fails { elmo.core.ApiError } {
         match try persist_auth_webauthn_sqlite(path.clone(), challenges) {
+            .Ok(_) => (),
+            .Err(e) => fail store_failed(e),
+        }
+    }
+    fn persist_auth_state(users: [bxum.auth.User], passkeys: [bxum.auth.Passkey], sessions: [bxum.auth.Session], now_ms: u64) fails { elmo.core.ApiError } {
+        match try persist_auth_state_sqlite(path.clone(), users, passkeys, sessions, now_ms) {
             .Ok(_) => (),
             .Err(e) => fail store_failed(e),
         }
@@ -2126,6 +2141,167 @@ pub fn persist_auth_webauthn_sqlite(path: str, challenges: [AuthWebauthnRecord])
             let _ = d.exec_params(AUTH_WEBAUTHN_INSERT_SQL, [bsqlite.OwnedVal.text(rec.challenge), bsqlite.OwnedVal.text(rec.email), bsqlite.OwnedVal.text(rec.kind), bsqlite.OwnedVal.text(rec.rpId), bsqlite.OwnedVal.text(rec.origin), bsqlite.OwnedVal.Int(rec.expiresAtMs.to_i64()), bool_int(rec.used)])?
         }
     })?
+}
+
+pub const AUTH_COOKIE_SECRET_KEY: str = "auth_cookie_secret"
+
+/// Persisted `bxum.auth` users, passkeys, and active sessions loaded at boot.
+pub struct PersistedAuthState {
+    pub users: Vec<bxum.auth.User> = [],
+    pub passkeys: Vec<bxum.auth.Passkey> = [],
+    pub sessions: Vec<bxum.auth.Session> = [],
+}
+
+pub const AUTH_USER_UPSERT_SQL: str = "INSERT INTO users(id, email, display_name, role, created_at) VALUES(?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET email = excluded.email, display_name = excluded.display_name, role = excluded.role"
+pub const AUTH_PASSKEY_UPSERT_SQL: str = "INSERT INTO passkey_credentials(id, user_id, credential_id_b64u, public_key_qx_hex, public_key_qy_hex, alg, sign_count, transports_json, label, created_at, last_used_at) VALUES(?, ?, ?, ?, ?, -7, ?, '[]', ?, ?, ?) ON CONFLICT(credential_id_b64u) DO UPDATE SET sign_count = excluded.sign_count, last_used_at = excluded.last_used_at, label = excluded.label"
+pub const AUTH_SESSION_DELETE_SQL: str = "DELETE FROM sessions"
+pub const AUTH_SESSION_INSERT_SQL: str = "INSERT INTO sessions(id, user_id, token_hash, passkey_verified_at, ip, user_agent, expires_at, revoked_at, created_at) VALUES(?, ?, ?, ?, ?, ?, ?, NULL, ?)"
+pub const AUTH_COOKIE_SECRET_SELECT_SQL: str = "SELECT value_json FROM platform_settings WHERE key = 'auth_cookie_secret'"
+pub const AUTH_COOKIE_SECRET_UPSERT_SQL: str = "INSERT INTO platform_settings(key, value_json, updated_at) VALUES('auth_cookie_secret', ?, ?) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at"
+
+/// Atomically persists `bxum.auth` users, passkeys, and live sessions into the
+/// existing `users`, `passkey_credentials`, and `sessions` SQLite tables.
+pub fn persist_auth_state_sqlite(
+    path: str,
+    users: [bxum.auth.User],
+    passkeys: [bxum.auth.Passkey],
+    sessions: [bxum.auth.Session],
+    now_ms: u64,
+) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    defer bsqlite.Database.close(move db)
+    db.transaction(|mut d: bsqlite.Database| {
+        for u in users {
+            let _ = d.exec_params(AUTH_USER_UPSERT_SQL, [
+                bsqlite.OwnedVal.text(u.id.clone()),
+                bsqlite.OwnedVal.text(u.email.clone()),
+                bsqlite.OwnedVal.text(u.name.clone()),
+                bsqlite.OwnedVal.text(u.role.clone()),
+                bsqlite.OwnedVal.Int(u.createdAtMs.to_i64()),
+            ])?
+        }
+        for pk in passkeys {
+            let last_used = match pk.lastUsedAtMs {
+                .Some(ts) => bsqlite.OwnedVal.Int(ts.to_i64()),
+                .None => bsqlite.OwnedVal.Null,
+            }
+            let _ = d.exec_params(AUTH_PASSKEY_UPSERT_SQL, [
+                bsqlite.OwnedVal.text(pk.id.clone()),
+                bsqlite.OwnedVal.text(pk.userId.clone()),
+                bsqlite.OwnedVal.text(pk.credentialId.clone()),
+                bsqlite.OwnedVal.text(bxum.auth.hex_encode(pk.publicKeyX.view_of())),
+                bsqlite.OwnedVal.text(bxum.auth.hex_encode(pk.publicKeyY.view_of())),
+                bsqlite.OwnedVal.Int(pk.signCount.to_i64()),
+                bsqlite.OwnedVal.text(pk.name.clone()),
+                bsqlite.OwnedVal.Int(pk.createdAtMs.to_i64()),
+                last_used,
+            ])?
+        }
+        let _ = d.exec(AUTH_SESSION_DELETE_SQL)?
+        for s in sessions {
+            if s.is_active(now_ms) {
+                let verified_at = if s.mfaVerified {
+                    bsqlite.OwnedVal.Int(s.createdAtMs.to_i64())
+                } else {
+                    bsqlite.OwnedVal.Null
+                }
+                let _ = d.exec_params(AUTH_SESSION_INSERT_SQL, [
+                    bsqlite.OwnedVal.text(s.id.clone()),
+                    bsqlite.OwnedVal.text(s.userId.clone()),
+                    bsqlite.OwnedVal.text(s.tokenHash.clone()),
+                    verified_at,
+                    bsqlite.OwnedVal.text(s.ipAddress.clone()),
+                    bsqlite.OwnedVal.text(s.userAgent.clone()),
+                    bsqlite.OwnedVal.Int(s.expiresAtMs.to_i64()),
+                    bsqlite.OwnedVal.Int(s.createdAtMs.to_i64()),
+                ])?
+            }
+        }
+    })?
+}
+
+/// Loads persisted `bxum.auth` users, passkeys, and active sessions at boot.
+pub fn load_auth_state_sqlite(path: str, now_ms: u64) -> PersistedAuthState needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open(path)?
+    defer bsqlite.Database.close(move db)
+    let out = PersistedAuthState {}
+    if has_table(mut db, "users")? {
+        let rows = db.query("SELECT id, email, display_name, role, created_at FROM users")?
+        for i in 0..rows.len() {
+            let created = cell_u64(rows, i, 4)?
+            out.users.push(bxum.auth.User {
+                id: cell_text(rows, i, 0)?,
+                email: cell_text(rows, i, 1)?,
+                name: cell_text(rows, i, 2)?,
+                role: cell_text(rows, i, 3)?,
+                emailVerified: true,
+                createdAtMs: created,
+                updatedAtMs: created,
+            })
+        }
+    }
+    if has_table(mut db, "passkey_credentials")? {
+        let rows = db.query("SELECT id, user_id, credential_id_b64u, public_key_qx_hex, public_key_qy_hex, sign_count, label, created_at, COALESCE(last_used_at, 0) FROM passkey_credentials")?
+        for i in 0..rows.len() {
+            let qx = bxum.auth.hex_decode(cell_text(rows, i, 3)?) ?? []
+            let qy = bxum.auth.hex_decode(cell_text(rows, i, 4)?) ?? []
+            if qx.len() == 32 && qy.len() == 32 {
+                let last_raw = cell_u64(rows, i, 8)?
+                out.passkeys.push(bxum.auth.Passkey {
+                    id: cell_text(rows, i, 0)?,
+                    userId: cell_text(rows, i, 1)?,
+                    credentialId: cell_text(rows, i, 2)?,
+                    publicKeyX: qx,
+                    publicKeyY: qy,
+                    signCount: cell_u64(rows, i, 5)?,
+                    name: cell_text(rows, i, 6)?,
+                    createdAtMs: cell_u64(rows, i, 7)?,
+                    lastUsedAtMs: if last_raw == 0 { .None } else { .Some(last_raw) },
+                })
+            }
+        }
+    }
+    if has_table(mut db, "sessions")? {
+        let rows = db.query("SELECT id, user_id, token_hash, COALESCE(passkey_verified_at, 0), COALESCE(ip, ''), COALESCE(user_agent, ''), expires_at, created_at FROM sessions WHERE revoked_at IS NULL AND expires_at >= ${now_ms}")?
+        for i in 0..rows.len() {
+            let created = cell_u64(rows, i, 7)?
+            out.sessions.push(bxum.auth.Session {
+                id: cell_text(rows, i, 0)?,
+                userId: cell_text(rows, i, 1)?,
+                tokenHash: cell_text(rows, i, 2)?,
+                mfaVerified: cell_u64(rows, i, 3)? > 0,
+                ipAddress: cell_text(rows, i, 4)?,
+                userAgent: cell_text(rows, i, 5)?,
+                expiresAtMs: cell_u64(rows, i, 6)?,
+                revokedAtMs: .None,
+                createdAtMs: created,
+                updatedAtMs: created,
+            })
+        }
+    }
+    out
+}
+
+/// Loads the persisted 64-byte cookie encryption secret from `platform_settings`
+/// (creating and storing `fallback` on first boot) so encrypted browser cookies
+/// remain valid across restarts.
+pub fn load_or_create_cookie_secret_sqlite(path: str, fallback: [u8], now_ms: u64) -> Vec<u8> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    defer bsqlite.Database.close(move db)
+    if has_table(mut db, "platform_settings")? {
+        let rows = db.query(AUTH_COOKIE_SECRET_SELECT_SQL)?
+        if rows.len() > 0 {
+            let hex = cell_text(rows, 0, 0)?
+            if bxum.auth.hex_decode(hex) is .Some(bytes) {
+                if bytes.len() >= 64 {
+                    return bytes
+                }
+            }
+        }
+        let encoded = bxum.auth.hex_encode(fallback)
+        let _ = db.exec_params(AUTH_COOKIE_SECRET_UPSERT_SQL, [bsqlite.OwnedVal.text(encoded), bsqlite.OwnedVal.Int(now_ms.to_i64())])?
+    }
+    fallback.to_vec()
 }
 
 /// Loads the persisted auth exchange snapshot for a fresh `AuthStore` at

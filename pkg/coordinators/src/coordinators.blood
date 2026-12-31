@@ -819,13 +819,70 @@ pub struct MeterResult {
 }
 
 
+/// Local `bxum.IntoResponse` wrapper for `worker.Error` (since `worker` is framework-agnostic).
+@derive(bind.Pack)
+pub struct WorkerErr { pub inner: worker.Error }
+impl bxum.ExtensionKey for WorkerErr { fn extension_key() -> str { "elmo.coordinators.WorkerErr" } }
+impl bxum.IntoResponse for WorkerErr {
+    fn into_response(move e: WorkerErr) -> bxum.Response {
+        let res = bxum.Response.new(.InternalServerError)
+        res.extensions.insert(e)
+        res
+    }
+}
+priv fn map_werr<T>(move res: Result<T, worker.Error>) -> Result<T, WorkerErr> {
+    match move res {
+        .Ok(v) => .Ok(v),
+        .Err(inner) => .Err(WorkerErr { inner }),
+    }
+}
+
+/// Framework-agnostic bridge connecting `worker.IncomingRequest`/`Response` to a `bxum.Router`.
+pub fn serve_bxum(req: worker.IncomingRequest, app: (mut bxum.Router) -> ()) -> worker.Response needs { worker.Host, std.sys.Net, std.sys.Poll } {
+    let method: bxum.Method = match req.method {
+        .Get => .Get,
+        .Post => .Post,
+        .Put => .Put,
+        .Delete => .Delete,
+        .Head => .Head,
+        .Options => .Options,
+        .Patch => .Patch,
+        .Trace => .Trace,
+        .Connect => .Connect,
+        .Query => bxum.Method.parse("QUERY"),
+        .Other { text } => bxum.Method.parse(text),
+    }
+    let bxreq = bxum.Request.new(method, req.path.clone())
+    let hdrs = bxum.HeaderMap.new()
+    for f in req.headers.fields() { hdrs.append(f.name, f.value) }
+    bxreq.headers = hdrs
+    match try req.read_body(16_777_216) {
+        .Ok(.Some(bytes)) => { bxreq.body = .Ready { bytes } },
+        .Ok(.None) => { bxreq.body = .TooLarge { limit: 16_777_216 } },
+        .Err(e) => return worker.Response.with_error(e),
+    }
+    match try bxum.oneshot(move bxreq, app) {
+        .Ok(res) => {
+            let out = worker.Response.new(res.status.as_u16())
+            for f in res.headers.fields() { out.headers.append(f.name, f.value) }
+            out.body = match std.mem.replace(mut res.body, .Empty) {
+                .Empty => .Empty,
+                .Bytes { bytes } => .Bytes { bytes },
+                .File { .. } | .Stream => .Empty,
+            }
+            out
+        },
+        .Err(e) => worker.Response.with_text(500, "router error: ${e}"),
+    }
+}
+
 /// Registers all control-plane Durable Object classes on `w`.
 pub fn register_all(mut w: worker.Worker) needs { worker.Host, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random } {
     w.object("AuthChallengeStore", AuthChallengeStore.new, { mut store, mut on =>
-        on.fetch { mut r =>
+        on.fetch { req => serve_bxum(req, { mut r =>
             r.get0("/status", { => "{\"coordinator\":\"AuthChallengeStore\",\"issued\":${store.issued}}" })
 
-            r.post("/webauthn/issue", { (body: bxum.Json<ChallengeIssueInput>) -> Result<bxum.Json<ChallengeIssueOutput>, worker.Error> => try {
+            r.post("/webauthn/issue", { (body: bxum.Json<ChallengeIssueInput>) -> Result<bxum.Json<ChallengeIssueOutput>, WorkerErr> => map_werr(try {
                 if body.value.email.clone().trim().len() == 0 || (body.value.kind != "login" && body.value.kind != "register") {
                     fail worker.Error { name: "InvalidRequest", message: "WebAuthn challenge issuance needs an email and kind login|register." }
                 }
@@ -842,9 +899,9 @@ pub fn register_all(mut w: worker.Worker) needs { worker.Host, std.sys.Clock, st
                 }))?
                 store.issued += 1
                 bxum.Json { value: ChallengeIssueOutput { challenge, expiresAtMs: now + ttl } }
-            } })
+            }) })
 
-            r.post("/webauthn/consume", { (body: bxum.Json<ChallengeConsumeInput>) -> Result<bxum.Json<ChallengeConsumeOutput>, worker.Error> => try {
+            r.post("/webauthn/consume", { (body: bxum.Json<ChallengeConsumeInput>) -> Result<bxum.Json<ChallengeConsumeOutput>, WorkerErr> => map_werr(try {
                 let now = now_ms()
                 let found = auth_load_challenge(store.state, body.value.challenge.clone())?
                 match found {
@@ -868,9 +925,9 @@ pub fn register_all(mut w: worker.Worker) needs { worker.Host, std.sys.Clock, st
                     },
                     .None => bxum.Json { value: ChallengeConsumeOutput { found: false } },
                 }
-            } })
+            }) })
 
-            r.post("/otp/issue", { (body: bxum.Json<OtpIssueInput>) -> Result<bxum.Json<OtpIssueOutput>, worker.Error> => try {
+            r.post("/otp/issue", { (body: bxum.Json<OtpIssueInput>) -> Result<bxum.Json<OtpIssueOutput>, WorkerErr> => map_werr(try {
                 if !body.value.email.contains("@") {
                     fail worker.Error { name: "InvalidRequest", message: "A valid email address is required for Email OTP." }
                 }
@@ -903,9 +960,9 @@ pub fn register_all(mut w: worker.Worker) needs { worker.Host, std.sys.Clock, st
                 }
                 store.issued += 1
                 bxum.Json { value: OtpIssueOutput { allowed: true, code, expiresAtMs: now + AUTH_OTP_TTL_MS, retryAfterS: 0 } }
-            } })
+            }) })
 
-            r.post("/otp/verify", { (body: bxum.Json<OtpVerifyInput>) -> Result<bxum.Json<OtpVerifyOutput>, worker.Error> => try {
+            r.post("/otp/verify", { (body: bxum.Json<OtpVerifyInput>) -> Result<bxum.Json<OtpVerifyOutput>, WorkerErr> => map_werr(try {
                 let now = now_ms()
                 let key = auth_key("otp", body.value.email.clone())
                 let found = auth_load_otp(store.state, body.value.email.clone())?
@@ -921,9 +978,9 @@ pub fn register_all(mut w: worker.Worker) needs { worker.Host, std.sys.Clock, st
                     },
                     .None => bxum.Json { value: OtpVerifyOutput { ok: false } },
                 }
-            } })
+            }) })
 
-            r.post("/code/issue", { (body: bxum.Json<CodeIssueInput>) -> Result<bxum.Json<CodeIssueOutput>, worker.Error> => try {
+            r.post("/code/issue", { (body: bxum.Json<CodeIssueInput>) -> Result<bxum.Json<CodeIssueOutput>, WorkerErr> => map_werr(try {
                 if body.value.userId.len() == 0 {
                     fail worker.Error { name: "InvalidRequest", message: "Code issuance needs a user id." }
                 }
@@ -942,9 +999,9 @@ pub fn register_all(mut w: worker.Worker) needs { worker.Host, std.sys.Clock, st
                 }))?
                 store.issued += 1
                 bxum.Json { value: CodeIssueOutput { code, expiresAtMs: now + ttl } }
-            } })
+            }) })
 
-            r.post("/code/exchange", { (body: bxum.Json<CodeExchangeInput>) -> Result<bxum.Json<CodeExchangeOutput>, worker.Error> => try {
+            r.post("/code/exchange", { (body: bxum.Json<CodeExchangeInput>) -> Result<bxum.Json<CodeExchangeOutput>, WorkerErr> => map_werr(try {
                 let now = now_ms()
                 let found = auth_load_code(store.state, auth_sha_hex(body.value.code.trim()))?
                 match found {
@@ -960,14 +1017,14 @@ pub fn register_all(mut w: worker.Worker) needs { worker.Host, std.sys.Clock, st
                     },
                     .None => bxum.Json { value: CodeExchangeOutput { found: false } },
                 }
-            } })
-        }
+            }) })
+        }) }
     })
 
     w.object("CronScheduler", CronScheduler.new, { mut sched, mut on =>
-        on.fetch { mut r =>
+        on.fetch { req => serve_bxum(req, { mut r =>
             r.get0("/status", { => "{\"coordinator\":\"CronScheduler\",\"ticks\":${sched.ticks}}" })
-            r.get0("/schedules", { => try {
+            r.get0("/schedules", { => map_werr(try {
                 let ids = read_cron_index(sched.state)?
                 let out: Vec<CronEntry> = []
                 for id in ids {
@@ -981,8 +1038,8 @@ pub fn register_all(mut w: worker.Worker) needs { worker.Host, std.sys.Clock, st
                     }
                 }
                 std.json.encode(out)
-            } })
-            r.post("/schedules", { (body: bxum.Json<CronInput>) -> Result<str, worker.Error> => try {
+            }) })
+            r.post("/schedules", { (body: bxum.Json<CronInput>) -> Result<str, WorkerErr> => map_werr(try {
                 if body.value.id.is_empty() || body.value.id.len() > 128 {
                     fail worker.Error { name: "Error", message: "Schedule id must be 1..128 characters." }
                 }
@@ -1010,8 +1067,8 @@ pub fn register_all(mut w: worker.Worker) needs { worker.Host, std.sys.Clock, st
                     write_cron_index(sched.state, ids)?;
                 }
                 std.json.encode(entry)
-            } })
-            r.delete("/schedules/{id}", { (id: bxum.Path<str>) -> Result<str, worker.Error> => try {
+            }) })
+            r.delete("/schedules/{id}", { (id: bxum.Path<str>) -> Result<str, WorkerErr> => map_werr(try {
                 let gone = sched.state.delete(cron_key(id.value.clone()))?
                 let ids = read_cron_index(sched.state)?
                 let kept: Vec<str> = []
@@ -1020,8 +1077,8 @@ pub fn register_all(mut w: worker.Worker) needs { worker.Host, std.sys.Clock, st
                 }
                 write_cron_index(sched.state, kept)?;
                 std.json.encode(CronDeleteResult { deleted: gone })
-            } })
-        }
+            }) })
+        }) }
         on.alarm { =>
             sched.ticks += 1
             let now = now_ms()
@@ -1046,7 +1103,7 @@ pub fn register_all(mut w: worker.Worker) needs { worker.Host, std.sys.Clock, st
     })
 
     w.object("UsageCounter", UsageCounter.new, { mut usage, mut on =>
-        on.fetch { mut r =>
+        on.fetch { req => serve_bxum(req, { mut r =>
             r.get0("/count", { => "${usage.requests}" })
             r.post0("/increment", { =>
                 usage.requests += 1
@@ -1064,11 +1121,11 @@ pub fn register_all(mut w: worker.Worker) needs { worker.Host, std.sys.Clock, st
                 let outcome = usage.ledger.record_metered(body.value.scope, body.value.id, body.value.metric, body.value.value, PlanLimits.free())
                 bxum.Json { value: MeterResult { total: outcome.total, overQuota: outcome.overQuota } }
             })
-        }
+        }) }
     })
 
     w.object("BuildManager", BuildManager.new, { mut mgr, mut on =>
-        on.fetch { mut r =>
+        on.fetch { req => serve_bxum(req, { mut r =>
             r.get0("/status", { => "{\"coordinator\":\"BuildManager\"}" })
             r.put("/builds", { (body: bxum.Json<elmo.builder.BuildJob>) -> bxum.Json<BuildView> =>
                 bxum.Json { value: mgr.store.register(body.value) }
@@ -1083,11 +1140,11 @@ pub fn register_all(mut w: worker.Worker) needs { worker.Host, std.sys.Clock, st
             r.get2("/builds/{id}/logs", { (p: bxum.Path<str>, q: bxum.Query<SinceQuery>) -> bxum.Json<Vec<elmo.builder.BuildLogChunk>> =>
                 bxum.Json { value: mgr.store.logs_since(p.value, parse_since(q.value.since)) }
             })
-        }
+        }) }
     })
 
     w.object("BuildScheduler", BuildScheduler.new, { mut sched, mut on =>
-        on.fetch { mut r =>
+        on.fetch { req => serve_bxum(req, { mut r =>
             r.get0("/status", { => "{\"coordinator\":\"BuildScheduler\"}" })
             r.get0("/pending", { => "${sched.queue.pending()}" })
             r.post("/enqueue", { (body: bxum.Json<elmo.builder.BuildJob>) -> bxum.Json<EnqueueResult> =>
@@ -1097,19 +1154,19 @@ pub fn register_all(mut w: worker.Worker) needs { worker.Host, std.sys.Clock, st
                 let res = sched.queue.dequeue()
                 std.json.encode(res)
             })
-        }
+        }) }
     })
 
     w.object("ProjectSecret", ProjectSecret.new, { mut sec, mut on =>
-        on.fetch { mut r =>
-            r.get0("/status", { => try {
+        on.fetch { req => serve_bxum(req, { mut r =>
+            r.get0("/status", { => map_werr(try {
                 let version = match sec.state.get("meta:key_version")? {
                     .Some(v) => v.as_i64() ?? 0,
                     .None => 0,
                 }
                 "{\"coordinator\":\"ProjectSecret\",\"keyVersion\":${version}}"
-            } })
-            r.get0("/keys", { => try {
+            }) })
+            r.get0("/keys", { => map_werr(try {
                 let names = read_name_index(sec.state)?
                 let out: Vec<KeySummary> = []
                 for name in names {
@@ -1123,8 +1180,8 @@ pub fn register_all(mut w: worker.Worker) needs { worker.Host, std.sys.Clock, st
                     }
                 }
                 std.json.encode(out)
-            } })
-            r.get("/keys/{name}", { (name: bxum.Path<str>) -> Result<str, worker.Error> => try {
+            }) })
+            r.get("/keys/{name}", { (name: bxum.Path<str>) -> Result<str, WorkerErr> => map_werr(try {
                 let stored = sec.state.get(secret_key(name.value.clone()))?
                 let .Some(v) = stored else {
                     fail worker.Error { name: "Error", message: "Secret '${name.value}' was not found." }
@@ -1133,8 +1190,8 @@ pub fn register_all(mut w: worker.Worker) needs { worker.Host, std.sys.Clock, st
                     .Some(bundle) => std.json.encode(KeySummary { name: bundle.name.clone(), version: bundle.version, updatedAt: bundle.updatedAt }),
                     .None => fail worker.Error { name: "Error", message: "Secret '${name.value}' is undecodable." },
                 }
-            } })
-            r.put2("/keys/{name}", { (name: bxum.Path<str>, body: bxum.Json<SealedBundleInput>) -> Result<str, worker.Error> => try {
+            }) })
+            r.put2("/keys/{name}", { (name: bxum.Path<str>, body: bxum.Json<SealedBundleInput>) -> Result<str, WorkerErr> => map_werr(try {
                 if name.value.is_empty() || name.value.len() > 128 {
                     fail worker.Error { name: "Error", message: "Secret name must be 1..128 characters." }
                 }
@@ -1159,8 +1216,8 @@ pub fn register_all(mut w: worker.Worker) needs { worker.Host, std.sys.Clock, st
                     write_name_index(sec.state, names)?;
                 }
                 std.json.encode(KeySummary { name: bundle.name.clone(), version: bundle.version, updatedAt: bundle.updatedAt })
-            } })
-            r.delete("/keys/{name}", { (name: bxum.Path<str>) -> Result<str, worker.Error> => try {
+            }) })
+            r.delete("/keys/{name}", { (name: bxum.Path<str>) -> Result<str, WorkerErr> => map_werr(try {
                 let gone = sec.state.delete(secret_key(name.value.clone()))?
                 let names = read_name_index(sec.state)?
                 let kept: Vec<str> = []
@@ -1169,8 +1226,8 @@ pub fn register_all(mut w: worker.Worker) needs { worker.Host, std.sys.Clock, st
                 }
                 write_name_index(sec.state, kept)?;
                 std.json.encode(KeyDeleteResult { deleted: gone })
-            } })
-            r.post("/rotate", { (body: bxum.Json<KeyVersionInput>) -> Result<str, worker.Error> => try {
+            }) })
+            r.post("/rotate", { (body: bxum.Json<KeyVersionInput>) -> Result<str, WorkerErr> => map_werr(try {
                 if body.value.version == 0 {
                     fail worker.Error { name: "Error", message: "Rotation version must be positive and monotonic." }
                 }
@@ -1183,11 +1240,11 @@ pub fn register_all(mut w: worker.Worker) needs { worker.Host, std.sys.Clock, st
                 }
                 sec.state.put("meta:key_version", worker.Value.int(body.value.version.to_i64()))?;
                 std.json.encode(KeyVersionResult { version: body.value.version })
-            } })
-        }
+            }) })
+        }) }
     })
 
     w.object("ManagedWorkflowControl", ManagedWorkflowControl.new, { mut _wf, mut on =>
-        on.fetch { mut r => r.get0("/status", { => "{\"coordinator\":\"ManagedWorkflowControl\"}" }) }
+        on.fetch { req => serve_bxum(req, { mut r => r.get0("/status", { => "{\"coordinator\":\"ManagedWorkflowControl\"}" }) }) }
     })
 }
