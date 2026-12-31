@@ -270,24 +270,26 @@ const Login = (props: LoginProps) => {
     // callback URL); our own link flow uses `redirect_uri`. Accept either.
     const redirectUri = readParam("redirect_uri", props.redirectUri) || readParam("redirect");
     if (redirectUri) {
-      const confirmRes = await fetch("/auth/link/confirm", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          redirect_uri: redirectUri,
-          state: readParam("state", props.state),
-          code_challenge: readParam("code_challenge"),
-          code_challenge_method: readParam("code_challenge_method") || "S256",
-          scope: "deploy projects:read projects:write",
-        }),
-      });
-      if (!confirmRes.ok) {
-        statusError.set("Authenticated, but the CLI handoff failed. Retry from the terminal.");
-        step.set("done");
-        return;
+      // Return directly to a same-origin approval page (e.g. after a 401
+      // round-trip from `/auth/link` or `/oauth/authorize`).
+      if (redirectUri.startsWith("/") && !redirectUri.startsWith("//") && !redirectUri.startsWith("/\\")) {
+        const target = new URL(redirectUri, window.location.origin);
+        if (target.origin === window.location.origin) {
+          window.location.href = target.pathname + target.search + target.hash;
+          return;
+        }
       }
-      const out = await confirmRes.json();
-      window.location.href = out.redirect_to;
+      // Hand off to the CLI approval page instead of auto-confirming and
+      // redirecting straight to the loopback URL (which dead-ends when the
+      // CLI runs on another machine).
+      if (window.location.search) {
+        window.location.href = `/auth/link${window.location.search}`;
+      } else {
+        const params = new URLSearchParams({ redirect_uri: redirectUri });
+        const state = readParam("state", props.state);
+        if (state) params.set("state", state);
+        window.location.href = `/auth/link?${params.toString()}`;
+      }
       return;
     }
     step.set("done");

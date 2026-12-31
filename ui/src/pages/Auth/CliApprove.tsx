@@ -63,7 +63,7 @@ const CliApprove = (props: CliApproveProps) => {
   const statusError = atom("");
   const clientId = readParam("client_id", props.clientId) || "void-cli";
   const scope = readParam("scope", props.scope) || "deploy";
-  const redirectUri = readParam("redirect_uri", props.redirectUri);
+  const redirectUri = readParam("redirect_uri", props.redirectUri) || readParam("redirect");
   const state = readParam("state", props.state);
   const codeChallenge = readParam("code_challenge");
   const scopes = scope.split(/\s+/).filter(Boolean);

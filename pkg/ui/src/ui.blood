@@ -93,7 +93,7 @@ pub fn routes(mut r: bxum.Router, inertia_cfg: bxum.inertia.Config, platform: el
                 let page = inertia.render("Auth/CliApprove")
                 page.prop("clientId", q.value.client_id)
                 page.prop("scope", q.value.scope)
-                page.prop("redirectUri", q.value.redirect_uri)
+                page.prop("redirectUri", cli_login_redirect(q.value.redirect_uri, q.value.redirect))
                 page.prop("state", q.value.state)
                 page
             })
@@ -102,7 +102,7 @@ pub fn routes(mut r: bxum.Router, inertia_cfg: bxum.inertia.Config, platform: el
                 let page = inertia.render("Auth/CliApprove")
                 page.prop("clientId", q.value.client_id)
                 page.prop("scope", q.value.scope)
-                page.prop("redirectUri", q.value.redirect_uri)
+                page.prop("redirectUri", cli_login_redirect(q.value.redirect_uri, q.value.redirect))
                 page.prop("state", q.value.state)
                 page
             })
