@@ -717,3 +717,49 @@ test "auth exchange flush round-trips mint, restart, single consume" {
         }
     }
 }
+
+test "manual cli token mints a working bearer behind session auth and a rate window" {
+    // Mint leg: the exact recording the `/auth/cli/manual-token` route uses —
+    // same `cli`-agent `CLI_TOKEN_TTL_MS` session as the `/auth/cli/token`
+    // exchange — so the minted token opens a live bearer session and the
+    // response carries it in both `token` and `access_token`.
+    let auth = elmo.auth.AuthStore {}
+    let user = auth.find_or_create_user("manual@example.com", 1000)
+    let token = "ef_manual_token_for_test"
+    auth.create_session(user.clone(), token.clone(), true, "", "cli", 1000, elmo.auth.CLI_TOKEN_TTL_MS)
+    let .Some(authed) = auth.check_token(token.clone(), 2000) else { assert false; return }
+    assert authed.id == user.id
+    let bearer = TokenResponse.bearer(token.clone())
+    assert bearer.token == token && bearer.access_token == token
+    assert std.json.encode(bearer).contains("\"token\":\"ef_manual_token_for_test\"")
+    // Unauthenticated leg: neither bearer nor session cookie → 401.
+    let store = std.sync.Mutex.new(elmo.auth.AuthStore {})
+    defer { let _ = std.sync.Mutex.into_inner(move store) }
+    assert enforce_authed(bxum.HeaderMap.new(), store, 2000) is .Err
+    match enforce_authed(bxum.HeaderMap.new(), store, 2000) {
+        .Err(e) => assert elmo.core.ErrorCode.as_str(e.code) == "unauthorized",
+        .Ok(_) => assert false,
+    }
+    // Rate-limit leg: the per-user window trips with a retry delay, shaped
+    // as the 429 the route returns.
+    let aux = ControlAux.new()
+    let n: u64 = 0
+    while n < MANUAL_TOKEN_MAX_PER_USER {
+        assert aux.record_manual_token("usr_1", "peer", 1000) is .Ok
+        n += 1
+    }
+    match aux.record_manual_token("usr_1", "peer", 1000) {
+        .Err(wait) => {
+            assert wait > 0
+            let limited = elmo.core.ApiError.new(.RateLimited, "Manual CLI token rate limit exceeded. Try again shortly.")
+            let res = elmo.core.ApiError { retry_after_s: .Some(wait), ..limited }
+            assert elmo.core.ErrorCode.as_str(res.code) == "rate_limited"
+            assert res.retry_after_s is .Some
+        },
+        .Ok(_) => assert false,
+    }
+    // A different user on a different IP is unaffected, and the window
+    // sliding past the first mints reopens the original caller.
+    assert aux.record_manual_token("usr_2", "other", 1000) is .Ok
+    assert aux.record_manual_token("usr_1", "peer", 1000 + MANUAL_TOKEN_WINDOW_MS + 1) is .Ok
+}

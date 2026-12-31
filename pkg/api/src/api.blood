@@ -1170,6 +1170,77 @@ priv fn cli_exchange_params(authn: view std.sync.Mutex<elmo.auth.AuthStore>, bod
     .Ok((rec.redirectUri.clone(), verifier))
 }
 
+/// Sliding-window budgets for `POST /auth/cli/manual-token` (cross-machine
+/// CLI login): per-user and per-IP caps over `MANUAL_TOKEN_WINDOW_MS`,
+/// mirroring the OTP send gate (`otp_allowed`). The session is the credential
+/// here, so the gate only bounds token farming from a compromised session.
+pub const MANUAL_TOKEN_MAX_PER_USER: u64 = 10
+pub const MANUAL_TOKEN_MAX_PER_IP: u64 = 30
+pub const MANUAL_TOKEN_WINDOW_MS: u64 = 3_600_000
+
+/// One counted manual-token mint (user + peer IP + timestamp).
+pub struct ManualTokenMint {
+    pub userId: str,
+    pub ip: str,
+    pub atMs: u64,
+}
+
+priv fn manual_token_cutoff(now_ms: u64) -> u64 {
+    if now_ms > MANUAL_TOKEN_WINDOW_MS { now_ms - MANUAL_TOKEN_WINDOW_MS } else { 0 }
+}
+
+/// Sliding-window gate: `.Ok` when `user_id`/`ip` may mint another manual CLI
+/// token, otherwise the caller-visible `retry_after_s` for `Retry-After`.
+pub fn ControlAux.manual_token_allowed(aux: ControlAux, user_id: str, ip: str, now_ms: u64) -> Result<(), u64> {
+    let cutoff = manual_token_cutoff(now_ms)
+    let user_mints: u64 = 0
+    let ip_mints: u64 = 0
+    let oldest = now_ms
+    let i: u64 = 0
+    while i < aux.manualTokenMints.len() {
+        let entry = aux.manualTokenMints[i].clone()
+        if entry.atMs >= cutoff {
+            if entry.userId == user_id {
+                user_mints += 1
+            }
+            if ip.len() != 0 && entry.ip == ip {
+                ip_mints += 1
+            }
+            if entry.atMs < oldest {
+                oldest = entry.atMs
+            }
+        }
+        i += 1
+    }
+    if user_mints >= MANUAL_TOKEN_MAX_PER_USER || ip_mints >= MANUAL_TOKEN_MAX_PER_IP {
+        let retry = if now_ms > oldest { (MANUAL_TOKEN_WINDOW_MS - (now_ms - oldest)) / 1000 + 1 } else { 1 }
+        return .Err(retry)
+    }
+    .Ok(())
+}
+
+/// Counts one manual-token mint after passing `manual_token_allowed`,
+/// pruning entries that fell out of the window.
+pub fn ControlAux.record_manual_token(mut aux: ControlAux, user_id: str, ip: str, now_ms: u64) -> Result<(), u64> {
+    match aux.manual_token_allowed(user_id.clone(), ip.clone(), now_ms) {
+        .Err(retry) => return .Err(retry),
+        .Ok(_) => {},
+    }
+    aux.manualTokenMints.push(ManualTokenMint { userId: user_id.clone(), ip: ip.clone(), atMs: now_ms })
+    let cutoff = manual_token_cutoff(now_ms)
+    let kept: Vec<ManualTokenMint> = []
+    let k: u64 = 0
+    while k < aux.manualTokenMints.len() {
+        let entry = aux.manualTokenMints[k].clone()
+        if entry.atMs >= cutoff {
+            kept.push(entry)
+        }
+        k += 1
+    }
+    aux.manualTokenMints = kept
+    .Ok(())
+}
+
 /// Whether `host` is a decimal IPv4 literal or bracketed/ unbracketed IPv6
 /// literal (used to keep DCV fetches off literal-IP hostnames) (H5).
 priv fn is_ip_literal(host: str) -> bool {
@@ -1968,6 +2039,10 @@ pub struct ControlAux {
     zeroTrust: Map<str, ZeroTrustPolicy>,
     usage: Map<str, UsageDay>,
     dcvAttempts: Map<str, u64>,
+    /// Counted `POST /auth/cli/manual-token` mints for the per-user/per-IP
+    /// sliding window (`manual_token_allowed`); ephemeral like `dcvAttempts`,
+    /// never restored from the repository mirror.
+    manualTokenMints: Vec<ManualTokenMint> = [],
     paused: bool,
     nextSeq: u64,
     /// Soft-deleted projects (`DELETE /projects/:id`): hidden from every
@@ -3149,6 +3224,36 @@ pub fn routes(
             .Err(e) => return .Err(e),
         }
         authn.with { mut a => a.create_session(u, token.clone(), true, "", "cli", now, elmo.auth.CLI_TOKEN_TTL_MS) }
+        .Ok(bxum.Json { value: TokenResponse.bearer(token) })
+    })
+
+    // `POST /auth/cli/manual-token`: cross-machine CLI login. The stock Void
+    // CLI only does loopback callbacks, so when the browser and the CLI run
+    // on different machines the approved handoff dead-ends at a localhost
+    // URL. An approved browser session mints a bearer CLI token here with
+    // the exact shape and recording of the `POST /auth/cli/token` exchange
+    // (`TokenResponse.bearer`, `cli` agent, `CLI_TOKEN_TTL_MS`); the user
+    // copies it to the other machine and exports `VOID_TOKEN` (plus
+    // `VOID_API_URL`) there. The session IS the credential, so no
+    // single-use grant is consumed — a per-user/per-IP sliding window bounds
+    // token farming from a compromised session instead.
+    r.post("/auth/cli/manual-token", { (req: bxum.Request) -> Result<bxum.Json<TokenResponse>, elmo.core.ApiError> =>
+        let user = enforce_authed(req.headers, authn, now_ms())?
+        let now = now_ms()
+        let ip = peer_ip(req)
+        let gated = aux.with { mut a => a.record_manual_token(user.id.clone(), ip.clone(), now) }
+        match gated {
+            .Err(wait) => {
+                let limited = elmo.core.ApiError.new(.RateLimited, "Manual CLI token rate limit exceeded. Try again shortly.")
+                return .Err(elmo.core.ApiError { retry_after_s: .Some(wait), ..limited })
+            },
+            .Ok(_) => {},
+        }
+        let token = match try { elmo.auth.mint_token()? } {
+            .Ok(t) => t,
+            .Err(e) => return .Err(e),
+        }
+        authn.with { mut a => a.create_session(user, token.clone(), true, "", "cli", now, elmo.auth.CLI_TOKEN_TTL_MS) }
         .Ok(bxum.Json { value: TokenResponse.bearer(token) })
     })
 
