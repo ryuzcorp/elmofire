@@ -67,17 +67,15 @@ const CliApprove = (props: CliApproveProps) => {
   const state = readParam("state", props.state);
   const codeChallenge = readParam("code_challenge");
   const scopes = scope.split(/\s+/).filter(Boolean);
-  // Loopback landing for the approving browser (the primary path: this
-  // machine's CLI picks the code up from its callback server).
+  // Loopback callback target returned by `/auth/link/confirm` (secondary
+  // action when the CLI runs on this same machine).
   const redirectTo = atom("");
-  // Cross-machine path: a bearer token minted on demand below, pasted into
-  // the CLI machine's environment instead of the loopback callback.
+  // Cross-machine path: bearer token minted on approval and shown first.
   const manualToken = atom("");
   const manualBusy = atom(false);
   const manualError = atom("");
-  // False = same-machine default (loopback button primary). Flips to true
-  // only when the post-approval probe proves the loopback is unreachable,
-  // so rendering never blocks on the probe.
+  // Flips to true when the post-approval probe proves the loopback target is
+  // unreachable, tightening the copy and button emphasis without blocking render.
   const loopbackUnreachable = atom(false);
   const copied = atom<"token" | "snippet" | "">("");
   const snippet = () => `export VOID_TOKEN=${manualToken()} VOID_API_URL=https://api.elmofire.com`;

@@ -24,6 +24,11 @@ const b64uToBuffer = (s: string): ArrayBuffer => {
   return bytes.buffer;
 };
 
+const decodeB64uField = (label: string, value: unknown): ArrayBuffer => {
+  if (typeof value !== "string") throw new Error(`${label} is not a string`);
+  return b64uToBuffer(value);
+};
+
 const bufferToB64u = (buf: ArrayBuffer): string => {
   const bytes = new Uint8Array(buf);
   let bin = "";
@@ -81,31 +86,11 @@ const Login = (props: LoginProps) => {
       }
       let assertion: AuthenticatorAssertionResponse | null = null;
       let rawId: ArrayBuffer | null = null;
-      const decodeStep = (label: string, s: unknown): ArrayBuffer => {
-        try {
-          if (typeof s !== "string") throw new Error(`expected string, got ${typeof s}`);
-          return b64uToBuffer(s);
-        } catch (decErr) {
-          let bad = "none-ascii";
-          if (typeof s === "string") {
-            for (let i = 0; i < s.length; i++) {
-              const c = s.charCodeAt(i);
-              if (!((c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 45 || c === 95 || c === 61)) {
-                bad = `U+${c.toString(16).toUpperCase().padStart(4, "0")} at ${i}`;
-                break;
-              }
-            }
-          }
-          const preview = typeof s === "string" ? `${s.slice(0, 8)}…len=${s.length}` : String(s);
-          console.error("passkey decode failed", { label, preview, bad, full: s });
-          throw new Error(`decode ${label} [${preview} first-bad=${bad}]: ${decErr instanceof Error ? decErr.message : decErr}`);
-        }
-      };
       let challengeBuf: ArrayBuffer;
       let allowList: { type: "public-key"; id: ArrayBuffer }[];
       try {
-        challengeBuf = decodeStep("challenge", opts.challenge);
-        allowList = allow.map((id, i) => ({ type: "public-key" as const, id: decodeStep(`allow[${i}]`, id) }));
+        challengeBuf = decodeB64uField("challenge", opts.challenge);
+        allowList = allow.map((id, i) => ({ type: "public-key" as const, id: decodeB64uField(`allow[${i}]`, id) }));
       } catch (decErr) {
         const detail = decErr instanceof Error ? decErr.message : String(decErr);
         statusError.set(`Passkey ceremony failed (BadEncoding: ${detail}). Try again when ready.`);
@@ -178,29 +163,9 @@ const Login = (props: LoginProps) => {
       const opts = await optRes.json();
       let attestation: AuthenticatorAttestationResponse | null = null;
       let rawId: ArrayBuffer | null = null;
-      const decodeStep = (label: string, s: unknown): ArrayBuffer => {
-        try {
-          if (typeof s !== "string") throw new Error(`expected string, got ${typeof s}`);
-          return b64uToBuffer(s);
-        } catch (decErr) {
-          let bad = "none-ascii";
-          if (typeof s === "string") {
-            for (let i = 0; i < s.length; i++) {
-              const c = s.charCodeAt(i);
-              if (!((c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 45 || c === 95 || c === 61)) {
-                bad = `U+${c.toString(16).toUpperCase().padStart(4, "0")} at ${i}`;
-                break;
-              }
-            }
-          }
-          const preview = typeof s === "string" ? `${s.slice(0, 8)}…len=${s.length}` : String(s);
-          console.error("passkey decode failed", { label, preview, bad, full: s });
-          throw new Error(`decode ${label} [${preview} first-bad=${bad}]: ${decErr instanceof Error ? decErr.message : decErr}`);
-        }
-      };
       let challengeBuf: ArrayBuffer;
       try {
-        challengeBuf = decodeStep("challenge", opts.challenge);
+        challengeBuf = decodeB64uField("challenge", opts.challenge);
       } catch (decErr) {
         const detail = decErr instanceof Error ? decErr.message : String(decErr);
         statusError.set(`Passkey enrollment failed (BadEncoding: ${detail}). Try again when ready.`);
@@ -389,29 +354,9 @@ const Login = (props: LoginProps) => {
       const opts = await optRes.json();
       let attestation: AuthenticatorAttestationResponse | null = null;
       let rawId: ArrayBuffer | null = null;
-      const decodeStep = (label: string, s: unknown): ArrayBuffer => {
-        try {
-          if (typeof s !== "string") throw new Error(`expected string, got ${typeof s}`);
-          return b64uToBuffer(s);
-        } catch (decErr) {
-          let bad = "none-ascii";
-          if (typeof s === "string") {
-            for (let i = 0; i < s.length; i++) {
-              const c = s.charCodeAt(i);
-              if (!((c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 45 || c === 95 || c === 61)) {
-                bad = `U+${c.toString(16).toUpperCase().padStart(4, "0")} at ${i}`;
-                break;
-              }
-            }
-          }
-          const preview = typeof s === "string" ? `${s.slice(0, 8)}…len=${s.length}` : String(s);
-          console.error("passkey decode failed", { label, preview, bad, full: s });
-          throw new Error(`decode ${label} [${preview} first-bad=${bad}]: ${decErr instanceof Error ? decErr.message : decErr}`);
-        }
-      };
       let challengeBuf: ArrayBuffer;
       try {
-        challengeBuf = decodeStep("challenge", opts.challenge);
+        challengeBuf = decodeB64uField("challenge", opts.challenge);
       } catch (decErr) {
         const detail = decErr instanceof Error ? decErr.message : String(decErr);
         statusError.set(`Recovery enrollment failed (BadEncoding: ${detail}). Try again when ready.`);
