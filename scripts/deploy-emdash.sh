@@ -283,6 +283,13 @@ cfg["name"] = slug
 for db in cfg.get("d1_databases", []):
     db["database_name"] = slug
     db["database_id"] = slug
+kvs = cfg.setdefault("kv_namespaces", [])
+if not any(k.get("binding") == "SESSION" for k in kvs):
+    kvs.append({"binding": "SESSION", "id": f"{slug}-session"})
+else:
+    for k in kvs:
+        if k.get("binding") == "SESSION":
+            k["id"] = f"{slug}-session"
 for b in cfg.get("r2_buckets", []):
     b["bucket_name"] = f"{slug}-media"
 dst.write_text(json.dumps(cfg, indent=2) + "\n")

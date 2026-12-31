@@ -6,6 +6,7 @@ A scaffolded starter project is prepared at `/home/ryuz/Developer/emdash` (with 
 
 ## Bindings Mapped onto Blade
 - `DB` (`d1_databases`) → Blade SQLite D1
+- `SESSION` (`kv_namespaces`) → Blade KV (Astro/EmDash login sessions)
 - `MEDIA` (`r2_buckets`) → Blade R2 object storage
 - `EMDASH_ROOMS` (`durable_objects`, SQLite class `EmDashRoom`) → Blade Durable Objects
 - `ASSETS` (`assets.directory = "assets"`) → Astro client static assets (21 MB built)
