@@ -48,7 +48,7 @@ test "blade_runner classifies websocket upgrades, relay paths, and static passth
     h.insert("x-elmo-ws-port", "19999")
     assert is_websocket_upgrade(h.clone())
     let raw = build_ws_upgrade_request("/api/rooms/r1/socket?v=5", "ember.elmofire.com", h)
-    assert raw.starts_with("GET /api/rooms/r1/socket?v=5 HTTP/1.1\r\nHost: ember.elmofire.com\r\n")
+    assert raw.starts_with("GET /api/rooms/r1/socket?v=5 HTTP/1.1\r\nHost: ember.elmofire.com\r\nX-Forwarded-Proto: https\r\n")
     assert !raw.contains("x-elmo-ws-port")
     assert raw.contains("sec-websocket-key: dGhlIHNhbXBsZSBub25jZQ==")
     assert is_ws_relay_path("/api/socket")

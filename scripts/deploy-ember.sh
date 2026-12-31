@@ -68,9 +68,9 @@ esbuild "$WORKER_ENTRY" \
 #   2. 0041_email_links.sql: replace lower(email_address) expression indexes.
 #   3. 0048_recent_searches.sql: drop WITH RECURSIVE backfill from empty table.
 #   4. passwords.ts: use Ember's built-in Web Crypto PBKDF2-SHA256 instead of scrypt.
-#   5. request-url.ts: upgrade non-loopback http:// -> https:// (blade strips X-Forwarded-Proto).
-#   6. store.ts (LATEST_CHANGE): replace multi-arg scalar MAX(subq, subq) with UNION ALL.
-#   7. store.ts (SELECT_MESSAGES): replace nested correlated latest_at subquery with max(replies.created_at).
+#   5. store.ts (LATEST_CHANGE): replace multi-arg scalar MAX(subq, subq) with UNION ALL.
+#   6. store.ts (SELECT_MESSAGES): replace nested correlated latest_at subquery with max(replies.created_at).
+# (Canonical https:// request URLs come natively from `blade serve --trust-proxy 127.0.0.1/32`.)
 python3 - "$TMP/out/worker.js" <<'PY'
 import pathlib, re, sys
 
@@ -137,16 +137,7 @@ if m_hp and m_pb:
 else:
     applied.append("pbkdf2=0")
 
-# 5. Upgrade non-loopback http:// -> https:// inside urlOf(request)
-pat_url = re.compile(r'function ([\w$]+)\(([\w$]+)\)\{return \2\[([\w$]+)\]\?\?=new URL\(\2\.url\)\}')
-s, nu = pat_url.subn(
-    lambda mm: f'function {mm.group(1)}({mm.group(2)}){{if(!{mm.group(2)}[{mm.group(3)}]){{let _u=new URL({mm.group(2)}.url);_u.protocol==="http:"&&_u.hostname!=="localhost"&&_u.hostname!=="127.0.0.1"&&_u.hostname!=="::1"&&(_u.protocol="https:");{mm.group(2)}[{mm.group(3)}]=_u}}return {mm.group(2)}[{mm.group(3)}]}}',
-    s,
-    count=1,
-)
-applied.append(f"https_url={nu}")
-
-# 6. Replace multi-arg scalar MAX(subquery, subquery) in LATEST_CHANGE with UNION ALL.
+# 5. Replace multi-arg scalar MAX(subquery, subquery) in LATEST_CHANGE with UNION ALL.
 pat_lc = re.compile(
     r'SELECT MAX\(\s*COALESCE\(\(SELECT MAX\(change_seq\) FROM messages WHERE room_id = \?\), 0\),\s*COALESCE\(\(SELECT MAX\(seq\) FROM message_deletions WHERE room_id = \?\), 0\)\s*\) AS seq'
 )
@@ -156,7 +147,7 @@ s, nlc = pat_lc.subn(
 )
 applied.append(f"latest_change={nlc}")
 
-# 7. Replace nested correlated subquery inside SELECT_MESSAGES thread json_object with max(replies.created_at).
+# 6. Replace nested correlated subquery inside SELECT_MESSAGES thread json_object with max(replies.created_at).
 pat_th = re.compile(
     r"SELECT json_object\('count', count\(\*\), 'latest_at', \(\s*SELECT latest\.created_at FROM messages AS latest WHERE latest\.parent_id = messages\.id ORDER BY latest\.id DESC LIMIT 1\s*\)\) FROM messages AS replies WHERE replies\.parent_id = messages\.id"
 )

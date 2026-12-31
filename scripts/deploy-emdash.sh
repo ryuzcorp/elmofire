@@ -12,14 +12,6 @@ PROJECT_DIR="${1:-/home/ryuz/Developer/emdash}"
 SLUG="${2:-emdash}"
 API_URL="${VOID_API_URL:-https://api.elmofire.com}"
 API_URL="${API_URL%/}"
-if [[ -z "${SITE_URL:-}" ]]; then
-  APP_HOST="${API_URL#http://}"
-  APP_HOST="${APP_HOST#https://}"
-  APP_HOST="${APP_HOST%%/*}"
-  APP_HOST="${APP_HOST#api.}"
-  SITE_URL="https://${SLUG}.${APP_HOST}"
-fi
-SITE_URL="${SITE_URL%/}"
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 TEMPLATE_WRANGLER="$SCRIPT_DIR/../examples/emdash/wrangler.json"
 
@@ -104,13 +96,11 @@ esbuild "$WORKER_ENTRY" \
 #      `(translation_group, locale)` (bsqlite rejects expression indexes).
 #   7. Short-circuit `hasExactCaptureTriggers` to avoid creating `emdash_mu_*`
 #      media-usage capture triggers (bsqlite cannot parse their SQL body).
-#   8. Inject canonical `SITE_URL` into `getConfiguredOrigin` because `blade serve`
-#      strips `X-Forwarded-Proto` and constructs `request.url` with `http://`.
-python3 - "$TMP/out/worker.js" "$SITE_URL" <<'PY'
-import json, pathlib, re, sys
+# (Canonical https:// request URLs come natively from `blade serve --trust-proxy 127.0.0.1/32`.)
+python3 - "$TMP/out/worker.js" <<'PY'
+import pathlib, re, sys
 
 p = pathlib.Path(sys.argv[1])
-site_url = sys.argv[2]
 s = p.read_text()
 applied = []
 
@@ -238,26 +228,6 @@ s, n7 = pat_cap.subn(
     count=1,
 )
 applied.append(f"capture_triggers={n7}")
-
-# 8. Inject canonical SITE_URL into getConfiguredOrigin so WebAuthn, Secure cookies, and canonical URLs use https://.
-pat_origin = re.compile(r'function ([\w$]+)\(([\w$]+),([\w$]+)\)\{return ([\w$]+)\(\3\)\?\?\2\.origin\}')
-m_o = pat_origin.search(s)
-if m_o:
-    get_cfg = m_o.group(4)
-    pat_cfg = re.compile(rf'function {re.escape(get_cfg)}\(([\w$]+)\)\{{return \1\?\.siteUrl\|\|([\w$]+)\(\)\|\|void 0\}}')
-    m_c = pat_cfg.search(s)
-    if m_c:
-        cfg_arg, env_fn = m_c.groups()
-        s, n8 = pat_cfg.subn(
-            f'function {get_cfg}({cfg_arg}){{return {cfg_arg}?.siteUrl||{env_fn}()||{json.dumps(site_url)}}}',
-            s,
-            count=1,
-        )
-        applied.append(f"site_url={n8}")
-    else:
-        applied.append("site_url=0")
-else:
-    applied.append("site_url=0")
 
 p.write_text(s)
 print("   blade patches:", ", ".join(applied))

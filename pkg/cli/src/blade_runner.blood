@@ -421,7 +421,7 @@ pub fn is_ws_relay_path(path: str) -> bool {
 
 /// Builds the raw HTTP/1.1 WebSocket upgrade request to send to loopback `blade`.
 pub fn build_ws_upgrade_request(target: str, raw_host: str, headers: bxum.HeaderMap) -> str {
-    let out = "GET ${target} HTTP/1.1\r\nHost: ${raw_host}\r\n"
+    let out = "GET ${target} HTTP/1.1\r\nHost: ${raw_host}\r\nX-Forwarded-Proto: https\r\n"
     for f in headers.fields() {
         let k = std.text.lower(f.name.trim())
         if k == "host" || k == "content-length" || k == "transfer-encoding"
