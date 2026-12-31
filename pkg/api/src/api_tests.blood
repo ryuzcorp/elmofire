@@ -7,6 +7,15 @@ test "health status serializes ok flag and version" {
     assert encoded.contains("\"elmofire\"")
 }
 
+test "MeResponse includes login and plan for void auth status" {
+    let me = MeResponse.of(elmo.auth.AuthUser { id: "usr_1", email: "ryuz@example.com", displayName: "ryuz", role: "owner", createdAt: 0 })
+    assert me.login == "ryuz" && me.plan == "owner"
+    let encoded = std.json.encode(me)
+    assert encoded.contains("\"login\":\"ryuz\"") && encoded.contains("\"plan\":\"owner\"")
+    let fallback = MeResponse.of(elmo.auth.AuthUser { id: "usr_2", email: "a@b.com", displayName: "", role: "member", createdAt: 0 })
+    assert fallback.login == "a@b.com" && fallback.plan == "member"
+}
+
 priv fn test_hmac_hex(secret: str, payload: [u8]) -> str {
     let mac = std.crypto.HmacSha256.new(std.bytes.of_str(secret).view_of())
     mac.update(payload)

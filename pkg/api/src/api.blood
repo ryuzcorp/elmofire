@@ -265,10 +265,14 @@ pub struct MeResponse {
     pub email: str,
     pub displayName: str,
     pub role: str,
+    /// Fields read by stock `void auth status` (`${user.login} (${user.plan})`).
+    pub login: str,
+    pub plan: str,
 }
 
 pub fn MeResponse.of(user: elmo.auth.AuthUser) -> MeResponse {
-    MeResponse { id: user.id.clone(), email: user.email.clone(), displayName: user.displayName.clone(), role: user.role.clone() }
+    let login = if user.displayName.is_empty() { user.email.clone() } else { user.displayName.clone() }
+    MeResponse { id: user.id.clone(), email: user.email.clone(), displayName: user.displayName.clone(), role: user.role.clone(), login, plan: user.role.clone() }
 }
 
 /// Canonical TTL table (M4): short-lived browser sessions vs long-lived
