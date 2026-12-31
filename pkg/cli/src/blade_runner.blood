@@ -106,8 +106,9 @@ pub fn materialize_worker_app(
     }
     let decoded: Option<Vec<elmo.artifacts.ModuleDescriptor>> = try std.json.decode(dep.assetManifestJson.clone())
     let assets = decoded ?? []
-    let has_assets = !assets.is_empty()
-    if has_assets {
+    let has_assets = false
+    let has_wrangler = false
+    if !assets.is_empty() {
         let assets_dir = std.path.join(app_dir.clone(), "assets")
         let ans_res: Result<str, elmo.core.ApiError> = try elmo.artifacts.assets_namespace(proj_id.clone())
         if ans_res is .Ok(ans) {
@@ -116,6 +117,13 @@ pub fn materialize_worker_app(
                 if !is_safe_asset_path(rel.clone()) { continue }
                 let ablob = artifact_idx.with { mut idx => idx.blobs.lookup(elmo.artifacts.blob_key(ans.clone(), m.sha256.clone())) }
                 if ablob is .Some(b) {
+                    if rel == "wrangler.json" {
+                        if (try std.sys.Fs.write(std.path.join(app_dir.clone(), "wrangler.json"), b.data)) is .Ok(_) {
+                            has_wrangler = true
+                        }
+                        continue
+                    }
+                    has_assets = true
                     let full = std.path.join(assets_dir.clone(), rel)
                     let last_slash = match try full.rfind("/") {
                         .Ok(i) => i,
@@ -134,9 +142,11 @@ pub fn materialize_worker_app(
             }
         }
     }
-    let wrangler = wrangler_json_for_tenant(slug, has_assets)
-    if (try std.sys.Fs.write(std.path.join(app_dir.clone(), "wrangler.json"), std.bytes.of_str(wrangler))) is .Err(_) {
-        return .Err("failed to write wrangler.json")
+    if !has_wrangler {
+        let wrangler = wrangler_json_for_tenant(slug, has_assets)
+        if (try std.sys.Fs.write(std.path.join(app_dir.clone(), "wrangler.json"), std.bytes.of_str(wrangler))) is .Err(_) {
+            return .Err("failed to write wrangler.json")
+        }
     }
     .Ok(app_dir)
 }
@@ -242,13 +252,14 @@ pub fn parse_curl_response(raw: [u8]) -> Result<bxum.Response, str> {
     .Ok(res)
 }
 
-/// Proxies one request to `http://127.0.0.1:<port><path>`. Always targets loopback.
-pub fn proxy_to_blade(port: u16, method: str, req_path: str, raw_host: str) -> Result<bxum.Response, str> needs { std.sys.Process } {
+/// Proxies one request to `http://127.0.0.1:<port><path>[?<query>]`. Always targets loopback.
+pub fn proxy_to_blade(port: u16, method: str, req_path: str, req_query: str, raw_host: str) -> Result<bxum.Response, str> needs { std.sys.Process } {
     if !allowed_proxy_method(method.clone()) {
         return .Err("unsupported HTTP method")
     }
     let clean_path = if req_path.starts_with("/") { req_path } else { "/${req_path}" }
-    let url = "http://127.0.0.1:${port}${clean_path}"
+    let full_target = if req_query.is_empty() { clean_path } else { "${clean_path}?${req_query}" }
+    let url = "http://127.0.0.1:${port}${full_target}"
     let cmd = std.sys.argv_command(["curl", "-sS", "-i", "--max-time", "10", "-X", method.clone(), "-H", "X-Forwarded-Host: ${raw_host}", url])
     cmd.timeout_ns = 12_000_000_000
     let out = try { std.sys.Process.run(cmd)? } catch {

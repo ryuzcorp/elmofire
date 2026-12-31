@@ -206,7 +206,7 @@ priv fn tenant_host_guard(
                 let blade_enabled = blade_rt.with { mut rt => !rt.bin_path.is_empty() }
                 if blade_enabled {
                     match ensure_blade_running(blade_rt, proj.slug.clone(), proj.id.clone(), dep.clone(), artifact_idx) {
-                        .Ok(port) => match proxy_to_blade(port, req.method.as_str(), req_path, raw_host) {
+                        .Ok(port) => match proxy_to_blade(port, req.method.as_str(), req_path, req.uri.query ?? "", raw_host) {
                             .Ok(resp) => return .Err(resp),
                             .Err(msg) => {
                                 let body = std.json.encode(elmo.core.ErrorBody { error: "internal_error", message: msg })
