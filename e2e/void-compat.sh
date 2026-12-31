@@ -58,8 +58,9 @@ BAD_BODY="$(echo "$BAD_RES" | sed '$d')"
 python3 -c '
 import json, sys
 d = json.loads(sys.argv[1])
-err = d.get("error", d)
-assert err.get("code") == "invalid_token", d
+err = d.get("error")
+code = err.get("code") if isinstance(err, dict) else (err or d.get("code"))
+assert code == "invalid_token", d
 ' "$BAD_BODY" || fail "expected error code invalid_token, got: $BAD_BODY"
 pass "/me returns 401 invalid_token for bad bearer token"
 
