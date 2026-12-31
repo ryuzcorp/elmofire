@@ -195,11 +195,15 @@ fi
 
 echo "5. Uploading wrangler.json and static assets (batched + parallel)..."
 python3 - "$API_URL" "$PROJ_ID" "$TMP/out/wrangler.json" "$ASSETS_DIR" "$TMP/manifest.json" <<'PY'
-import concurrent.futures, hashlib, json, os, pathlib, sys, urllib.request
+import concurrent.futures, hashlib, json, os, pathlib, sys, urllib.error, urllib.request
 
 api_url, proj_id, wrangler_path, assets_dir, manifest_path = sys.argv[1:6]
 token = os.environ["VOID_TOKEN"]
-headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
+headers = {
+    "Authorization": f"Bearer {token}",
+    "Content-Type": "application/json",
+    "User-Agent": "elmofire-deploy/1.0",
+}
 
 files = [("wrangler.json", pathlib.Path(wrangler_path))]
 root = pathlib.Path(assets_dir)
@@ -236,8 +240,12 @@ for i in range(0, len(items), BATCH):
         headers=headers,
         method="POST",
     )
-    with urllib.request.urlopen(req, timeout=30) as resp:
-        plan = json.loads(resp.read())
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            plan = json.loads(resp.read())
+    except urllib.error.HTTPError as e:
+        print(f"error: asset-segment-urls failed (HTTP {e.code}): {e.read().decode(errors='replace')}", file=sys.stderr)
+        sys.exit(1)
     by_path = {r: f for r, f, _, _ in chunk}
     for u in plan.get("uploads", []):
         to_upload.append((u["uploadUrl"], by_path[u["path"]]))
@@ -247,7 +255,12 @@ print(f"   uploading {len(to_upload)} uncached assets ({len(items) - len(to_uplo
 def put_one(pair):
     url, f = pair
     data = f.read_bytes()
-    req = urllib.request.Request(url, data=data, method="PUT")
+    req = urllib.request.Request(
+        url,
+        data=data,
+        headers={"User-Agent": "elmofire-deploy/1.0"},
+        method="PUT",
+    )
     with urllib.request.urlopen(req, timeout=30) as resp:
         resp.read()
 
