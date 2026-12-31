@@ -237,8 +237,15 @@ priv fn wait_briefly() needs { std.sys.Process } {
     try { let _ = std.sys.Process.run(cmd)? } catch { _ => () }
 }
 
+/// Cache key for a running `blade serve` instance. Incorporating `secret_epoch`
+/// ensures secret updates, deletes, or rotations trigger a clean re-sync + restart
+/// on the next tenant request.
+pub fn blade_instance_key(proj_id: str, dep_id: str, secret_epoch: u64) -> str {
+    "${proj_id}:${dep_id}:s${secret_epoch}"
+}
+
 /// Ensures a `blade serve` instance is running for `(proj_id, dep)` and returns
-/// its loopback port. Uses a single-flight lock per `(proj_id, dep.id)` so concurrent
+/// its loopback port. Uses a single-flight lock per `proj_id` so concurrent
 /// cold-start requests never race to spawn duplicate `blade` processes.
 pub fn ensure_blade_running(
     runtime: view std.sync.Mutex<BladeRuntime>,
@@ -248,7 +255,8 @@ pub fn ensure_blade_running(
     dep: elmo.db.DeploymentRecord,
     artifact_idx: view std.sync.Mutex<elmo.artifacts.ArtifactIndex>,
 ) -> Result<u16, str> needs { std.sys.Fs, std.sys.Process } {
-    let key = "${proj_id}:${dep.id}"
+    let sec_epoch = store.with { mut s => s.secret_epoch(proj_id.clone()) }
+    let key = blade_instance_key(proj_id.clone(), dep.id.clone(), sec_epoch)
     let existing = runtime.with { mut rt => rt.ports.lookup(key.clone()) }
     if existing is .Some(p) {
         if port_accepts_http(p) { return .Ok(p) }

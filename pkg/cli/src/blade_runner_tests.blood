@@ -62,4 +62,6 @@ test "blade_runner classifies websocket upgrades, relay paths, and static passth
     assert !is_static_passthrough_path("/")
     assert is_static_passthrough_rel("lucide/icons/users.svg")
     assert !is_static_passthrough_rel("index.html")
+    assert blade_instance_key("prj_4", "dpl_1", 0) == "prj_4:dpl_1:s0"
+    assert blade_instance_key("prj_4", "dpl_1", 2) != blade_instance_key("prj_4", "dpl_1", 1)
 }

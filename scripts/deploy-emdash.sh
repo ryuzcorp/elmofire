@@ -83,20 +83,18 @@ esbuild "$WORKER_ENTRY" \
   --loader:.wasm=copy \
   --outfile="$TMP/out/worker.js"
 
-# Patch the bundled EmDash Worker for Blade 0.1.0-beta.11 / bsqlite compatibility.
-# Each patch targets an exact SQLite/Kysely pattern that Blade or bsqlite currently
-# rejects during introspection or migrations 001..102:
+# Patch the bundled EmDash Worker for Blade 0.1.0-beta.13 / bsqlite compatibility.
+# (`pragma_table_info(...)` TVFs and canonical HTTPS via `--trust-proxy` are now native.)
+# Remaining patches target exact SQLite/Kysely patterns not yet in bsqlite:
 #   1. Exclude Blade's private `_blade_%` tables from Kysely introspection.
-#   2. Rewrite `pragma_table_info(...)` table-valued queries to `PRAGMA table_info(...)`.
-#   3. Guard `035_bounded_404_log` `UPDATE ... FROM` dedup when the table is empty.
-#   4. Skip `062_media_usage_cleanup_fence` `CREATE TRIGGER ... WHEN EXISTS (...)` triggers.
-#   5. Rewrite `086_relations_structural` `ALTER TABLE ... RENAME COLUMN` and
+#   2. Guard `035_bounded_404_log` `UPDATE ... FROM` dedup when the table is empty.
+#   3. Skip `062_media_usage_cleanup_fence` `INSERT ... ON CONFLICT` trigger body.
+#   4. Rewrite `086_relations_structural` `ALTER TABLE ... RENAME COLUMN` and
 #      `ALTER TABLE ... RENAME TO` using create/copy/drop (preserving existing rows).
-#   6. Rewrite `(translation_group, lower(locale))` expression unique indexes to
+#   5. Rewrite `(translation_group, lower(locale))` expression unique indexes to
 #      `(translation_group, locale)` (bsqlite rejects expression indexes).
-#   7. Short-circuit `hasExactCaptureTriggers` to avoid creating `emdash_mu_*`
-#      media-usage capture triggers (bsqlite cannot parse their SQL body).
-# (Canonical https:// request URLs come natively from `blade serve --trust-proxy 127.0.0.1/32`.)
+#   6. Short-circuit `hasExactCaptureTriggers` to avoid creating `emdash_mu_*`
+#      media-usage capture triggers (ON CONFLICT inside trigger body).
 python3 - "$TMP/out/worker.js" <<'PY'
 import pathlib, re, sys
 
@@ -116,42 +114,7 @@ for old, new in [
         s = s.replace(old, new)
 applied.append(f"blade_filter={blade_hits}")
 
-# 2a. D1Introspector: SELECT * FROM pragma_table_info(...) -> PRAGMA table_info(...)
-pti_hits = s.count("SELECT * FROM pragma_table_info(")
-s = s.replace("SELECT * FROM pragma_table_info(", "PRAGMA table_info(")
-applied.append(f"pragma_table_info={pti_hits}")
-
-# 2b. columnExists helper
-pat_col = re.compile(
-    r'\(await ([\w$]+)`\s*SELECT name FROM pragma_table_info\(\$\{([\w$]+)\}\)\s*WHERE name = \$\{([\w$]+)\}\s*`\.execute\(([\w$]+)\)\)\.rows\.length>0'
-)
-m1 = pat_col.search(s)
-if m1:
-    sq, t, c, db = m1.groups()
-    s, n1 = pat_col.subn(
-        f'(await {sq}.raw("PRAGMA table_info(\\""+String({t}).replace(/"/g,"")+"\\")").execute({db})).rows.some(r=>r.name==={c})',
-        s,
-    )
-    applied.append(f"column_exists={n1}")
-else:
-    applied.append("column_exists=0")
-
-# 2c. getTableColumns helper
-pat_cols = re.compile(
-    r'\(await ([\w$]+)`\s*SELECT name, type\s*FROM pragma_table_info\(\$\{([\w$]+)\}\)\s*ORDER BY cid\s*`\.execute\(([\w$]+)\)\)\.rows'
-)
-m2 = pat_cols.search(s)
-if m2:
-    sq, t, db = m2.groups()
-    s, n2 = pat_cols.subn(
-        f'(await {sq}.raw("PRAGMA table_info(\\""+String({t}).replace(/"/g,"")+"\\")").execute({db})).rows.sort((a,b)=>(a.cid??0)-(b.cid??0))',
-        s,
-    )
-    applied.append(f"table_columns={n2}")
-else:
-    applied.append("table_columns=0")
-
-# 3. 035_bounded_404_log: guard UPDATE ... FROM dedup on empty table.
+# 2. 035_bounded_404_log: guard UPDATE ... FROM dedup on empty table.
 pat_035 = re.compile(
     r'await ([\w$]+)`\s*UPDATE _emdash_404_log\s*SET\s*hits = agg\.path_count[\s\S]*?WHERE rn > 1\s*\)\s*`\.execute\(([\w$]+)\)'
 )

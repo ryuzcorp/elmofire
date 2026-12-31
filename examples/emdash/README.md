@@ -12,24 +12,22 @@ A scaffolded starter project is prepared at `/home/ryuz/Developer/emdash` (with 
 - `ASSETS` (`assets.directory = "assets"`) → Astro client static assets (21 MB built)
 - `triggers.crons: ["* * * * *"]` → Blade cron scheduler
 
-## Verified Build & Boot Status on `blade 0.1.0-beta.11`
+## Verified Build & Boot Status on `blade 0.1.0-beta.13`
 - `npm run build` emits `.cloudflare/output/v1/workers/default/` (`bundle/entry.mjs` + `assets/`).
 - `esbuild --minify` (aliasing bare `stream`/`path`/`url`/`fs` to `node:*`) produces a **5.7 MB** single-file `worker.js` — well under Blade's **16 MiB** limit.
-- All **102 EmDash D1 migrations** run to completion on `blade serve` (~1.0s cold start, validated with `node --check`):
-  - `GET /` → **`HTTP 200 OK`** (`<title>My Site</title>`)
-  - `GET /_emdash/admin` → **`302` → `200 /_emdash/admin/setup`** (`<title>EmDash Admin</title>`)
-  - `GET /_emdash/api/setup/status` → **`HTTP 200 OK`** (`{"success":true,"data":{"needsSetup":true,"step":"start",...,"authMode":"passkey"}}`)
+- All **102 EmDash D1 migrations** run to completion on `blade serve`:
+  - `GET /` → **`HTTP 200 OK`**
+  - `GET /_emdash/admin` → **`302` → `200 /_emdash/admin/setup`**
+  - `GET /_emdash/api/setup/status` → **`HTTP 200 OK`**
 
 ## Blade/bsqlite Compatibility Workarounds in `scripts/deploy-emdash.sh`
-Applied automatically to the bundled `worker.js` (to be removed as upstream `blade`/`bsqlite` adds full support):
+Applied automatically to the bundled `worker.js` (canonical `https://` request URLs via `--trust-proxy 127.0.0.1/32` and `pragma_table_info()` TVFs are now native in `blade 0.1.0-beta.13`):
 1. **Exclude `_blade_%` tables** from Kysely's `sqlite_master` introspection queries.
-2. **Rewrite `pragma_table_info(...)`** table-valued queries (`D1Introspector`, `columnExists`, `getTableColumns`) to `PRAGMA table_info(...)` with JS filtering/sorting.
-3. **Guard `035_bounded_404_log`** `UPDATE ... FROM` dedup query when `_emdash_404_log` is empty.
-4. **Skip `062_media_usage_cleanup_fence`** `CREATE TRIGGER ... WHEN EXISTS (...)` triggers.
-5. **Rewrite `086_relations_structural`** `ALTER TABLE ... RENAME COLUMN` (`_emdash_content_references`) and `ALTER TABLE ... RENAME TO` (`_emdash_relations_new` → `_emdash_relations`) using create/copy/drop (preserving existing rows in `_emdash_relations_new`).
-6. **Rewrite `(translation_group, lower(locale))` expression unique indexes** to `(translation_group, locale)`.
-7. **Short-circuit `hasExactCaptureTriggers`** to skip creating `emdash_mu_*` media-usage capture triggers that `bsqlite` cannot parse during collection seeding/creation.
-8. **Inject canonical `SITE_URL`** (defaults to `https://<slug>.<domain>`, override via `SITE_URL=...`) into `getConfiguredOrigin` because `blade serve` strips `X-Forwarded-Proto` and constructs `request.url` with `http://`; this ensures WebAuthn passkey origin verification, `__Host-` `Secure` cookies, and canonical URLs all use `https://`.
+2. **Guard `035_bounded_404_log`** `UPDATE ... FROM` dedup query when `_emdash_404_log` is empty.
+3. **Skip `062_media_usage_cleanup_fence`** trigger containing `INSERT ... ON CONFLICT DO UPDATE`.
+4. **Rewrite `086_relations_structural`** `ALTER TABLE ... RENAME COLUMN` (`_emdash_content_references`) and `ALTER TABLE ... RENAME TO` (`_emdash_relations_new` → `_emdash_relations`) using create/copy/drop (preserving existing rows).
+5. **Rewrite `(translation_group, lower(locale))` expression unique indexes** to `(translation_group, locale)`.
+6. **Short-circuit `hasExactCaptureTriggers`** to skip creating `emdash_mu_*` media-usage capture triggers (`ON CONFLICT DO UPDATE` inside trigger body).
 
 (FTS5 virtual table creation in `fts-manager` is already caught gracefully by EmDash, which falls back to `LIKE` search.)
 
