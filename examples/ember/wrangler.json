@@ -1,0 +1,44 @@
+{
+  "name": "ember",
+  "main": "worker.js",
+  "compatibility_date": "2026-10-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "assets": {
+    "directory": "assets",
+    "binding": "ASSETS"
+  },
+  "durable_objects": {
+    "bindings": [
+      { "name": "CHAT_ROOM", "class_name": "ChatRoom" },
+      { "name": "WORKSPACE", "class_name": "Workspace" },
+      { "name": "PASSWORD_HASHER", "class_name": "PasswordHasher" },
+      { "name": "UNFURLER", "class_name": "Unfurler" },
+      { "name": "SEARCH_INDEX", "class_name": "SearchIndex" },
+      { "name": "APP_CONNECTOR", "class_name": "AppConnector" },
+      { "name": "OUTSIDE_AI", "class_name": "OutsideAi" }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": [
+        "ChatRoom",
+        "Workspace",
+        "PasswordHasher",
+        "Unfurler",
+        "SearchIndex",
+        "AppConnector",
+        "OutsideAi"
+      ]
+    }
+  ],
+  "r2_buckets": [
+    {
+      "binding": "FILES",
+      "bucket_name": "ember"
+    }
+  ],
+  "vars": {
+    "STORAGE_BACKEND": "do-sqlite"
+  }
+}

@@ -199,15 +199,17 @@ pub fn ensure_blade_running(
     }
     if bin_path.is_empty() { return .Err("blade runtime not configured") }
     let app_dir = materialize_worker_app(root_dir.clone(), slug, proj_id.clone(), dep.clone(), artifact_idx)?
-    let data_dir = std.path.join(std.path.join(root_dir, proj_id), "data")
+    let data_dir = std.path.join(std.path.join(root_dir.clone(), proj_id.clone()), "data")
+    let secrets_file = std.path.join(std.path.join(root_dir, proj_id), "secrets.env")
     try {
         let _ = std.sys.Process.run(std.sys.argv_command(["install", "-d", "-m", "750", data_dir.clone()]))?
     } catch {
         _ => return .Err("failed to create blade data directory"),
     }
     // Kill any stale blade process using this data directory before spawning a fresh one.
-    let spawn_script = "if [ -f \"$4/blade.pid\" ]; then OLD=$$(cat \"$4/blade.pid\" 2>/dev/null || true); if [ -n \"$$OLD\" ]; then kill \"$$OLD\" 2>/dev/null || true; sleep 0.1; fi; fi; nohup \"$1\" serve \"$2\" --host 127.0.0.1 --port \"$3\" --data \"$4\" --cells 1 --max-cpu-ms \"$5\" >\"$4/blade.log\" 2>&1 </dev/null & echo $! > \"$4/blade.pid\""
-    let spawn = std.sys.argv_command(["sh", "-c", spawn_script, "_", bin_path, app_dir, "${port}", data_dir, "${max_cpu_ms}"])
+    // Pass `--secrets` when `<root_dir>/<proj_id>/secrets.env` exists (kept outside app & data dirs).
+    let spawn_script = "if [ -f \"$4/blade.pid\" ]; then OLD=$$(cat \"$4/blade.pid\" 2>/dev/null || true); if [ -n \"$$OLD\" ]; then kill \"$$OLD\" 2>/dev/null || true; sleep 0.1; fi; fi; BIN=\"$1\"; APP=\"$2\"; PORT=\"$3\"; DATA=\"$4\"; CPU=\"$5\"; SEC=\"$6\"; set -- serve \"$$APP\" --host 127.0.0.1 --port \"$$PORT\" --data \"$$DATA\" --cells 1 --max-cpu-ms \"$$CPU\"; if [ -f \"$$SEC\" ]; then set -- \"$$@\" --secrets \"$$SEC\"; fi; nohup \"$$BIN\" \"$$@\" >\"$$DATA/blade.log\" 2>&1 </dev/null & echo $! > \"$$DATA/blade.pid\""
+    let spawn = std.sys.argv_command(["sh", "-c", spawn_script, "_", bin_path, app_dir, "${port}", data_dir, "${max_cpu_ms}", secrets_file])
     spawn.timeout_ns = 5_000_000_000
     try {
         let _ = std.sys.Process.run(spawn)?
