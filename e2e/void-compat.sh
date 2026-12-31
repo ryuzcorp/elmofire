@@ -34,8 +34,10 @@ assert d.get("apiUrl"), d
 assert d.get("authentication", {}).get("methods"), d
 providers = set(d.get("authenticationProviders", []))
 caps = d.get("capabilities", {})
-assert ("github" in providers) == bool(caps.get("githubOAuth")), f"github mismatch: {providers} vs {caps.get(\"githubOAuth\")}"
-assert ("google" in providers) == bool(caps.get("googleOAuth")), f"google mismatch: {providers} vs {caps.get(\"googleOAuth\")}"
+gh_cap = bool(caps.get("githubOAuth"))
+gg_cap = bool(caps.get("googleOAuth"))
+assert ("github" in providers) == gh_cap, f"github mismatch: {providers} vs {gh_cap}"
+assert ("google" in providers) == gg_cap, f"google mismatch: {providers} vs {gg_cap}"
 ' "$DISC" || fail "discovery invalid: $DISC"
 pass "discovery platformVersion >= 1.22.0"
 
