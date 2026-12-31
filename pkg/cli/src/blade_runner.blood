@@ -157,14 +157,25 @@ pub fn materialize_worker_app(
 }
 
 priv fn port_accepts_http(port: u16) -> bool needs { std.sys.Process } {
-    let cmd = std.sys.argv_command(["curl", "-sS", "--max-time", "1", "-o", "/dev/null", "http://127.0.0.1:${port}/"])
-    cmd.timeout_ns = 2_000_000_000
+    // Pure TCP connect check avoids executing heavy SSR routes during readiness polling.
+    let cmd = std.sys.argv_command(["python3", "-c", "import socket,sys; s=socket.create_connection(('127.0.0.1',int(sys.argv[1])),0.25); s.close()", "${port}"])
+    cmd.stdout = .Capture
+    cmd.stderr = .Capture
+    cmd.timeout_ns = 1_500_000_000
     try {
         let _ = std.sys.Process.run(cmd)?
         true
     } catch {
         _ => false,
     }
+}
+
+priv fn wait_briefly() needs { std.sys.Process } {
+    let cmd = std.sys.argv_command(["sleep", "0.2"])
+    cmd.stdout = .Capture
+    cmd.stderr = .Capture
+    cmd.timeout_ns = 1_000_000_000
+    try { let _ = std.sys.Process.run(cmd)? } catch { _ => () }
 }
 
 /// Ensures a `blade serve` instance is running for `(proj_id, dep)` and returns
@@ -194,7 +205,8 @@ pub fn ensure_blade_running(
     } catch {
         _ => return .Err("failed to create blade data directory"),
     }
-    let spawn_script = "nohup \"$1\" serve \"$2\" --host 127.0.0.1 --port \"$3\" --data \"$4\" --cells 1 --max-cpu-ms \"$5\" >\"$4/blade.log\" 2>&1 </dev/null & echo $! > \"$4/blade.pid\""
+    // Kill any stale blade process using this data directory before spawning a fresh one.
+    let spawn_script = "if [ -f \"$4/blade.pid\" ]; then OLD=$$(cat \"$4/blade.pid\" 2>/dev/null || true); if [ -n \"$$OLD\" ]; then kill \"$$OLD\" 2>/dev/null || true; sleep 0.1; fi; fi; nohup \"$1\" serve \"$2\" --host 127.0.0.1 --port \"$3\" --data \"$4\" --cells 1 --max-cpu-ms \"$5\" >\"$4/blade.log\" 2>&1 </dev/null & echo $! > \"$4/blade.pid\""
     let spawn = std.sys.argv_command(["sh", "-c", spawn_script, "_", bin_path, app_dir, "${port}", data_dir, "${max_cpu_ms}"])
     spawn.timeout_ns = 5_000_000_000
     try {
@@ -203,11 +215,12 @@ pub fn ensure_blade_running(
         _ => return .Err("failed to spawn blade serve"),
     }
     let tries: u64 = 0
-    while tries < 25 {
+    while tries < 50 {
         if port_accepts_http(port) {
             runtime.with { mut rt => rt.ports.insert(key.clone(), port) }
             return .Ok(port)
         }
+        wait_briefly()
         tries += 1
     }
     .Err("blade serve did not become ready on port ${port}")
