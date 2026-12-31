@@ -5,6 +5,6 @@ Package {
     caps: [.Fs, .Net, .Scheduler]
     test_caps: [.Net, .Scheduler]
     deps: [
-        Dep { name: "bxum", source: .Git { url: "https://github.com/ryuzcorp/bxum.git", tag: "v0.8.0", path: "pkg/bxum" }, caps: [.Fs, .Net, .Scheduler] }
+        Dep { name: "bxum", source: .Git { url: "https://github.com/ryuzcorp/bxum.git", tag: "v0.8.1", path: "pkg/bxum" }, caps: [.Fs, .Net, .Scheduler] }
     ]
 }

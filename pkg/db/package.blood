@@ -5,7 +5,7 @@ Package {
     caps: [.Clock, .Fs, .Net, .Random, .Scheduler, .Stdio]
     test_caps: [.Clock, .Fs, .Net, .Random, .Scheduler, .Stdio]
     deps: [
-        Dep { name: "bxum.auth", source: .Git { url: "https://github.com/ryuzcorp/bxum.git", tag: "v0.8.0", path: "pkg/auth" }, caps: [.Clock, .Fs, .Net, .Random, .Scheduler] }
+        Dep { name: "bxum.auth", source: .Git { url: "https://github.com/ryuzcorp/bxum.git", tag: "v0.8.1", path: "pkg/auth" }, caps: [.Clock, .Fs, .Net, .Random, .Scheduler] }
         Dep { name: "elmo.core", caps: [.Fs, .Net, .Scheduler] }
         Dep { name: "bsqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] }
         Dep { name: "elmo.tail", caps: [] }
