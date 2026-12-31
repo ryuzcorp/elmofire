@@ -146,7 +146,8 @@ priv fn tenant_host_guard(
     app_domain: str,
     store: view std.sync.Mutex<elmo.db.Repository>,
     artifact_idx: view std.sync.Mutex<elmo.artifacts.ArtifactIndex>,
-) -> Result<(), bxum.Response> {
+    blade_rt: view std.sync.Mutex<BladeRuntime>,
+) -> Result<(), bxum.Response> needs { std.sys.Fs, std.sys.Process } {
     let .Some(raw_host) = req.headers.get("host") else { return .Ok(()) }
     let norm = elmo.edge.normalize_host(raw_host.clone())
     let base = elmo.edge.normalize_host(app_domain.clone())
@@ -202,6 +203,26 @@ priv fn tenant_host_guard(
                 return .Err(asset_res)
             }
             if dep.workerSha256 is .Some {
+                let blade_enabled = blade_rt.with { mut rt => !rt.bin_path.is_empty() }
+                if blade_enabled {
+                    match ensure_blade_running(blade_rt, proj.slug.clone(), proj.id.clone(), dep.clone(), artifact_idx) {
+                        .Ok(port) => match proxy_to_blade(port, req.method.as_str(), req_path, raw_host) {
+                            .Ok(resp) => return .Err(resp),
+                            .Err(msg) => {
+                                let body = std.json.encode(elmo.core.ErrorBody { error: "internal_error", message: msg })
+                                let res = bxum.Response.of(std.bytes.of_str(body), "application/json")
+                                res.status = .BadGateway
+                                return .Err(res)
+                            },
+                        },
+                        .Err(msg) => {
+                            let body = std.json.encode(elmo.core.ErrorBody { error: "internal_error", message: msg })
+                            let res = bxum.Response.of(std.bytes.of_str(body), "application/json")
+                            res.status = .BadGateway
+                            return .Err(res)
+                        },
+                    }
+                }
                 let body = std.json.encode(elmo.core.ErrorBody {
                     error: "platform_disabled",
                     message: "Project '${proj.slug}' has active deployment '${dep.id}', but the Wasm edge worker runtime is not yet enabled on this host.",
@@ -275,11 +296,18 @@ pub fn main() needs { bxum.server.Peers, std.sys.Clock } fails { bxum.server.Ser
             let has_wrangler = path_exists("wrangler.json")
             let has_ui = path_exists("ui/package.json")
             let has_db = path_exists(db_path.clone())
+            let blade_bin = std.sys.Env.var("ELMO_BLADE_BIN") ?? "/usr/local/bin/blade"
+            let has_blade = path_exists(blade_bin.clone())
+            let has_bwrap = path_exists("/usr/bin/bwrap")
+            let has_cf_mail = !(std.sys.Env.var("ELMO_CF_EMAIL_TOKEN") ?? "").is_empty()
             std.sys.Stdio.write_out("elmofire v${elmo.core.PLATFORM_VERSION}\n")?
             std.sys.Stdio.write_out("  migrations/0001_init.sql: $has_migrations\n")?
             std.sys.Stdio.write_out("  wrangler.json:            $has_wrangler\n")?
             std.sys.Stdio.write_out("  ui/package.json:          $has_ui\n")?
             std.sys.Stdio.write_out("  control.sqlite:           $has_db (${db_path})\n")?
+            std.sys.Stdio.write_out("  blade runtime:            $has_blade (${blade_bin})\n")?
+            std.sys.Stdio.write_out("  bubblewrap (/usr/bin):    $has_bwrap\n")?
+            std.sys.Stdio.write_out("  CF email sending token:   $has_cf_mail\n")?
             return
         }
 
@@ -369,6 +397,13 @@ pub fn main() needs { bxum.server.Peers, std.sys.Clock } fails { bxum.server.Ser
             },
             .Err(e) => std.sys.Stdio.eprintln("elmofire: auth exchange hydrate failed: ${bsqlite.error_text(e)}"),
         }
+        let blade_bin = std.sys.Env.var("ELMO_BLADE_BIN") ?? (if path_exists("/usr/local/bin/blade") { "/usr/local/bin/blade" } else { "" })
+        let runtime_dir = std.path.join(data_dir.clone(), "runtime")
+        let blade_rt = std.sync.Mutex.new(BladeRuntime.new(blade_bin.clone(), runtime_dir))
+        defer { let _ = std.sync.Mutex.into_inner(move blade_rt) }
+        if !blade_bin.is_empty() {
+            std.sys.Stdio.write_out("elmofire: blade runtime enabled (${blade_bin})\n")?
+        }
         let cf_account = std.sys.Env.var("ELMO_CF_ACCOUNT_ID") ?? ""
         let cf_email_token = std.sys.Env.var("ELMO_CF_EMAIL_TOKEN") ?? ""
         let email_from = std.sys.Env.var("ELMO_EMAIL_FROM") ?? "no-reply@elmofire.com"
@@ -392,7 +427,7 @@ pub fn main() needs { bxum.server.Peers, std.sys.Clock } fails { bxum.server.Ser
             if use_cf_email {
                 provide { CloudflareEmailSender(cf_account, cf_email_token, email_from, mail_dir) } {
                     bxum.server.serve(port, { mut r =>
-                        r.map_request({ mut req => tenant_host_guard(mut req, platform.api_url.clone(), platform.app_domain.clone(), store, artifact_idx) }) { mut r =>
+                        r.map_request({ mut req => tenant_host_guard(mut req, platform.api_url.clone(), platform.app_domain.clone(), store, artifact_idx, blade_rt) }) { mut r =>
                             r.map_response({ mut res =>
                                 if res.headers.get("cache-control") is .None {
                                     let ct = res.headers.get("content-type") ?? ""
@@ -416,7 +451,7 @@ pub fn main() needs { bxum.server.Peers, std.sys.Clock } fails { bxum.server.Ser
             } else {
                 provide { elmo.api.LogOtpSender } {
                     bxum.server.serve(port, { mut r =>
-                        r.map_request({ mut req => tenant_host_guard(mut req, platform.api_url.clone(), platform.app_domain.clone(), store, artifact_idx) }) { mut r =>
+                        r.map_request({ mut req => tenant_host_guard(mut req, platform.api_url.clone(), platform.app_domain.clone(), store, artifact_idx, blade_rt) }) { mut r =>
                             r.map_response({ mut res =>
                                 if res.headers.get("cache-control") is .None {
                                     let ct = res.headers.get("content-type") ?? ""

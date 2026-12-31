@@ -1,0 +1,31 @@
+namespace elmo.cli
+
+test "blade_runner detects wasm magic and rejects unsafe asset paths" {
+    assert is_wasm_module([0x00u8, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00])
+    assert !is_wasm_module([0x65u8, 0x78, 0x70, 0x6f, 0x72, 0x74])
+    assert is_safe_asset_path("index.html")
+    assert is_safe_asset_path("assets/app-123.js")
+    assert !is_safe_asset_path("")
+    assert !is_safe_asset_path("/etc/passwd")
+    assert !is_safe_asset_path("../secret")
+    assert !is_safe_asset_path("a/../b")
+    assert !is_safe_asset_path("a\\b")
+    assert allowed_proxy_method("GET")
+    assert allowed_proxy_method("POST")
+    assert !allowed_proxy_method("CONNECT")
+    assert !allowed_proxy_method("TRACE")
+}
+
+test "blade_runner generates wrangler.json and parses HTTP responses" {
+    let w1 = wrangler_json_for_tenant("my-app", false)
+    assert w1.contains("\"name\":\"my-app\"")
+    assert w1.contains("\"main\":\"worker.js\"")
+    assert !w1.contains("assets")
+    let w2 = wrangler_json_for_tenant("my-app", true)
+    assert w2.contains("\"directory\":\"assets\"")
+
+    let raw = "HTTP/1.1 201 Created\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 5\r\n\r\nhello"
+    let .Ok(res) = parse_curl_response(std.bytes.of_str(raw).view_of()) else { assert false; return }
+    assert res.status == bxum.StatusCode.Created
+    assert res.text() == "hello"
+}

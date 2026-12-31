@@ -1,0 +1,258 @@
+/// Managed `blade serve` subprocess launcher and loopback proxy for dynamic
+/// tenant Worker deployments (`workerSha256 != .None`) on `*.<app_domain>`.
+///
+/// Each active `(project_id, deployment_id)` gets an isolated `bwrap` cell
+/// process on `127.0.0.1:<port>` (range 19000..19999) inside systemd's cgroup,
+/// so stopping `elmo` automatically cleans up every child `blade` process.
+namespace elmo.cli
+
+pub struct BladeRuntime {
+    pub bin_path: str,
+    pub root_dir: str,
+    pub next_port: u16 = 19000,
+    pub ports: Map<str, u16> = Map.new<str, u16>(),
+}
+
+pub fn BladeRuntime.new(bin_path: str, root_dir: str) -> BladeRuntime {
+    BladeRuntime { bin_path: bin_path.clone(), root_dir: root_dir.clone() }
+}
+
+/// True when `bytes` starts with the WebAssembly binary magic (`\0asm`).
+pub fn is_wasm_module(bytes: [u8]) -> bool {
+    bytes.len() >= 4 && bytes[0] == 0x00 && bytes[1] == 0x61 && bytes[2] == 0x73 && bytes[3] == 0x6d
+}
+
+/// Rejects absolute paths and `..` segments when materializing tenant assets.
+pub fn is_safe_asset_path(raw: str) -> bool {
+    let trimmed = raw.trim()
+    if trimmed.is_empty() || trimmed.starts_with("/") || trimmed.starts_with("\\") { return false }
+    if trimmed.contains("\\") || trimmed.contains("\0") { return false }
+    for part in trimmed.split("/") {
+        if part.is_empty() || part == "." || part == ".." { return false }
+    }
+    true
+}
+
+/// Only standard HTTP methods are forwarded to loopback `blade` cells.
+pub fn allowed_proxy_method(method: str) -> bool {
+    match method {
+        "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE" | "OPTIONS" => true,
+        _ => false,
+    }
+}
+
+@derive(std.Json)
+struct BladeAssetsConfig {
+    directory: str,
+}
+
+@derive(std.Json)
+struct BladeWranglerConfig {
+    name: str,
+    main: str,
+    @std.Json(omit_empty)
+    assets: Option<BladeAssetsConfig> = .None,
+}
+
+pub fn wrangler_json_for_tenant(slug: str, has_assets: bool) -> str {
+    let cfg = BladeWranglerConfig {
+        name: slug.clone(),
+        main: "worker.js",
+        assets: if has_assets { .Some(BladeAssetsConfig { directory: "assets" }) } else { .None },
+    }
+    std.json.encode(cfg)
+}
+
+/// Materializes `<root_dir>/<proj_id>/<dep_id>/` with `wrangler.json`,
+/// `worker.js` (and `app.wasm` when the uploaded module is WebAssembly), and
+/// any uploaded static assets.
+pub fn materialize_worker_app(
+    root_dir: str,
+    slug: str,
+    proj_id: str,
+    dep: elmo.db.DeploymentRecord,
+    artifact_idx: view std.sync.Mutex<elmo.artifacts.ArtifactIndex>,
+) -> Result<str, str> needs { std.sys.Fs, std.sys.Process } {
+    let .Some(wsha) = dep.workerSha256.clone() else {
+        return .Err("deployment has no worker module")
+    }
+    let wns = match try elmo.artifacts.workers_namespace(proj_id.clone()) {
+        .Ok(ns) => ns,
+        .Err(e) => return .Err(e.message),
+    }
+    let wblob = artifact_idx.with { mut idx => idx.blobs.lookup(elmo.artifacts.blob_key(wns, wsha)) }
+    let .Some(worker_blob) = wblob else {
+        return .Err("worker blob missing from artifact store")
+    }
+    let app_dir = std.path.join(std.path.join(root_dir.clone(), proj_id.clone()), dep.id.clone())
+    try {
+        let _ = std.sys.Process.run(std.sys.argv_command(["install", "-d", "-m", "750", app_dir.clone()]))?
+    } catch {
+        _ => return .Err("failed to create runtime directory"),
+    }
+    if is_wasm_module(worker_blob.data.view_of()) {
+        let wasm_path = std.path.join(app_dir.clone(), "app.wasm")
+        if (try std.sys.Fs.write(wasm_path, worker_blob.data)) is .Err(_) {
+            return .Err("failed to write app.wasm")
+        }
+        let shim = "import module from \"./app.wasm\";\nimport { handlers } from \"./blood.js\";\nexport default handlers(module);\n"
+        if (try std.sys.Fs.write(std.path.join(app_dir.clone(), "worker.js"), std.bytes.of_str(shim))) is .Err(_) {
+            return .Err("failed to write worker.js shim")
+        }
+    } else {
+        if (try std.sys.Fs.write(std.path.join(app_dir.clone(), "worker.js"), worker_blob.data)) is .Err(_) {
+            return .Err("failed to write worker.js")
+        }
+    }
+    let decoded: Option<Vec<elmo.artifacts.ModuleDescriptor>> = try std.json.decode(dep.assetManifestJson.clone())
+    let assets = decoded ?? []
+    let has_assets = !assets.is_empty()
+    if has_assets {
+        let assets_dir = std.path.join(app_dir.clone(), "assets")
+        let ans_res: Result<str, elmo.core.ApiError> = try elmo.artifacts.assets_namespace(proj_id.clone())
+        if ans_res is .Ok(ans) {
+            for m in assets {
+                let rel = if m.path.starts_with("/") { m.path[1..m.path.len()].clone() } else { m.path.clone() }
+                if !is_safe_asset_path(rel.clone()) { continue }
+                let ablob = artifact_idx.with { mut idx => idx.blobs.lookup(elmo.artifacts.blob_key(ans.clone(), m.sha256.clone())) }
+                if ablob is .Some(b) {
+                    let full = std.path.join(assets_dir.clone(), rel)
+                    let last_slash = match try full.rfind("/") {
+                        .Ok(i) => i,
+                        .Err(_) => 0,
+                    }
+                    if last_slash > 0 {
+                        let parent = full[0..last_slash].clone()
+                        try {
+                            let _ = std.sys.Process.run(std.sys.argv_command(["install", "-d", "-m", "750", parent]))?
+                        } catch {
+                            _ => (),
+                        }
+                    }
+                    let _ = try std.sys.Fs.write(full, b.data)
+                }
+            }
+        }
+    }
+    let wrangler = wrangler_json_for_tenant(slug, has_assets)
+    if (try std.sys.Fs.write(std.path.join(app_dir.clone(), "wrangler.json"), std.bytes.of_str(wrangler))) is .Err(_) {
+        return .Err("failed to write wrangler.json")
+    }
+    .Ok(app_dir)
+}
+
+priv fn port_accepts_http(port: u16) -> bool needs { std.sys.Process } {
+    let cmd = std.sys.argv_command(["curl", "-sS", "--max-time", "1", "-o", "/dev/null", "http://127.0.0.1:${port}/"])
+    cmd.timeout_ns = 2_000_000_000
+    try {
+        let _ = std.sys.Process.run(cmd)?
+        true
+    } catch {
+        _ => false,
+    }
+}
+
+/// Ensures a `blade serve` instance is running for `(proj_id, dep)` and returns
+/// its loopback port.
+pub fn ensure_blade_running(
+    runtime: view std.sync.Mutex<BladeRuntime>,
+    slug: str,
+    proj_id: str,
+    dep: elmo.db.DeploymentRecord,
+    artifact_idx: view std.sync.Mutex<elmo.artifacts.ArtifactIndex>,
+) -> Result<u16, str> needs { std.sys.Fs, std.sys.Process } {
+    let key = "${proj_id}:${dep.id}"
+    let existing = runtime.with { mut rt => rt.ports.lookup(key.clone()) }
+    if existing is .Some(p) {
+        if port_accepts_http(p) { return .Ok(p) }
+    }
+    let (bin_path, root_dir, port) = runtime.with { mut rt =>
+        let p = rt.next_port
+        rt.next_port = if p >= 19999 { 19000 } else { p + 1 }
+        (rt.bin_path.clone(), rt.root_dir.clone(), p)
+    }
+    if bin_path.is_empty() { return .Err("blade runtime not configured") }
+    let app_dir = materialize_worker_app(root_dir.clone(), slug, proj_id.clone(), dep.clone(), artifact_idx)?
+    let data_dir = std.path.join(std.path.join(root_dir, proj_id), "data")
+    try {
+        let _ = std.sys.Process.run(std.sys.argv_command(["install", "-d", "-m", "750", data_dir.clone()]))?
+    } catch {
+        _ => return .Err("failed to create blade data directory"),
+    }
+    let spawn_script = "nohup \"$1\" serve \"$2\" --host 127.0.0.1 --port \"$3\" --data \"$4\" --cells 1 --max-cpu-ms 50 >\"$4/blade.log\" 2>&1 </dev/null & echo $! > \"$4/blade.pid\""
+    let spawn = std.sys.argv_command(["sh", "-c", spawn_script, "_", bin_path, app_dir, "${port}", data_dir])
+    spawn.timeout_ns = 5_000_000_000
+    try {
+        let _ = std.sys.Process.run(spawn)?
+    } catch {
+        _ => return .Err("failed to spawn blade serve"),
+    }
+    let tries: u64 = 0
+    while tries < 25 {
+        if port_accepts_http(port) {
+            runtime.with { mut rt => rt.ports.insert(key.clone(), port) }
+            return .Ok(port)
+        }
+        tries += 1
+    }
+    .Err("blade serve did not become ready on port ${port}")
+}
+
+/// Parses a `curl -sS -i` HTTP/1.x response into a `bxum.Response`.
+pub fn parse_curl_response(raw: [u8]) -> Result<bxum.Response, str> {
+    let text = std.text.from_utf8_lossy(raw)
+    let sep = match try text.find("\r\n\r\n") {
+        .Ok(i) => (i, 4u64),
+        .Err(_) => match try text.find("\n\n") {
+            .Ok(i) => (i, 2u64),
+            .Err(_) => return .Err("malformed response from blade"),
+        },
+    }
+    let (hdr_end, sep_len) = sep
+    let head = text[0..hdr_end].clone()
+    let body_start = hdr_end + sep_len
+    let body_bytes: Vec<u8> = if body_start <= raw.len() { raw[body_start..raw.len()].to_vec() } else { [] }
+    let status_code: u16 = 502
+    let content_type = "application/octet-stream"
+    let first = true
+    for line in head.lines() {
+        let l = line.trim()
+        if l.is_empty() { continue }
+        if first {
+            first = false
+            let parts = l.split(" ")
+            if parts.len() >= 2 {
+                let parsed: Option<u64> = try std.num.parse_u64(parts[1].clone())
+                if parsed is .Some(n) {
+                    if n >= 100 && n <= 599 { status_code = n.to_u16() }
+                }
+            }
+            continue
+        }
+        if (try l.find(":")) is .Ok(colon) {
+            let k = std.text.lower(l[0..colon].trim())
+            let v = l[colon + 1..l.len()].trim()
+            if k == "content-type" && !v.is_empty() {
+                content_type = v
+            }
+        }
+    }
+    let res = bxum.Response.of(body_bytes, content_type)
+    res.status = bxum.StatusCode.from_u16(status_code)
+    .Ok(res)
+}
+
+/// Proxies one request to `http://127.0.0.1:<port><path>`. Always targets loopback.
+pub fn proxy_to_blade(port: u16, method: str, req_path: str, raw_host: str) -> Result<bxum.Response, str> needs { std.sys.Process } {
+    if !allowed_proxy_method(method.clone()) {
+        return .Err("unsupported HTTP method")
+    }
+    let clean_path = if req_path.starts_with("/") { req_path } else { "/${req_path}" }
+    let url = "http://127.0.0.1:${port}${clean_path}"
+    let cmd = std.sys.argv_command(["curl", "-sS", "-i", "--max-time", "10", "-X", method.clone(), "-H", "X-Forwarded-Host: ${raw_host}", url])
+    cmd.timeout_ns = 12_000_000_000
+    let out = try { std.sys.Process.run(cmd)? } catch {
+        _ => return .Err("upstream blade request failed"),
+    }
+    parse_curl_response(std.bytes.of_str(out.stdout).view_of())
+}
