@@ -1,0 +1,40 @@
+{
+  "name": "emdash",
+  "main": "worker.js",
+  "compatibility_date": "2026-02-24",
+  "compatibility_flags": ["nodejs_compat"],
+  "assets": {
+    "directory": "assets",
+    "binding": "ASSETS"
+  },
+  "triggers": {
+    "crons": ["* * * * *"]
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "emdash",
+      "database_id": "emdash"
+    }
+  ],
+  "r2_buckets": [
+    {
+      "binding": "MEDIA",
+      "bucket_name": "emdash-media"
+    }
+  ],
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "EMDASH_ROOMS",
+        "class_name": "EmDashRoom"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["EmDashRoom"]
+    }
+  ]
+}
