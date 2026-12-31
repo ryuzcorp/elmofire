@@ -24,8 +24,17 @@ test "blade_runner generates wrangler.json and parses HTTP responses" {
     let w2 = wrangler_json_for_tenant("my-app", true)
     assert w2.contains("\"directory\":\"assets\"")
 
-    let raw = "HTTP/1.1 201 Created\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 5\r\n\r\nhello"
+    let raw = "HTTP/1.1 201 Created\r\nContent-Type: text/plain; charset=utf-8\r\nSet-Cookie: a=1; Path=/; HttpOnly\r\nSet-Cookie: b=2; Path=/\r\nLocation: /admin\r\nTransfer-Encoding: chunked\r\nContent-Length: 5\r\n\r\nhello"
     let .Ok(res) = parse_curl_response(std.bytes.of_str(raw).view_of()) else { assert false; return }
     assert res.status == bxum.StatusCode.Created
     assert res.text() == "hello"
+    assert res.headers.get("location") == .Some("/admin")
+    assert res.headers.get_all("set-cookie").len() == 2
+    assert !res.headers.contains("transfer-encoding")
+    assert is_hop_by_hop_header("Host")
+    assert is_hop_by_hop_header("CF-Connecting-IP")
+    assert is_hop_by_hop_header("X-Forwarded-For")
+    assert !is_hop_by_hop_header("Cookie")
+    assert !is_hop_by_hop_header("Set-Cookie")
+    assert !is_hop_by_hop_header("Location")
 }

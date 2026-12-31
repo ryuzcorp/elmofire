@@ -206,14 +206,21 @@ priv fn tenant_host_guard(
                 let blade_enabled = blade_rt.with { mut rt => !rt.bin_path.is_empty() }
                 if blade_enabled {
                     match ensure_blade_running(blade_rt, proj.slug.clone(), proj.id.clone(), dep.clone(), artifact_idx) {
-                        .Ok(port) => match proxy_to_blade(port, req.method.as_str(), req_path, req.uri.query ?? "", raw_host) {
-                            .Ok(resp) => return .Err(resp),
-                            .Err(msg) => {
-                                let body = std.json.encode(elmo.core.ErrorBody { error: "internal_error", message: msg })
-                                let res = bxum.Response.of(std.bytes.of_str(body), "application/json")
-                                res.status = .BadGateway
-                                return .Err(res)
-                            },
+                        .Ok(port) => {
+                            let scratch_dir = blade_rt.with { mut rt => std.path.join(rt.root_dir.clone(), ".scratch") }
+                            let req_body: Vec<u8> = match req.body {
+                                .Ready { bytes } => bytes.clone(),
+                                _ => [],
+                            }
+                            match proxy_to_blade(scratch_dir, port, req.method.as_str(), req_path, req.uri.query ?? "", raw_host, req.headers.clone(), req_body.view_of()) {
+                                .Ok(resp) => return .Err(resp),
+                                .Err(msg) => {
+                                    let body = std.json.encode(elmo.core.ErrorBody { error: "internal_error", message: msg })
+                                    let res = bxum.Response.of(std.bytes.of_str(body), "application/json")
+                                    res.status = .BadGateway
+                                    return .Err(res)
+                                },
+                            }
                         },
                         .Err(msg) => {
                             let body = std.json.encode(elmo.core.ErrorBody { error: "internal_error", message: msg })
@@ -398,11 +405,21 @@ pub fn main() needs { bxum.server.Peers, std.sys.Clock } fails { bxum.server.Ser
             .Err(e) => std.sys.Stdio.eprintln("elmofire: auth exchange hydrate failed: ${bsqlite.error_text(e)}"),
         }
         let blade_bin = std.sys.Env.var("ELMO_BLADE_BIN") ?? (if path_exists("/usr/local/bin/blade") { "/usr/local/bin/blade" } else { "" })
+        let blade_cpu_ms: u64 = match std.sys.Env.var("ELMO_BLADE_MAX_CPU_MS") {
+            .Some(raw) => (try std.num.parse_u64(raw)).ok() ?? 5000,
+            .None => 5000,
+        }
         let runtime_dir = std.path.join(data_dir.clone(), "runtime")
-        let blade_rt = std.sync.Mutex.new(BladeRuntime.new(blade_bin.clone(), runtime_dir))
+        let scratch_dir = std.path.join(runtime_dir.clone(), ".scratch")
+        try {
+            let _ = std.sys.Process.run(std.sys.argv_command(["install", "-d", "-m", "700", scratch_dir]))?
+        } catch {
+            _ => std.sys.Stdio.eprintln("elmofire: WARNING: failed to create blade scratch directory"),
+        }
+        let blade_rt = std.sync.Mutex.new(BladeRuntime.new(blade_bin.clone(), runtime_dir, blade_cpu_ms))
         defer { let _ = std.sync.Mutex.into_inner(move blade_rt) }
         if !blade_bin.is_empty() {
-            std.sys.Stdio.write_out("elmofire: blade runtime enabled (${blade_bin})\n")?
+            std.sys.Stdio.write_out("elmofire: blade runtime enabled (${blade_bin}, max-cpu-ms=${blade_cpu_ms})\n")?
         }
         let cf_account = std.sys.Env.var("ELMO_CF_ACCOUNT_ID") ?? ""
         let cf_email_token = std.sys.Env.var("ELMO_CF_EMAIL_TOKEN") ?? ""

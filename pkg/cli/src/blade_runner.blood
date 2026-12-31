@@ -9,12 +9,13 @@ namespace elmo.cli
 pub struct BladeRuntime {
     pub bin_path: str,
     pub root_dir: str,
+    pub max_cpu_ms: u64 = 5000,
     pub next_port: u16 = 19000,
     pub ports: Map<str, u16> = Map.new<str, u16>(),
 }
 
-pub fn BladeRuntime.new(bin_path: str, root_dir: str) -> BladeRuntime {
-    BladeRuntime { bin_path: bin_path.clone(), root_dir: root_dir.clone() }
+pub fn BladeRuntime.new(bin_path: str, root_dir: str, max_cpu_ms: u64) -> BladeRuntime {
+    BladeRuntime { bin_path: bin_path.clone(), root_dir: root_dir.clone(), max_cpu_ms }
 }
 
 /// True when `bytes` starts with the WebAssembly binary magic (`\0asm`).
@@ -180,10 +181,10 @@ pub fn ensure_blade_running(
     if existing is .Some(p) {
         if port_accepts_http(p) { return .Ok(p) }
     }
-    let (bin_path, root_dir, port) = runtime.with { mut rt =>
+    let (bin_path, root_dir, max_cpu_ms, port) = runtime.with { mut rt =>
         let p = rt.next_port
         rt.next_port = if p >= 19999 { 19000 } else { p + 1 }
-        (rt.bin_path.clone(), rt.root_dir.clone(), p)
+        (rt.bin_path.clone(), rt.root_dir.clone(), rt.max_cpu_ms, p)
     }
     if bin_path.is_empty() { return .Err("blade runtime not configured") }
     let app_dir = materialize_worker_app(root_dir.clone(), slug, proj_id.clone(), dep.clone(), artifact_idx)?
@@ -193,8 +194,8 @@ pub fn ensure_blade_running(
     } catch {
         _ => return .Err("failed to create blade data directory"),
     }
-    let spawn_script = "nohup \"$1\" serve \"$2\" --host 127.0.0.1 --port \"$3\" --data \"$4\" --cells 1 --max-cpu-ms 50 >\"$4/blade.log\" 2>&1 </dev/null & echo $! > \"$4/blade.pid\""
-    let spawn = std.sys.argv_command(["sh", "-c", spawn_script, "_", bin_path, app_dir, "${port}", data_dir])
+    let spawn_script = "nohup \"$1\" serve \"$2\" --host 127.0.0.1 --port \"$3\" --data \"$4\" --cells 1 --max-cpu-ms \"$5\" >\"$4/blade.log\" 2>&1 </dev/null & echo $! > \"$4/blade.pid\""
+    let spawn = std.sys.argv_command(["sh", "-c", spawn_script, "_", bin_path, app_dir, "${port}", data_dir, "${max_cpu_ms}"])
     spawn.timeout_ns = 5_000_000_000
     try {
         let _ = std.sys.Process.run(spawn)?
@@ -212,7 +213,67 @@ pub fn ensure_blade_running(
     .Err("blade serve did not become ready on port ${port}")
 }
 
-/// Parses a `curl -sS -i` HTTP/1.x response into a `bxum.Response`.
+/// Hop-by-hop and proxy-managed headers stripped when forwarding to/from `blade`.
+pub fn is_hop_by_hop_header(raw_name: str) -> bool {
+    let k = std.text.lower(raw_name.trim())
+    match k {
+        "host" | "connection" | "keep-alive" | "proxy-authenticate"
+        | "proxy-authorization" | "te" | "trailer" | "transfer-encoding"
+        | "upgrade" | "content-length" => true,
+        _ => k.starts_with("cf-") || k.starts_with("x-forwarded-"),
+    }
+}
+
+/// Parses a `curl -D` header block + raw binary body bytes into a `bxum.Response`,
+/// preserving status and all non-hop-by-hop headers (including multiple `Set-Cookie`).
+pub fn parse_http_parts(hdr_text: str, body_bytes: [u8]) -> Result<bxum.Response, str> {
+    if hdr_text.trim().is_empty() {
+        return .Err("malformed response from blade")
+    }
+    // `curl -D` may emit multiple header blocks (e.g. 100 Continue); use the last non-empty one.
+    let status_code: u16 = 502
+    let headers = bxum.HeaderMap.new()
+    let in_block = false
+    for raw_line in hdr_text.lines() {
+        let l = raw_line.trim()
+        if l.is_empty() {
+            in_block = false
+            continue
+        }
+        if !in_block && l.starts_with("HTTP/") {
+            in_block = true
+            headers = bxum.HeaderMap.new()
+            let parts = l.split(" ")
+            if parts.len() >= 2 {
+                let parsed: Option<u64> = try std.num.parse_u64(parts[1].clone())
+                if parsed is .Some(n) {
+                    if n >= 100 && n <= 599 { status_code = n.to_u16() }
+                }
+            }
+            continue
+        }
+        if (try l.find(":")) is .Ok(colon) {
+            let k = std.text.lower(l[0..colon].trim())
+            let v = l[colon + 1..l.len()].trim()
+            if !is_hop_by_hop_header(k.clone()) && k != "content-type" {
+                headers.append(k, v)
+            } else if k == "content-type" && !v.is_empty() {
+                headers.insert("content-type", v)
+            }
+        }
+    }
+    let ct = headers.get("content-type") ?? "application/octet-stream"
+    let res = bxum.Response.of(body_bytes.to_vec(), ct)
+    res.status = bxum.StatusCode.from_u16(status_code)
+    for f in headers.fields() {
+        if f.name != "content-type" {
+            res.headers.append(f.name.clone(), f.value.clone())
+        }
+    }
+    .Ok(res)
+}
+
+/// Parses a combined `curl -sS -i` HTTP/1.x response into a `bxum.Response`.
 pub fn parse_curl_response(raw: [u8]) -> Result<bxum.Response, str> {
     let text = std.text.from_utf8_lossy(raw)
     let sep = match try text.find("\r\n\r\n") {
@@ -226,50 +287,69 @@ pub fn parse_curl_response(raw: [u8]) -> Result<bxum.Response, str> {
     let head = text[0..hdr_end].clone()
     let body_start = hdr_end + sep_len
     let body_bytes: Vec<u8> = if body_start <= raw.len() { raw[body_start..raw.len()].to_vec() } else { [] }
-    let status_code: u16 = 502
-    let content_type = "application/octet-stream"
-    let first = true
-    for line in head.lines() {
-        let l = line.trim()
-        if l.is_empty() { continue }
-        if first {
-            first = false
-            let parts = l.split(" ")
-            if parts.len() >= 2 {
-                let parsed: Option<u64> = try std.num.parse_u64(parts[1].clone())
-                if parsed is .Some(n) {
-                    if n >= 100 && n <= 599 { status_code = n.to_u16() }
-                }
-            }
-            continue
-        }
-        if (try l.find(":")) is .Ok(colon) {
-            let k = std.text.lower(l[0..colon].trim())
-            let v = l[colon + 1..l.len()].trim()
-            if k == "content-type" && !v.is_empty() {
-                content_type = v
-            }
-        }
-    }
-    let res = bxum.Response.of(body_bytes, content_type)
-    res.status = bxum.StatusCode.from_u16(status_code)
-    .Ok(res)
+    parse_http_parts(head, body_bytes.view_of())
 }
 
-/// Proxies one request to `http://127.0.0.1:<port><path>[?<query>]`. Always targets loopback.
-pub fn proxy_to_blade(port: u16, method: str, req_path: str, req_query: str, raw_host: str) -> Result<bxum.Response, str> needs { std.sys.Process } {
+/// Proxies one full HTTP request (headers, cookies, binary body, query string)
+/// to `http://127.0.0.1:<port><path>[?<query>]` and preserves binary response
+/// bodies and all non-hop-by-hop headers (including multiple `Set-Cookie` and `Location`).
+pub fn proxy_to_blade(
+    scratch_dir: str,
+    port: u16,
+    method: str,
+    req_path: str,
+    req_query: str,
+    raw_host: str,
+    req_headers: bxum.HeaderMap,
+    req_body: [u8],
+) -> Result<bxum.Response, str> needs { std.sys.Fs, std.sys.Process } {
     if !allowed_proxy_method(method.clone()) {
         return .Err("unsupported HTTP method")
     }
     let clean_path = if req_path.starts_with("/") { req_path } else { "/${req_path}" }
     let full_target = if req_query.is_empty() { clean_path } else { "${clean_path}?${req_query}" }
     let url = "http://127.0.0.1:${port}${full_target}"
-    let cmd = std.sys.argv_command(["curl", "-sS", "-i", "--max-time", "10", "-X", method.clone(), "-H", "X-Forwarded-Host: ${raw_host}", url])
+    let uniq = "${std.sys.Process.pid()}-${std.sync.next_unique_id()}"
+    let hdr_file = std.path.join(scratch_dir.clone(), "res-${uniq}.hdr")
+    let body_file = std.path.join(scratch_dir.clone(), "res-${uniq}.body")
+    let req_body_file = std.path.join(scratch_dir.clone(), "req-${uniq}.body")
+    defer {
+        let _ = try std.sys.Fs.remove(hdr_file.clone())
+        let _ = try std.sys.Fs.remove(body_file.clone())
+        let _ = try std.sys.Fs.remove(req_body_file.clone())
+    }
+    let args: Vec<str> = [
+        "curl", "-sS", "--max-time", "30",
+        "-X", method.clone(),
+        "-D", hdr_file.clone(),
+        "-o", body_file.clone(),
+        "-H", "X-Forwarded-Host: ${raw_host}",
+        "-H", "X-Forwarded-Proto: https",
+    ].to_vec()
+    for f in req_headers.fields() {
+        if !is_hop_by_hop_header(f.name.clone()) {
+            args.push("-H")
+            args.push("${f.name}: ${f.value}")
+        }
+    }
+    if req_body.len() > 0 {
+        if (try std.sys.Fs.write(req_body_file.clone(), req_body.to_vec())) is .Err(_) {
+            return .Err("failed to buffer request body")
+        }
+        args.push("--data-binary")
+        args.push("@${req_body_file}")
+    }
+    args.push(url)
+    let cmd = std.sys.argv_command(args)
     cmd.stdout = .Capture
     cmd.stderr = .Capture
-    cmd.timeout_ns = 12_000_000_000
-    let out = try { std.sys.Process.run(cmd)? } catch {
+    cmd.timeout_ns = 32_000_000_000
+    try {
+        let _ = std.sys.Process.run(cmd)?
+    } catch {
         _ => return .Err("upstream blade request failed"),
     }
-    parse_curl_response(std.bytes.of_str(out.stdout).view_of())
+    let hdr_bytes = (try std.sys.Fs.read(hdr_file)).ok() ?? []
+    let resp_body = (try std.sys.Fs.read(body_file)).ok() ?? []
+    parse_http_parts(std.text.from_utf8_lossy(hdr_bytes.view_of()), resp_body.view_of())
 }
