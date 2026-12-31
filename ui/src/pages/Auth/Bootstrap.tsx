@@ -9,26 +9,12 @@ import { input } from "coatx/input";
 import { inputOtp, inputOtpGroup, inputOtpSeparator, inputOtpSlot } from "coatx/input-otp";
 import { label } from "coatx/label";
 import { atom } from "ilha";
+import { createPasskey } from "../../lib/webauthn";
 
 interface BootstrapProps {
   appDomain?: string;
   installationId?: string;
 }
-
-const b64uToBuffer = (s: string): ArrayBuffer => {
-  const padded = s + "=".repeat((4 - (s.length % 4)) % 4);
-  const bin = atob(padded.replace(/-/g, "+").replace(/_/g, "/"));
-  const bytes = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-  return bytes.buffer;
-};
-
-const bufferToB64u = (buf: ArrayBuffer): string => {
-  const bytes = new Uint8Array(buf);
-  let bin = "";
-  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
-  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-};
 
 const Bootstrap = (props: BootstrapProps) => {
   const email = atom("");
@@ -125,53 +111,13 @@ const Bootstrap = (props: BootstrapProps) => {
         return;
       }
       const opts = await optRes.json();
-      let attestation: AuthenticatorAttestationResponse | null = null;
-      let rawId: ArrayBuffer | null = null;
-      const decodeStep = (label: string, s: unknown): ArrayBuffer => {
-        try {
-          if (typeof s !== "string") throw new Error(`expected string, got ${typeof s}`);
-          return b64uToBuffer(s);
-        } catch (decErr) {
-          const preview = typeof s === "string" ? `${s.slice(0, 8)}…len=${s.length}` : String(s);
-          console.error("passkey decode failed", { label, preview, decErr });
-          throw new Error(`decode ${label} [${preview}]: ${decErr instanceof Error ? decErr.message : decErr}`);
-        }
-      };
-      let challengeBuf: ArrayBuffer;
+      let att: { credentialId: string; attestationObject: string; clientDataJson: string };
       try {
-        challengeBuf = decodeStep("challenge", opts.challenge);
-      } catch (decErr) {
-        const detail = decErr instanceof Error ? decErr.message : String(decErr);
-        statusError.set(`Passkey enrollment failed (BadEncoding: ${detail}). Try again when ready.`);
-        return;
-      }
-      try {
-        const cred = (await navigator.credentials.create({
-          publicKey: {
-            challenge: challengeBuf,
-            rp: { name: "elmofire", id: opts.rpId },
-            user: {
-              id: new TextEncoder().encode(email()),
-              name: email(),
-              displayName: `owner ${email()}`,
-            },
-            pubKeyCredParams: [{ type: "public-key", alg: -7 }],
-            authenticatorSelection: { residentKey: "preferred", userVerification: "preferred" },
-            timeout: opts.timeout ?? 60000,
-          },
-        })) as PublicKeyCredential | null;
-        if (!cred) throw new Error("empty attestation");
-        attestation = cred.response as AuthenticatorAttestationResponse;
-        rawId = cred.rawId;
+        att = await createPasskey(opts, email(), `owner ${email()}`);
       } catch (credErr) {
-        console.error("passkey enrollment failed", credErr);
         const name = credErr instanceof Error ? credErr.name : "UnknownError";
         const detail = credErr instanceof Error && credErr.message ? `: ${credErr.message}` : "";
         statusError.set(`Passkey enrollment failed (${name}${detail}). Try again when ready.`);
-        return;
-      }
-      if (!attestation || !rawId) {
-        statusError.set("Passkey enrollment returned nothing. Try again.");
         return;
       }
       const verifyRes = await fetch("/auth/passkey/verify", {
@@ -181,9 +127,9 @@ const Bootstrap = (props: BootstrapProps) => {
           kind: "registration",
           email: email(),
           challenge: opts.challenge,
-          credentialId: bufferToB64u(rawId),
-          attestationObject: bufferToB64u(attestation.attestationObject),
-          clientDataJson: bufferToB64u(attestation.clientDataJSON),
+          credentialId: att.credentialId,
+          attestationObject: att.attestationObject,
+          clientDataJson: att.clientDataJson,
           enrollmentToken: grant(),
         }),
       });

@@ -79,7 +79,7 @@ pub fn routes(mut r: bxum.Router, inertia_cfg: bxum.inertia.Config, platform: el
                 page.prop("redirectUri", cli_login_redirect(q.value.redirect_uri, q.value.redirect))
                 page.prop("state", q.value.state)
                 page.prop("factors", ["passkey", "email_otp"].to_vec())
-                page.prop("githubEnabled", true)
+                page.prop("githubEnabled", platform.github_enabled)
                 page
             })
 
@@ -87,6 +87,10 @@ pub fn routes(mut r: bxum.Router, inertia_cfg: bxum.inertia.Config, platform: el
                 let page = inertia.render("Auth/Register")
                 page.prop("factors", ["email_otp", "passkey"].to_vec())
                 page
+            })
+
+            r.get("/account", { (inertia: bxum.inertia.Inertia) -> bxum.inertia.Page =>
+                inertia.render("Auth/Account")
             })
 
             r.get2("/auth/link", { (inertia: bxum.inertia.Inertia, q: bxum.Query<CliLoginQuery>) -> bxum.inertia.Page =>

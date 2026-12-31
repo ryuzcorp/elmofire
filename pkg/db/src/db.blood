@@ -1113,7 +1113,7 @@ priv fn scan_dollar_tag(sql: str, at: u64) -> Option<str> {
 /// file for `target`, statement by statement inside a single transaction.
 pub fn exec_project_sql_sqlite(dir: str, target: ResourceRecord, sql: str) needs { std.sys.Fs } fails { bsqlite.Error } {
     let path = if dir.is_empty() { "${target.physicalId}.sqlite" } else { std.path.join(dir, "${target.physicalId}.sqlite") }
-    let db = bsqlite.Database.open_rw(path)?
+    let db = open_rw_wal(path)?
     defer bsqlite.Database.close(move db)
     db.transaction(|mut d: bsqlite.Database| {
         for stmt in split_statements(sql) {
@@ -1792,14 +1792,28 @@ priv fn run_pending_migrations(mut db: bsqlite.Database, from: u64, now_ms: u64)
     let _ = db.exec_params("INSERT INTO platform_settings(key, value_json, updated_at) VALUES(?, ?, ?) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at", [bsqlite.OwnedVal.text(SCHEMA_VERSION_KEY), bsqlite.OwnedVal.text("4"), bsqlite.OwnedVal.Int(now_ms.to_i64())])?;
 }
 
+/// Opens a read-write SQLite connection configured with a 5s busy timeout
+/// so concurrent writers wait briefly instead of failing immediately with BUSY.
+priv fn open_rw_wal(path: str) -> bsqlite.Database needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    match try db.query_params("PRAGMA busy_timeout = 5000", []) {
+        .Ok(_) => db,
+        .Err(e) => {
+            bsqlite.Database.close(move db)
+            fail e
+        },
+    }
+}
+
 /// Idempotent migration runner: no-op returning `MIGRATION_0004_VERSION` when
 /// already applied, else applies every pending statement, seeds bootstrap
 /// rows, and records the version — all inside one transaction, so a crash
 /// mid-migration rolls back and the next boot retries cleanly from version 0
 /// (or finishes from an older version). Both entrypoints run this at boot.
 pub fn migrate_sqlite(path: str, now_ms: u64) -> u64 needs { std.sys.Fs } fails { bsqlite.Error } {
-    let db = bsqlite.Database.open_rw(path)?
+    let db = open_rw_wal(path)?
     defer bsqlite.Database.close(move db)
+    let _ = db.query_params("PRAGMA journal_mode = WAL", [])?
     let from = control_schema_version(mut db)?
     if from >= MIGRATION_0004_VERSION { return MIGRATION_0004_VERSION }
     db.transaction(|mut d: bsqlite.Database| {
@@ -1833,7 +1847,7 @@ priv fn seed_bootstrap_sqlite(mut db: bsqlite.Database, now_ms: u64) needs { std
 
 /// Single upserts behind `PersistSqlite`; `migrate_sqlite` must have run first.
 pub fn persist_project_sqlite(path: str, p: ProjectRecord) needs { std.sys.Fs } fails { bsqlite.Error } {
-    let db = bsqlite.Database.open_rw(path)?
+    let db = open_rw_wal(path)?
     defer bsqlite.Database.close(move db)
     let active = opt_text(p.activeDeploymentId.clone())
     let deleted = opt_u64(p.deletedAt.clone())
@@ -1841,7 +1855,7 @@ pub fn persist_project_sqlite(path: str, p: ProjectRecord) needs { std.sys.Fs } 
 }
 
 pub fn persist_deployment_sqlite(path: str, d: DeploymentRecord) needs { std.sys.Fs } fails { bsqlite.Error } {
-    let db = bsqlite.Database.open_rw(path)?
+    let db = open_rw_wal(path)?
     defer bsqlite.Database.close(move db)
     let sha = opt_text(d.workerSha256.clone())
     let oidc = opt_text(d.oidcIdentityJson.clone())
@@ -1851,7 +1865,7 @@ pub fn persist_deployment_sqlite(path: str, d: DeploymentRecord) needs { std.sys
 }
 
 pub fn persist_user_sqlite(path: str, u: UserRecord) needs { std.sys.Fs } fails { bsqlite.Error } {
-    let db = bsqlite.Database.open_rw(path)?
+    let db = open_rw_wal(path)?
     defer bsqlite.Database.close(move db)
     let verified = opt_u64(u.emailVerifiedAt.clone())
     let _ = db.exec_params(USER_UPSERT_SQL, [bsqlite.OwnedVal.text(u.id), bsqlite.OwnedVal.text(u.email), verified, bsqlite.OwnedVal.text(u.displayName), bsqlite.OwnedVal.text(u.role), bsqlite.OwnedVal.text(u.status), bsqlite.OwnedVal.Int(u.createdAt.to_i64())])?;
@@ -1875,7 +1889,7 @@ priv fn opt_u64(found: Option<u64>) -> bsqlite.OwnedVal {
 /// first (secrets/blob tables arrive with `MIGRATION_0002_SQL`). Each scope is
 /// replaced in one transaction, so a crash never leaves a half-written scope.
 pub fn persist_secrets_sqlite(path: str, project_id: str, sealed: [SealedSecret], key_version: u64, epoch: u64, now_ms: u64) needs { std.sys.Fs } fails { bsqlite.Error } {
-    let db = bsqlite.Database.open_rw(path)?
+    let db = open_rw_wal(path)?
     defer bsqlite.Database.close(move db)
     db.transaction(|mut d: bsqlite.Database| {
         let _ = d.exec_params(SECRET_DELETE_SQL, [bsqlite.OwnedVal.text(project_id.clone())])?
@@ -1887,7 +1901,7 @@ pub fn persist_secrets_sqlite(path: str, project_id: str, sealed: [SealedSecret]
 }
 
 pub fn persist_resources_sqlite(path: str, project_id: str, resources: [ResourceRecord], now_ms: u64) needs { std.sys.Fs } fails { bsqlite.Error } {
-    let db = bsqlite.Database.open_rw(path)?
+    let db = open_rw_wal(path)?
     defer bsqlite.Database.close(move db)
     db.transaction(|mut d: bsqlite.Database| {
         // `config_json`/`created_at` are operator-owned: keep the stored
@@ -1908,7 +1922,7 @@ pub fn persist_resources_sqlite(path: str, project_id: str, resources: [Resource
 }
 
 pub fn persist_blobs_sqlite(path: str, shas: [str], seen_at_ms: u64) needs { std.sys.Fs } fails { bsqlite.Error } {
-    let db = bsqlite.Database.open_rw(path)?
+    let db = open_rw_wal(path)?
     defer bsqlite.Database.close(move db)
     db.transaction(|mut d: bsqlite.Database| {
         for sha in shas {
@@ -1918,7 +1932,7 @@ pub fn persist_blobs_sqlite(path: str, shas: [str], seen_at_ms: u64) needs { std
 }
 
 pub fn persist_tokens_sqlite(path: str, project_id: str, tokens: [StoredToken]) needs { std.sys.Fs } fails { bsqlite.Error } {
-    let db = bsqlite.Database.open_rw(path)?
+    let db = open_rw_wal(path)?
     defer bsqlite.Database.close(move db)
     db.transaction(|mut d: bsqlite.Database| {
         // `last_used_at` is written by the serving path, not the Repository:
@@ -1938,7 +1952,7 @@ pub fn persist_tokens_sqlite(path: str, project_id: str, tokens: [StoredToken]) 
 }
 
 pub fn persist_org_members_sqlite(path: str, org_id: str, members: [MemberRecord]) needs { std.sys.Fs } fails { bsqlite.Error } {
-    let db = bsqlite.Database.open_rw(path)?
+    let db = open_rw_wal(path)?
     defer bsqlite.Database.close(move db)
     db.transaction(|mut d: bsqlite.Database| {
         let _ = d.exec_params(ORG_MEMBER_DELETE_SQL, [bsqlite.OwnedVal.text(org_id.clone())])?
@@ -1949,7 +1963,7 @@ pub fn persist_org_members_sqlite(path: str, org_id: str, members: [MemberRecord
 }
 
 pub fn persist_project_members_sqlite(path: str, project_id: str, members: [MemberRecord]) needs { std.sys.Fs } fails { bsqlite.Error } {
-    let db = bsqlite.Database.open_rw(path)?
+    let db = open_rw_wal(path)?
     defer bsqlite.Database.close(move db)
     db.transaction(|mut d: bsqlite.Database| {
         let _ = d.exec_params(PROJECT_MEMBER_DELETE_SQL, [bsqlite.OwnedVal.text(project_id.clone())])?
@@ -1960,7 +1974,7 @@ pub fn persist_project_members_sqlite(path: str, project_id: str, members: [Memb
 }
 
 pub fn persist_migrations_sqlite(path: str, project_id: str, migrations: [MigrationRecord]) needs { std.sys.Fs } fails { bsqlite.Error } {
-    let db = bsqlite.Database.open_rw(path)?
+    let db = open_rw_wal(path)?
     defer bsqlite.Database.close(move db)
     db.transaction(|mut d: bsqlite.Database| {
         let _ = d.exec_params(MIGRATION_DELETE_SQL, [bsqlite.OwnedVal.text(project_id.clone())])?
@@ -1971,7 +1985,7 @@ pub fn persist_migrations_sqlite(path: str, project_id: str, migrations: [Migrat
 }
 
 pub fn persist_domains_sqlite(path: str, project_id: str, domains: [DomainRecord]) needs { std.sys.Fs } fails { bsqlite.Error } {
-    let db = bsqlite.Database.open_rw(path)?
+    let db = open_rw_wal(path)?
     defer bsqlite.Database.close(move db)
     db.transaction(|mut d: bsqlite.Database| {
         let _ = d.exec_params(DOMAIN_DELETE_SQL, [bsqlite.OwnedVal.text(project_id.clone())])?
@@ -1982,7 +1996,7 @@ pub fn persist_domains_sqlite(path: str, project_id: str, domains: [DomainRecord
 }
 
 pub fn persist_invitations_sqlite(path: str, project_id: str, invitations: [StoredInvitation]) needs { std.sys.Fs } fails { bsqlite.Error } {
-    let db = bsqlite.Database.open_rw(path)?
+    let db = open_rw_wal(path)?
     defer bsqlite.Database.close(move db)
     db.transaction(|mut d: bsqlite.Database| {
         let _ = d.exec_params(INVITATION_DELETE_SQL, [bsqlite.OwnedVal.text(project_id.clone())])?
@@ -1993,7 +2007,7 @@ pub fn persist_invitations_sqlite(path: str, project_id: str, invitations: [Stor
 }
 
 pub fn persist_email_destinations_sqlite(path: str, project_id: str, destinations: [StoredEmailDestination]) needs { std.sys.Fs } fails { bsqlite.Error } {
-    let db = bsqlite.Database.open_rw(path)?
+    let db = open_rw_wal(path)?
     defer bsqlite.Database.close(move db)
     db.transaction(|mut d: bsqlite.Database| {
         let _ = d.exec_params(EMAIL_DEST_DELETE_SQL, [bsqlite.OwnedVal.text(project_id.clone())])?
@@ -2004,7 +2018,7 @@ pub fn persist_email_destinations_sqlite(path: str, project_id: str, destination
 }
 
 pub fn persist_email_domains_sqlite(path: str, project_id: str, domains: [StoredEmailDomain]) needs { std.sys.Fs } fails { bsqlite.Error } {
-    let db = bsqlite.Database.open_rw(path)?
+    let db = open_rw_wal(path)?
     defer bsqlite.Database.close(move db)
     db.transaction(|mut d: bsqlite.Database| {
         let _ = d.exec_params(EMAIL_DOMAIN_DELETE_SQL, [bsqlite.OwnedVal.text(project_id.clone())])?
@@ -2015,7 +2029,7 @@ pub fn persist_email_domains_sqlite(path: str, project_id: str, domains: [Stored
 }
 
 pub fn persist_email_alias_sqlite(path: str, project_id: str, alias: str) needs { std.sys.Fs } fails { bsqlite.Error } {
-    let db = bsqlite.Database.open_rw(path)?
+    let db = open_rw_wal(path)?
     defer bsqlite.Database.close(move db)
     persist_flag_sqlite(mut db, project_id, EMAIL_ALIAS_FLAG_KEY, std.json.encode(alias), 0)?
 }
@@ -2029,7 +2043,7 @@ priv fn persist_flag_sqlite(mut db: bsqlite.Database, project_id: str, key: str,
 }
 
 pub fn persist_usage_sqlite(path: str, project_id: str, org_id: str, days: [StoredUsage]) needs { std.sys.Fs } fails { bsqlite.Error } {
-    let db = bsqlite.Database.open_rw(path)?
+    let db = open_rw_wal(path)?
     defer bsqlite.Database.close(move db)
     db.transaction(|mut d: bsqlite.Database| {
         let _ = d.exec_params(USAGE_DAY_DELETE_SQL, [bsqlite.OwnedVal.text(project_id.clone())])?
@@ -2042,7 +2056,7 @@ pub fn persist_usage_sqlite(path: str, project_id: str, org_id: str, days: [Stor
 }
 
 pub fn persist_ai_usage_sqlite(path: str, project_id: str, org_id: str, totals: StoredAiUsage) needs { std.sys.Fs } fails { bsqlite.Error } {
-    let db = bsqlite.Database.open_rw(path)?
+    let db = open_rw_wal(path)?
     defer bsqlite.Database.close(move db)
     db.transaction(|mut d: bsqlite.Database| {
         let _ = d.exec_params(USAGE_AI_DELETE_SQL, [bsqlite.OwnedVal.text(project_id.clone())])?
@@ -2053,7 +2067,7 @@ pub fn persist_ai_usage_sqlite(path: str, project_id: str, org_id: str, totals: 
 }
 
 pub fn persist_db_url_sqlite(path: str, project_id: str, url: Option<str>, now_ms: u64) needs { std.sys.Fs } fails { bsqlite.Error } {
-    let db = bsqlite.Database.open_rw(path)?
+    let db = open_rw_wal(path)?
     defer bsqlite.Database.close(move db)
     match url {
         .Some(u) => persist_flag_sqlite(mut db, project_id, DB_URL_FLAG_KEY, std.json.encode(u), now_ms)?,
@@ -2062,7 +2076,7 @@ pub fn persist_db_url_sqlite(path: str, project_id: str, url: Option<str>, now_m
 }
 
 pub fn persist_runtime_logs_sqlite(path: str, project_id: str, entries: [elmo.tail.RuntimeLogEntry]) needs { std.sys.Fs } fails { bsqlite.Error } {
-    let db = bsqlite.Database.open_rw(path)?
+    let db = open_rw_wal(path)?
     defer bsqlite.Database.close(move db)
     db.transaction(|mut d: bsqlite.Database| {
         let _ = d.exec_params(RUNTIME_LOG_DELETE_SQL, [bsqlite.OwnedVal.text(project_id.clone())])?
@@ -2073,7 +2087,7 @@ pub fn persist_runtime_logs_sqlite(path: str, project_id: str, entries: [elmo.ta
 }
 
 pub fn persist_request_logs_sqlite(path: str, project_id: str, entries: [elmo.tail.RequestLogEntry]) needs { std.sys.Fs } fails { bsqlite.Error } {
-    let db = bsqlite.Database.open_rw(path)?
+    let db = open_rw_wal(path)?
     defer bsqlite.Database.close(move db)
     db.transaction(|mut d: bsqlite.Database| {
         let _ = d.exec_params(REQUEST_LOG_DELETE_SQL, [bsqlite.OwnedVal.text(project_id.clone())])?
@@ -2100,7 +2114,7 @@ priv fn cell_bool(rs: bsqlite.RowSet, row: u64, col: u64) -> bool fails { bsqlit
 /// (`AuthStore.snapshot_auth_*` filters used/expired), so a consume+flush
 /// deletes the persisted row.
 pub fn persist_auth_codes_sqlite(path: str, codes: [AuthCodeRecord]) needs { std.sys.Fs } fails { bsqlite.Error } {
-    let db = bsqlite.Database.open_rw(path)?
+    let db = open_rw_wal(path)?
     defer bsqlite.Database.close(move db)
     db.transaction(|mut d: bsqlite.Database| {
         let _ = d.exec(AUTH_CODE_DELETE_SQL)?
@@ -2111,7 +2125,7 @@ pub fn persist_auth_codes_sqlite(path: str, codes: [AuthCodeRecord]) needs { std
 }
 
 pub fn persist_auth_otps_sqlite(path: str, otps: [AuthOtpRecord]) needs { std.sys.Fs } fails { bsqlite.Error } {
-    let db = bsqlite.Database.open_rw(path)?
+    let db = open_rw_wal(path)?
     defer bsqlite.Database.close(move db)
     db.transaction(|mut d: bsqlite.Database| {
         let _ = d.exec(AUTH_OTP_DELETE_SQL)?
@@ -2122,7 +2136,7 @@ pub fn persist_auth_otps_sqlite(path: str, otps: [AuthOtpRecord]) needs { std.sy
 }
 
 pub fn persist_auth_grants_sqlite(path: str, grants: [AuthGrantRecord]) needs { std.sys.Fs } fails { bsqlite.Error } {
-    let db = bsqlite.Database.open_rw(path)?
+    let db = open_rw_wal(path)?
     defer bsqlite.Database.close(move db)
     db.transaction(|mut d: bsqlite.Database| {
         let _ = d.exec(AUTH_GRANT_DELETE_SQL)?
@@ -2133,7 +2147,7 @@ pub fn persist_auth_grants_sqlite(path: str, grants: [AuthGrantRecord]) needs { 
 }
 
 pub fn persist_auth_webauthn_sqlite(path: str, challenges: [AuthWebauthnRecord]) needs { std.sys.Fs } fails { bsqlite.Error } {
-    let db = bsqlite.Database.open_rw(path)?
+    let db = open_rw_wal(path)?
     defer bsqlite.Database.close(move db)
     db.transaction(|mut d: bsqlite.Database| {
         let _ = d.exec(AUTH_WEBAUTHN_DELETE_SQL)?
@@ -2168,7 +2182,7 @@ pub fn persist_auth_state_sqlite(
     sessions: [bxum.auth.Session],
     now_ms: u64,
 ) needs { std.sys.Fs } fails { bsqlite.Error } {
-    let db = bsqlite.Database.open_rw(path)?
+    let db = open_rw_wal(path)?
     defer bsqlite.Database.close(move db)
     db.transaction(|mut d: bsqlite.Database| {
         for u in users {
@@ -2286,7 +2300,7 @@ pub fn load_auth_state_sqlite(path: str, now_ms: u64) -> PersistedAuthState need
 /// (creating and storing `fallback` on first boot) so encrypted browser cookies
 /// remain valid across restarts.
 pub fn load_or_create_cookie_secret_sqlite(path: str, fallback: [u8], now_ms: u64) -> Vec<u8> needs { std.sys.Fs } fails { bsqlite.Error } {
-    let db = bsqlite.Database.open_rw(path)?
+    let db = open_rw_wal(path)?
     defer bsqlite.Database.close(move db)
     if has_table(mut db, "platform_settings")? {
         let rows = db.query(AUTH_COOKIE_SECRET_SELECT_SQL)?
@@ -2368,7 +2382,7 @@ pub fn load_auth_exchange_sqlite(path: str) -> AuthExchangeSnapshot needs { std.
 }
 
 pub fn purge_project_sqlite(path: str, project_id: str) needs { std.sys.Fs } fails { bsqlite.Error } {
-    let db = bsqlite.Database.open_rw(path)?
+    let db = open_rw_wal(path)?
     defer bsqlite.Database.close(move db)
     db.transaction(|mut d: bsqlite.Database| {
         for stmt in [RUNTIME_LOG_DELETE_SQL, REQUEST_LOG_DELETE_SQL, USAGE_DAY_DELETE_SQL, USAGE_AI_DELETE_SQL, EMAIL_DEST_DELETE_SQL, EMAIL_DOMAIN_DELETE_SQL, INVITATION_DELETE_SQL, TOKEN_DELETE_SQL, PROJECT_MEMBER_DELETE_SQL, MIGRATION_DELETE_SQL, DOMAIN_DELETE_SQL, SECRET_DELETE_SQL, RESOURCE_DELETE_SQL, DEPLOYMENT_DELETE_SQL] {

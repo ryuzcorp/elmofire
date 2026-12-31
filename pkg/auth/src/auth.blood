@@ -1089,6 +1089,24 @@ pub fn AuthStore.user_passkeys(auth: AuthStore, user_id: str) -> Vec<PasskeyCred
     auth.passkeys.lookup(user_id.clone()) ?? []
 }
 
+/// Removes `credential_id` from `user_id`, returning `true` when found and removed.
+pub fn AuthStore.remove_passkey(mut auth: AuthStore, user_id: str, credential_id: str) -> bool {
+    let list = auth.passkeys.lookup(user_id.clone()) ?? []
+    let kept: Vec<PasskeyCredential> = []
+    let removed = false
+    for cred in list {
+        if cred.credentialId == credential_id {
+            removed = true
+        } else {
+            kept.push(cred.clone())
+        }
+    }
+    if removed {
+        auth.passkeys.insert(user_id.clone(), kept)
+    }
+    removed
+}
+
 /// Whether `email` already has at least one enrolled passkey. First-key
 /// enrollment needs no OTP grant; additional and replacement keys require one.
 pub fn AuthStore.email_has_passkeys(auth: AuthStore, email: str) -> bool {

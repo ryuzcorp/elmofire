@@ -772,3 +772,50 @@ test "manual cli token mints a working bearer behind session auth and a rate win
     assert aux.record_manual_token("usr_2", "other", 1000) is .Ok
     assert aux.record_manual_token("usr_1", "peer", 1000 + MANUAL_TOKEN_WINDOW_MS + 1) is .Ok
 }
+
+test "invalid_token_and_same_origin_guard" {
+    let store = std.sync.Mutex.new(elmo.auth.AuthStore {})
+    defer { let _ = std.sync.Mutex.into_inner(move store) }
+
+    // Invalid bearer token returns `invalid_token` (so stock void CLI recognizes expiry).
+    let bad = bxum.HeaderMap.new()
+    bad.append("authorization", "Bearer ef_nonexistent_token")
+    match enforce_authed(bad, store, 2000) {
+        .Err(e) => {
+            assert elmo.core.ErrorCode.as_str(e.code) == "invalid_token"
+            assert e.code.status() == bxum.StatusCode.Unauthorized
+        },
+        .Ok(_) => assert false,
+    }
+
+    // Same-origin CSRF guard allows matching origin, missing origin, or bearer auth.
+    assert check_same_origin(bxum.HeaderMap.new(), "https://api.elmofire.com") is .Ok
+    let same = bxum.HeaderMap.new()
+    same.append("origin", "https://api.elmofire.com")
+    assert check_same_origin(same, "https://api.elmofire.com") is .Ok
+    let bearer_cross = bxum.HeaderMap.new()
+    bearer_cross.append("authorization", "Bearer ef_some_token")
+    bearer_cross.append("origin", "https://evil.example")
+    assert check_same_origin(bearer_cross, "https://api.elmofire.com") is .Ok
+
+    // Cross-origin cookie mutation is rejected with 403.
+    let cross = bxum.HeaderMap.new()
+    cross.append("origin", "https://evil.example")
+    match check_same_origin(cross, "https://api.elmofire.com") {
+        .Err(e) => assert e.code.status() == bxum.StatusCode.Forbidden,
+        .Ok(_) => assert false,
+    }
+}
+
+test "auth_store_remove_passkey" {
+    let auth = elmo.auth.AuthStore {}
+    let user = auth.find_or_create_user("alice@example.com", 1000)
+    auth.add_passkey(user.id.clone(), elmo.auth.PasskeyCredential { credentialId: "cred_1", x: [1u8].to_vec(), y: [2u8].to_vec(), createdAtMs: 1000 })
+    auth.add_passkey(user.id.clone(), elmo.auth.PasskeyCredential { credentialId: "cred_2", x: [3u8].to_vec(), y: [4u8].to_vec(), createdAtMs: 1001 })
+    assert auth.user_passkeys(user.id.clone()).len() == 2
+    assert auth.remove_passkey(user.id.clone(), "cred_1")
+    assert !auth.remove_passkey(user.id.clone(), "cred_missing")
+    let remaining = auth.user_passkeys(user.id.clone())
+    assert remaining.len() == 1
+    assert remaining[0].credentialId == "cred_2"
+}

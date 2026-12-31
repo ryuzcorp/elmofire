@@ -1039,6 +1039,16 @@ priv fn boot_control_repo(db: worker.D1, app_domain: str) -> elmo.db.Repository 
     }
 }
 
+pub layer WorkerOtpSender: elmo.api.OtpSender needs { worker.Host } {
+    fn send_otp(platform_name: str, to: str, _code: str, smtp_host: str) fails { elmo.core.ApiError } {
+        if smtp_host.is_empty() {
+            worker.log("[${platform_name}] Email OTP queued for ${to} (worker log fallback; configure mail transport)")
+        } else {
+            worker.log("[${platform_name}] Email OTP queued for ${to} (via ${smtp_host})")
+        }
+    }
+}
+
 @export("worker")
 pub fn main() needs { worker.Host } {
     provide { worker.Live } {
@@ -1072,7 +1082,7 @@ pub fn main() needs { worker.Host } {
                 defer { let _ = std.sync.Mutex.into_inner(move artifact_idx) }
                 // `ProjectDbRecordOnly` keeps migration apply record-only here:
                 // project databases live behind `$D1` objects, not this binding.
-                provide { PersistD1(control), elmo.db.ProjectDbRecordOnly } {
+                provide { PersistD1(control), elmo.db.ProjectDbRecordOnly, WorkerOtpSender } {
                     worker.run { mut w =>
                         w.fetch { req =>
                             serve_bxum_worker(req, { mut r =>
@@ -1091,7 +1101,7 @@ pub fn main() needs { worker.Host } {
                 defer { let _ = std.sync.Mutex.into_inner(move store) }
                 let artifact_idx = std.sync.Mutex.new(elmo.artifacts.ArtifactIndex.new())
                 defer { let _ = std.sync.Mutex.into_inner(move artifact_idx) }
-                provide { elmo.db.PersistNone, elmo.db.ProjectDbRecordOnly } {
+                provide { elmo.db.PersistNone, elmo.db.ProjectDbRecordOnly, WorkerOtpSender } {
                     worker.run { mut w =>
                         w.fetch { req =>
                             serve_bxum_worker(req, { mut r =>

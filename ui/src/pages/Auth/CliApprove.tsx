@@ -1,4 +1,4 @@
-import { Head } from "@ilha/inertia";
+import { Head, Link } from "@ilha/inertia";
 import { Button } from "@ilha/ui-sdk/button";
 import { alert, alertDescription } from "coatx/alert";
 import { badge } from "coatx/badge";
@@ -7,6 +7,7 @@ import { card, cardContent, cardDescription, cardFooter, cardHeader, cardTitle }
 import { input } from "coatx/input";
 import { label } from "coatx/label";
 import { atom } from "ilha";
+import { readParam } from "../../lib/webauthn";
 
 interface CliApproveProps {
   clientId?: string;
@@ -14,11 +15,6 @@ interface CliApproveProps {
   redirectUri?: string;
   state?: string;
 }
-
-const readParam = (name: string, fallback?: string): string => {
-  const fromUrl = new URLSearchParams(window.location.search).get(name);
-  return fromUrl ?? fallback ?? "";
-};
 
 // How long to wait for the CLI's loopback callback server before deciding
 // this browser cannot reach it (i.e. the CLI runs on another machine).
@@ -78,7 +74,14 @@ const CliApprove = (props: CliApproveProps) => {
   // unreachable, tightening the copy and button emphasis without blocking render.
   const loopbackUnreachable = atom(false);
   const copied = atom<"token" | "snippet" | "">("");
-  const snippet = () => `export VOID_TOKEN=${manualToken()} VOID_API_URL=https://api.elmofire.com`;
+  const shell = atom<"sh" | "fish" | "pwsh">("sh");
+  const apiUrl = typeof window !== "undefined" ? window.location.origin : "https://api.elmofire.com";
+  const snippet = () => {
+    const t = manualToken();
+    if (shell() === "fish") return `set -gx VOID_TOKEN ${t}\nset -gx VOID_API_URL ${apiUrl}`;
+    if (shell() === "pwsh") return `$env:VOID_TOKEN="${t}"\n$env:VOID_API_URL="${apiUrl}"`;
+    return `export VOID_TOKEN=${t} VOID_API_URL=${apiUrl}`;
+  };
 
   const decide = async (approved: boolean) => {
     if (busy()) return;
@@ -206,11 +209,23 @@ const CliApprove = (props: CliApproveProps) => {
               <Button class={button({ variant: "outline" })} onClick={() => copyText(manualToken(), "token")}>
                 {() => (copied() === "token" ? "Copied" : "Copy token")}
               </Button>
+              <span class="elmo-muted">Valid for 30 days · manage in <Link href="/account">/account</Link></span>
             </div>
             <div class="elmo-field">
               <label class={label()} for="manual-snippet">
                 Export on the CLI machine
               </label>
+              <div class="elmo-row" style="flex-wrap:wrap;justify-content:flex-start">
+                <Button class={button({ variant: shell() === "sh" ? "default" : "outline" })} onClick={() => shell.set("sh")}>
+                  sh / bash / zsh
+                </Button>
+                <Button class={button({ variant: shell() === "fish" ? "default" : "outline" })} onClick={() => shell.set("fish")}>
+                  fish
+                </Button>
+                <Button class={button({ variant: shell() === "pwsh" ? "default" : "outline" })} onClick={() => shell.set("pwsh")}>
+                  PowerShell
+                </Button>
+              </div>
               <pre id="manual-snippet">
                 <code>{snippet()}</code>
               </pre>

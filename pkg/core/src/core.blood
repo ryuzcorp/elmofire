@@ -12,6 +12,7 @@ pub const USAGE_PROTOCOL_VERSION: u64 = 2
 @derive(Copy, Eq, Show)
 pub enum ErrorCode {
     InvalidRequest,
+    InvalidToken,
     Unauthorized,
     Forbidden,
     NotFound,
@@ -27,6 +28,7 @@ pub enum ErrorCode {
 pub fn ErrorCode.as_str(code: ErrorCode) -> str {
     match code {
         .InvalidRequest => "invalid_request",
+        .InvalidToken => "invalid_token",
         .Unauthorized => "unauthorized",
         .Forbidden => "forbidden",
         .NotFound => "not_found",
@@ -43,6 +45,7 @@ pub fn ErrorCode.as_str(code: ErrorCode) -> str {
 pub fn ErrorCode.status(code: ErrorCode) -> bxum.StatusCode {
     match code {
         .InvalidRequest => .BadRequest,
+        .InvalidToken => .Unauthorized,
         .Unauthorized => .Unauthorized,
         .Forbidden => .Forbidden,
         .NotFound => .NotFound,
@@ -196,6 +199,7 @@ pub struct PlatformConfig {
     pub app_domain: str,
     pub installation_id: str,
     pub setup_pending: bool = true,
+    pub github_enabled: bool = false,
 }
 
 pub fn PlatformConfig.local() -> PlatformConfig {
@@ -222,12 +226,18 @@ pub fn DiscoveryDocument.from_config(cfg: PlatformConfig) -> DiscoveryDocument {
             },
             zoneName: zone_name(cfg.app_domain.clone()),
         },
-        authenticationProviders: ["oidc", "github"].to_vec(),
+        authenticationProviders: if cfg.github_enabled { ["oidc", "github"].to_vec() } else { ["oidc"].to_vec() },
         authentication: AuthenticationDiscovery {
-            methods: [
-                LoginMethodDescriptor { id: "oidc", kind: "oidc", label: "Passkey" },
-                LoginMethodDescriptor { id: "github", kind: "github", label: "GitHub" },
-            ].to_vec(),
+            methods: if cfg.github_enabled {
+                [
+                    LoginMethodDescriptor { id: "oidc", kind: "oidc", label: "Passkey" },
+                    LoginMethodDescriptor { id: "github", kind: "github", label: "GitHub" },
+                ].to_vec()
+            } else {
+                [
+                    LoginMethodDescriptor { id: "oidc", kind: "oidc", label: "Passkey" },
+                ].to_vec()
+            },
             protectedByAccess: false,
             setupPending: cfg.setup_pending,
         },
