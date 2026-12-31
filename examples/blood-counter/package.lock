@@ -3,10 +3,10 @@ Lock {
     LockedDep {
       name: "worker"
       url: "https://github.com/ryuzcorp/blade.git"
-      version: "0.1.0-beta.11"
-      ref: "refs/tags/v0.1.0-beta.11"
-      commit: "d71b7b06e07abf6f4d176c3392edcf68ee156e87"
-      hash: "blake3:0318cd72e9dfdf257fbea10ff313b43e6bef76bafcabd65dd50a4ead2de868c4"
+      version: "0.1.0-beta.12"
+      ref: "refs/tags/v0.1.0-beta.12"
+      commit: "6c6b0ee12a6583cc63d5e3810496cc359eecc652"
+      hash: "blake3:cd7c304c12ed7707155e70a97f405859e9b8343ac0b2388c8dc392aa761fd9c7"
       path: "pkg/worker"
       caps: [.Fs, .Net, .Scheduler]
       allow_ffi: true
