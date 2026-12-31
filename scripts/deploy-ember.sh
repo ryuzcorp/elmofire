@@ -195,7 +195,7 @@ fi
 
 echo "5. Uploading wrangler.json and static assets (batched + parallel)..."
 python3 - "$API_URL" "$PROJ_ID" "$TMP/out/wrangler.json" "$ASSETS_DIR" "$TMP/manifest.json" <<'PY'
-import concurrent.futures, hashlib, json, os, pathlib, sys, urllib.error, urllib.request
+import hashlib, http.client, json, os, pathlib, sys, time, urllib.error, urllib.parse, urllib.request
 
 api_url, proj_id, wrangler_path, assets_dir, manifest_path = sys.argv[1:6]
 token = os.environ["VOID_TOKEN"]
@@ -227,6 +227,7 @@ for rel, f in files:
 
 print(f"   {len(items)} assets to check/upload...")
 to_upload = []
+seen_urls = set()
 BATCH = 64
 for i in range(0, len(items), BATCH):
     chunk = items[i:i + BATCH]
@@ -248,28 +249,57 @@ for i in range(0, len(items), BATCH):
         sys.exit(1)
     by_path = {r: f for r, f, _, _ in chunk}
     for u in plan.get("uploads", []):
-        to_upload.append((u["uploadUrl"], by_path[u["path"]]))
+        url = u["uploadUrl"]
+        if url not in seen_urls:
+            seen_urls.add(url)
+            to_upload.append((url, by_path[u["path"]]))
 
 print(f"   uploading {len(to_upload)} uncached assets ({len(items) - len(to_upload)} cached)...")
 
-def put_one(pair):
-    url, f = pair
-    data = f.read_bytes()
-    req = urllib.request.Request(
-        url,
-        data=data,
-        headers={"User-Agent": "elmofire-deploy/1.0"},
-        method="PUT",
-    )
-    with urllib.request.urlopen(req, timeout=30) as resp:
-        resp.read()
+def make_conn(parsed):
+    cls = http.client.HTTPSConnection if parsed.scheme == "https" else http.client.HTTPConnection
+    return cls(parsed.hostname, parsed.port, timeout=30)
 
-with concurrent.futures.ThreadPoolExecutor(max_workers=12) as ex:
-    done = 0
-    for _ in ex.map(put_one, to_upload):
-        done += 1
-        if done % 500 == 0 or done == len(to_upload):
-            print(f"   uploaded {done}/{len(to_upload)}")
+conn = None
+conn_host = None
+done = 0
+for url, f in to_upload:
+    data = f.read_bytes()
+    parsed = urllib.parse.urlparse(url)
+    target = parsed.path + (f"?{parsed.query}" if parsed.query else "")
+    host_key = (parsed.scheme, parsed.hostname, parsed.port)
+    last_err = None
+    for attempt in range(4):
+        try:
+            if conn is None or conn_host != host_key:
+                if conn is not None:
+                    try: conn.close()
+                    except Exception: pass
+                conn = make_conn(parsed)
+                conn_host = host_key
+            conn.request("PUT", target, body=data, headers={"User-Agent": "elmofire-deploy/1.0"})
+            resp = conn.getresponse()
+            body = resp.read()
+            if resp.status < 300:
+                last_err = None
+                break
+            last_err = RuntimeError(f"HTTP {resp.status} for {f.name}: {body.decode(errors='replace')}")
+            if resp.status not in (429, 500, 502, 503, 504):
+                raise last_err
+        except (OSError, http.client.HTTPException) as e:
+            last_err = e
+            try: conn.close()
+            except Exception: pass
+            conn = None
+        time.sleep(0.2 * (2 ** attempt))
+    if last_err is not None:
+        raise last_err
+    done += 1
+    if done % 250 == 0 or done == len(to_upload):
+        print(f"   uploaded {done}/{len(to_upload)}")
+if conn is not None:
+    try: conn.close()
+    except Exception: pass
 
 pathlib.Path(manifest_path).write_text(json.dumps(manifest))
 PY
