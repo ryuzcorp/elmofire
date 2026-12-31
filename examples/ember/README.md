@@ -35,7 +35,6 @@ Applied automatically to the bundled `worker.js` (~2.0 MB, validated with `node 
 - `POST /api/session` (PBKDF2 login) → **`201 Created`**
 
 ## Known Platform Follow-Ups
-- **Realtime WebSockets**: `elmo`'s loopback proxy (`proxy_to_blade`) currently forwards HTTP via `curl` and does not yet tunnel WebSocket `Upgrade` connections.
 - **Drag-reorder queries**: `workspace-store.ts` has three `UPDATE ... SET position = listed.key FROM json_each(?)` queries for reordering rooms/sections/stars, which `bsqlite` may reject until upstream `UPDATE ... FROM` support lands.
 - **Optional Cloudflare bindings**: `IMAGES` (image thumbnail generation) and `EMAIL` (Workers Email Service; `RESEND_API_KEY` secret can be used instead) are not bound by default.
 

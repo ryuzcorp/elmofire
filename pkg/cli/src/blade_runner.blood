@@ -305,6 +305,139 @@ pub fn parse_curl_response(raw: [u8]) -> Result<bxum.Response, str> {
     parse_http_parts(head, body_bytes.view_of())
 }
 
+/// True when the request is a WebSocket `Upgrade: websocket` handshake.
+pub fn is_websocket_upgrade(headers: bxum.HeaderMap) -> bool {
+    let up = headers.get("upgrade") ?? ""
+    if !std.text.eq_ignore_ascii_case(up.trim(), "websocket") { return false }
+    let conn = std.text.lower(headers.get("connection") ?? "")
+    conn.contains("upgrade")
+}
+
+/// True when `path` is matched by the WebSocket relay `r.respond` routes in `main.blood`.
+pub fn is_ws_relay_path(path: str) -> bool {
+    path.starts_with("/api/") || path.starts_with("/_emdash/") || path == "/ws"
+}
+
+/// Builds the raw HTTP/1.1 WebSocket upgrade request to send to loopback `blade`.
+pub fn build_ws_upgrade_request(target: str, raw_host: str, headers: bxum.HeaderMap) -> str {
+    let out = "GET ${target} HTTP/1.1\r\nHost: ${raw_host}\r\n"
+    for f in headers.fields() {
+        let k = std.text.lower(f.name.trim())
+        if k == "host" || k == "content-length" || k == "transfer-encoding"
+            || k.starts_with("cf-") || k.starts_with("x-forwarded-")
+            || k.starts_with("x-elmo-ws-") {
+            continue
+        }
+        out.push("${f.name}: ${f.value}\r\n")
+    }
+    out.push("\r\n")
+    out
+}
+
+priv fn ws_err_response(status: bxum.StatusCode, err_code: str, msg: str) -> bxum.Response {
+    let body = "{\"error\":\"${err_code}\",\"message\":\"${msg}\"}"
+    let res = bxum.Response.of(std.bytes.of_str(body), "application/json")
+    res.status = status
+    res
+}
+
+/// Relays a full-duplex WebSocket connection from `out` to `127.0.0.1:<port>`
+/// (selected by `tenant_host_guard` via internal `x-elmo-ws-*` headers).
+pub fn relay_websocket_to_blade(req: bxum.Request, mut out: bxum.Wire) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let .Some(port_str) = req.headers.get("x-elmo-ws-port") else {
+        let _ = out.start(ws_err_response(.NotFound, "not_found", "Not found."))
+        return
+    }
+    let parsed_port: Option<u64> = try std.num.parse_u64(port_str)
+    let .Some(port_u64) = parsed_port else {
+        let _ = out.start(ws_err_response(.BadGateway, "bad_gateway", "invalid blade port"))
+        return
+    }
+    if port_u64 < 19000 || port_u64 > 19999 {
+        let _ = out.start(ws_err_response(.BadGateway, "bad_gateway", "invalid blade port"))
+        return
+    }
+    let port = port_u64.to_u16()
+    let raw_host = req.headers.get("x-elmo-ws-host") ?? ""
+    let target = req.headers.get("x-elmo-ws-target") ?? req.uri.path.clone()
+    let .Ok(fd) = try std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .Some(std.os.Timespec { sec: 5, nsec: 0 })) else {
+        let _ = out.start(ws_err_response(.BadGateway, "bad_gateway", "failed to connect to blade"))
+        return
+    }
+    let upgrade_req = build_ws_upgrade_request(target, raw_host, req.headers)
+    if (try std.sys.Net.send(fd, upgrade_req)) is .Err(_) {
+        std.sys.Net.close_quiet(move fd)
+        let _ = out.start(ws_err_response(.BadGateway, "bad_gateway", "failed to send upgrade to blade"))
+        return
+    }
+    let buf = std.bytes.Bytes.new()
+    let head_end: u64 = 0
+    let ok_head = false
+    while true {
+        let at = std.bytes.find(buf, 0, buf.len(), "\r\n\r\n")
+        if at < buf.len() {
+            head_end = at
+            ok_head = true
+            break
+        }
+        if buf.len() > 32_768 { break }
+        let n = std.sys.Net.recv_upto(fd, mut buf, 4096) ?? 0
+        if n == 0 { break }
+    }
+    if !ok_head {
+        std.sys.Net.close_quiet(move fd)
+        let _ = out.start(ws_err_response(.BadGateway, "bad_gateway", "incomplete upgrade response from blade"))
+        return
+    }
+    let head_text = std.text.from_utf8_lossy(buf.view_range(0, head_end))
+    let status_code: u16 = 502
+    let head_res = bxum.Response.new(.BadGateway)
+    let lines = head_text.split("\r\n")
+    if lines.len() >= 1 {
+        let parts = lines[0].split(" ")
+        if parts.len() >= 2 {
+            let p_code: Option<u64> = try std.num.parse_u64(parts[1].clone())
+            if p_code is .Some(n) {
+                if n >= 100 && n <= 599 { status_code = n.to_u16() }
+            }
+        }
+    }
+    head_res.status = bxum.StatusCode.from_u16(status_code)
+    for i in 1..lines.len() {
+        let line = lines[i]
+        if (try line.find(":")) is .Ok(colon) {
+            let k = std.text.lower(line[0..colon].trim())
+            let v = line[colon + 1..line.len()].trim()
+            if k != "content-length" && k != "transfer-encoding" {
+                head_res.headers.append(k, v)
+            }
+        }
+    }
+    buf.consume(head_end + 4)
+    if status_code == 101 {
+        if !out.start(move head_res) {
+            std.sys.Net.close_quiet(move fd)
+            return
+        }
+        let upstream = bxum.Wire.of_socket(move fd, move buf)
+        let _ = bxum.Wire.relay(mut out, mut upstream, std.time.seconds(3600))
+        upstream.close()
+        return
+    }
+    // Non-101 response (e.g. 401/403/404): forward status, headers, and any body bytes.
+    if out.start(move head_res) {
+        if buf.len() > 0 { let _ = out.write(buf.view_of()) }
+        let chunk = std.bytes.Bytes.new()
+        while true {
+            chunk.clear()
+            let n = std.sys.Net.recv_upto(fd, mut chunk, 4096) ?? 0
+            if n == 0 { break }
+            if !out.write(chunk.view_of()) { break }
+        }
+    }
+    std.sys.Net.close_quiet(move fd)
+}
+
 /// Proxies one full HTTP request (headers, cookies, binary body, query string)
 /// to `http://127.0.0.1:<port><path>[?<query>]` and preserves binary response
 /// bodies and all non-hop-by-hop headers (including multiple `Set-Cookie` and `Location`).

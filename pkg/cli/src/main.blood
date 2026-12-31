@@ -148,7 +148,14 @@ priv fn tenant_host_guard(
     artifact_idx: view std.sync.Mutex<elmo.artifacts.ArtifactIndex>,
     blade_rt: view std.sync.Mutex<BladeRuntime>,
 ) -> Result<(), bxum.Response> needs { std.sys.Fs, std.sys.Process } {
-    let .Some(raw_host) = req.headers.get("host") else { return .Ok(()) }
+    // Strip internal WS relay headers so clients can never spoof a loopback blade port.
+    let _ = req.headers.remove("x-elmo-ws-port")
+    let _ = req.headers.remove("x-elmo-ws-host")
+    let _ = req.headers.remove("x-elmo-ws-target")
+    let raw_host = match req.headers.get("host") {
+        .Some(h) => "${h}",
+        .None => return .Ok(()),
+    }
     let norm = elmo.edge.normalize_host(raw_host.clone())
     let base = elmo.edge.normalize_host(app_domain.clone())
     let api_host = host_of_url(api_url)
@@ -207,6 +214,14 @@ priv fn tenant_host_guard(
                 if blade_enabled {
                     match ensure_blade_running(blade_rt, proj.slug.clone(), proj.id.clone(), dep.clone(), artifact_idx) {
                         .Ok(port) => {
+                            if is_websocket_upgrade(req.headers.clone()) && is_ws_relay_path(req_path.clone()) {
+                                let query = req.uri.query ?? ""
+                                let target = if query.is_empty() { req_path.clone() } else { "${req_path}?${query}" }
+                                req.headers.insert("x-elmo-ws-port", "${port}")
+                                req.headers.insert("x-elmo-ws-host", raw_host.clone())
+                                req.headers.insert("x-elmo-ws-target", target)
+                                return .Ok(())
+                            }
                             let scratch_dir = blade_rt.with { mut rt => std.path.join(rt.root_dir.clone(), ".scratch") }
                             let req_body: Vec<u8> = match req.body {
                                 .Ready { bytes } => bytes.clone(),
@@ -460,6 +475,9 @@ pub fn main() needs { bxum.server.Peers, std.sys.Clock } fails { bxum.server.Ser
                                         bxum.layers.serve_dir(mut r, "/assets", assets_dir)
                                     }
                                 }
+                                bxum.Router.respond(mut r, bxum.MethodFilter.GET, "/api/{*rest}", { (req: bxum.Request, mut out: bxum.Wire) -> () => relay_websocket_to_blade(req, mut out) })
+                                bxum.Router.respond(mut r, bxum.MethodFilter.GET, "/_emdash/{*rest}", { (req: bxum.Request, mut out: bxum.Wire) -> () => relay_websocket_to_blade(req, mut out) })
+                                bxum.Router.respond(mut r, bxum.MethodFilter.GET, "/ws", { (req: bxum.Request, mut out: bxum.Wire) -> () => relay_websocket_to_blade(req, mut out) })
                                 elmo.api.routes(mut r, platform, inertia_cfg, store, artifact_idx, auth_cfg, aux, authn)
                             }
                         }
@@ -484,6 +502,9 @@ pub fn main() needs { bxum.server.Peers, std.sys.Clock } fails { bxum.server.Ser
                                         bxum.layers.serve_dir(mut r, "/assets", assets_dir)
                                     }
                                 }
+                                bxum.Router.respond(mut r, bxum.MethodFilter.GET, "/api/{*rest}", { (req: bxum.Request, mut out: bxum.Wire) -> () => relay_websocket_to_blade(req, mut out) })
+                                bxum.Router.respond(mut r, bxum.MethodFilter.GET, "/_emdash/{*rest}", { (req: bxum.Request, mut out: bxum.Wire) -> () => relay_websocket_to_blade(req, mut out) })
+                                bxum.Router.respond(mut r, bxum.MethodFilter.GET, "/ws", { (req: bxum.Request, mut out: bxum.Wire) -> () => relay_websocket_to_blade(req, mut out) })
                                 elmo.api.routes(mut r, platform, inertia_cfg, store, artifact_idx, auth_cfg, aux, authn)
                             }
                         }
