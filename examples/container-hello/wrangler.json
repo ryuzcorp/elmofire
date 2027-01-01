@@ -1,0 +1,18 @@
+{
+  "name": "container-hello",
+  "main": "worker.js",
+  "compatibility_date": "2026-12-29",
+  "durable_objects": {
+    "bindings": [
+      { "name": "HELLO_CONTAINER", "class_name": "HelloContainer" }
+    ]
+  },
+  "containers": [
+    {
+      "class_name": "HelloContainer",
+      "image": "hello.tar.gz",
+      "instance_type": "lite",
+      "max_instances": 1
+    }
+  ]
+}

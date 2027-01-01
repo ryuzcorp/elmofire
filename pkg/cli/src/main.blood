@@ -309,14 +309,136 @@ priv fn path_exists(p: str) -> bool needs { std.sys.Fs } {
     (try std.sys.Fs.exists(p)).ok() ?? false
 }
 
+/// Derives a 32-byte AES-256-GCM project secret sealing key from `ELMO_SECRET_KEY`
+/// (accepts either a 64-char hex string or any passphrase hashed via SHA-256).
+pub fn derive_seal_key(raw: str) -> Vec<u8> {
+    let trimmed = raw.trim()
+    if trimmed.is_empty() { return [] }
+    if trimmed.len() == 64 {
+        if bxum.auth.hex_decode(trimmed) is .Some(decoded) {
+            if decoded.len() == 32 { return decoded }
+        }
+    }
+    std.crypto.sha256(std.bytes.of_str(trimmed).view_of()).to_vec()
+}
+
+priv fn run_containers_cli(args: [str], api_url: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    let sub = if args.len() >= 2 { args[1].clone() } else { "status" }
+    let base = if api_url.ends_with("/") { api_url[0..api_url.len() - 1].clone() } else { api_url.clone() }
+    if sub == "status" {
+        let cmd = std.sys.argv_command(["curl", "-sfS", "--", "${base}/containers/status"])
+        cmd.stdout = .Capture
+        cmd.stderr = .Capture
+        cmd.timeout_ns = 10_000_000_000
+        try {
+            let out = std.sys.Process.run(cmd)?
+            if out.status == (.Code { code: 0 }) {
+                std.sys.Stdio.write_out("${out.stdout}\n")?
+            } else {
+                std.sys.Stdio.eprintln("elmo containers status: request failed")
+            }
+        } catch {
+            _ => std.sys.Stdio.eprintln("elmo containers status: request failed"),
+        }
+        return
+    }
+    let token = (std.sys.Env.var("VOID_TOKEN") ?? "").trim()
+    if token.is_empty() {
+        std.sys.Stdio.eprintln("elmo containers: VOID_TOKEN is required for '${sub}'")
+        return
+    }
+    let nonce = std.enc.hex_32(std.crypto.sha256(std.bytes.of_str("${base}:${sub}").view_of()))[0..12].clone()
+    let cfg_path = "/tmp/elmo-cli-${nonce}.cfg"
+    let pre = std.sys.argv_command(["sh", "-c", "umask 077 && : > \"$1\" && chmod 600 \"$1\"", "_", cfg_path.clone()])
+    pre.stdout = .Capture
+    pre.stderr = .Capture
+    pre.timeout_ns = 2_000_000_000
+    let pre_ok = try {
+        let _ = std.sys.Process.run(pre)?
+        true
+    } catch {
+        _ => false,
+    }
+    if !pre_ok {
+        std.sys.Stdio.eprintln("elmo containers: failed to prepare auth config")
+        return
+    }
+    let escaped = curl_cfg_escape(token)
+    if (try std.sys.Fs.write(cfg_path.clone(), std.bytes.of_str("header = \"Authorization: Bearer ${escaped}\"\n"))) is .Err(_) {
+        std.sys.Stdio.eprintln("elmo containers: failed to write auth config")
+        return
+    }
+    defer { let _ = try std.sys.Fs.remove(cfg_path.clone()) }
+    if (sub == "list" || sub == "logs") && args.len() >= 3 {
+        let proj = args[2].clone()
+        let path = if sub == "logs" { "/projects/${proj}/containers/logs" } else { "/projects/${proj}/containers" }
+        let cmd = std.sys.argv_command(["curl", "-sfS", "-K", cfg_path.clone(), "--", "${base}${path}"])
+        cmd.stdout = .Capture
+        cmd.stderr = .Capture
+        cmd.timeout_ns = 15_000_000_000
+        try {
+            let out = std.sys.Process.run(cmd)?
+            if out.status == (.Code { code: 0 }) {
+                std.sys.Stdio.write_out("${out.stdout}\n")?
+            } else {
+                std.sys.Stdio.eprintln("elmo containers ${sub}: request failed")
+            }
+        } catch {
+            _ => std.sys.Stdio.eprintln("elmo containers ${sub}: request failed"),
+        }
+    } else if sub == "push" && args.len() >= 4 {
+        let proj = args[2].clone()
+        let file = args[3].clone()
+        let name = if args.len() >= 5 { args[4].clone() } else { std.path.file_name(file.clone()) ?? "" }
+        if !elmo.api.is_safe_container_image_name(name.clone()) {
+            std.sys.Stdio.eprintln("elmo containers push: invalid image name '${name}'")
+            return
+        }
+        let cmd = std.sys.argv_command(["curl", "-sfS", "-K", cfg_path.clone(), "-X", "POST", "--data-binary", "@${file}", "--", "${base}/projects/${proj}/containers/images/${name}"])
+        cmd.stdout = .Capture
+        cmd.stderr = .Capture
+        cmd.timeout_ns = 120_000_000_000
+        try {
+            let out = std.sys.Process.run(cmd)?
+            if out.status == (.Code { code: 0 }) {
+                std.sys.Stdio.write_out("${out.stdout}\n")?
+            } else {
+                std.sys.Stdio.eprintln("elmo containers push: upload failed")
+            }
+        } catch {
+            _ => std.sys.Stdio.eprintln("elmo containers push: upload failed"),
+        }
+    } else if sub == "delete" && args.len() >= 4 {
+        let proj = args[2].clone()
+        let name = args[3].clone()
+        let cmd = std.sys.argv_command(["curl", "-sfS", "-K", cfg_path.clone(), "-X", "DELETE", "--", "${base}/projects/${proj}/containers/images/${name}"])
+        cmd.stdout = .Capture
+        cmd.stderr = .Capture
+        cmd.timeout_ns = 15_000_000_000
+        try {
+            let out = std.sys.Process.run(cmd)?
+            if out.status == (.Code { code: 0 }) {
+                std.sys.Stdio.write_out("{\"ok\":true,\"deleted\":\"${name}\"}\n")?
+            } else {
+                std.sys.Stdio.eprintln("elmo containers delete: request failed")
+            }
+        } catch {
+            _ => std.sys.Stdio.eprintln("elmo containers delete: request failed"),
+        }
+    } else {
+        std.sys.Stdio.eprintln("usage: elmo containers <status | list <project> | push <project> <file> [name] | delete <project> <name> | logs <project>>")
+    }
+}
+
 priv fn print_usage() needs { std.sys.Stdio } fails { std.sys.IoError } {
     std.sys.Stdio.write_out("Elmofire v${elmo.core.PLATFORM_VERSION} — self-hosted Void-compatible PaaS\n")?
     std.sys.Stdio.write_out("\nUsage:\n")?
-    std.sys.Stdio.write_out("  elmo serve    Start the local control plane and tenant proxy (default)\n")?
-    std.sys.Stdio.write_out("  elmo info     Print the Void Platform discovery document (JSON)\n")?
-    std.sys.Stdio.write_out("  elmo doctor   Check runtime dependencies and required secret configuration\n")?
-    std.sys.Stdio.write_out("  elmo version  Print the Elmofire version\n")?
-    std.sys.Stdio.write_out("  elmo help     Show this help message\n")?
+    std.sys.Stdio.write_out("  elmo serve       Start the local control plane and tenant proxy (default)\n")?
+    std.sys.Stdio.write_out("  elmo info        Print the Void Platform discovery document (JSON)\n")?
+    std.sys.Stdio.write_out("  elmo doctor      Check runtime dependencies and required secret configuration\n")?
+    std.sys.Stdio.write_out("  elmo containers  Manage Firecracker container images & logs (status|list|push|delete|logs)\n")?
+    std.sys.Stdio.write_out("  elmo version     Print the Elmofire version\n")?
+    std.sys.Stdio.write_out("  elmo help        Show this help message\n")?
     std.sys.Stdio.write_out("\nKey environment variables:\n")?
     std.sys.Stdio.write_out("  ELMO_PORT               HTTP listen port on 127.0.0.1 (default: 8787)\n")?
     std.sys.Stdio.write_out("  ELMO_DATA_DIR           Control database & artifact storage dir (default: data)\n")?
@@ -325,6 +447,7 @@ priv fn print_usage() needs { std.sys.Stdio } fails { std.sys.IoError } {
     std.sys.Stdio.write_out("  ELMO_APP_DOMAIN         Wildcard tenant domain (default: apps.elmo.localhost)\n")?
     std.sys.Stdio.write_out("  ELMO_INTERNAL_SECRET    Required HMAC secret for signed artifact uploads & /internal/*\n")?
     std.sys.Stdio.write_out("  ELMO_BOOTSTRAP_SECRET   Required secret for initial /auth/bootstrap owner claim\n")?
+    std.sys.Stdio.write_out("  ELMO_SECRET_KEY         Persistent 32-byte hex/passphrase key for sealing project secrets\n")?
     std.sys.Stdio.write_out("  ELMO_BLADE_BIN          Path to blade binary (default: /usr/local/bin/blade)\n")?
     std.sys.Stdio.write_out("  ELMO_FIRECRACKER_BIN    Path to firecracker binary for Containers\n")?
     std.sys.Stdio.write_out("  ELMO_CONTAINER_KERNEL   Path to guest vmlinux kernel for Containers\n")?
@@ -355,6 +478,12 @@ pub fn main() needs { bxum.server.Peers, std.sys.Clock } fails { bxum.server.Ser
             return
         }
 
+        if cmd == "containers" {
+            let api = std.sys.Env.var("VOID_API_URL") ?? platform.api_url.clone()
+            run_containers_cli(args, api)?
+            return
+        }
+
         let data_dir = std.sys.Env.var("ELMO_DATA_DIR") ?? "data"
         let db_path = std.path.join(data_dir.clone(), "control.sqlite")
 
@@ -374,6 +503,7 @@ pub fn main() needs { bxum.server.Peers, std.sys.Clock } fails { bxum.server.Ser
             let has_kernel = !fc_kernel.is_empty() && path_exists(fc_kernel.clone())
             let has_internal = !(std.sys.Env.var("ELMO_INTERNAL_SECRET") ?? "").is_empty()
             let has_bootstrap = !(std.sys.Env.var("ELMO_BOOTSTRAP_SECRET") ?? "").trim().is_empty()
+            let has_seal_key = !(std.sys.Env.var("ELMO_SECRET_KEY") ?? "").trim().is_empty()
             let has_cf_mail = !(std.sys.Env.var("ELMO_CF_EMAIL_TOKEN") ?? "").is_empty()
             std.sys.Stdio.write_out("Elmofire v${elmo.core.PLATFORM_VERSION}\n")?
             std.sys.Stdio.write_out("  migrations/0001_init.sql: $has_migrations\n")?
@@ -387,6 +517,7 @@ pub fn main() needs { bxum.server.Peers, std.sys.Clock } fails { bxum.server.Ser
             std.sys.Stdio.write_out("  container kernel:         $has_kernel\n")?
             std.sys.Stdio.write_out("  ELMO_INTERNAL_SECRET:     $has_internal\n")?
             std.sys.Stdio.write_out("  ELMO_BOOTSTRAP_SECRET:    $has_bootstrap\n")?
+            std.sys.Stdio.write_out("  ELMO_SECRET_KEY:          $has_seal_key\n")?
             std.sys.Stdio.write_out("  CF email sending token:   $has_cf_mail\n")?
             return
         }
@@ -443,6 +574,13 @@ pub fn main() needs { bxum.server.Peers, std.sys.Clock } fails { bxum.server.Ser
         }
         if auth_cfg.bootstrapSecret.trim().is_empty() {
             std.sys.Stdio.eprintln("elmofire: WARNING: ELMO_BOOTSTRAP_SECRET is unset; /auth/bootstrap owner claim will fail closed")
+        }
+        let seal_key_bytes = derive_seal_key(std.sys.Env.var("ELMO_SECRET_KEY") ?? "")
+        if seal_key_bytes.len() == 32 {
+            store.with { mut s => s.operator_seal_key = seal_key_bytes.clone() }
+            std.sys.Stdio.write_out("elmofire: persistent project secret seal key configured\n")?
+        } else {
+            std.sys.Stdio.eprintln("elmofire: WARNING: ELMO_SECRET_KEY is unset; project secret sealing key is ephemeral across restarts")
         }
         let aux = std.sync.Mutex.new(elmo.api.ControlAux.new())
         defer { let _ = std.sync.Mutex.into_inner(move aux) }

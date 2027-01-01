@@ -104,3 +104,15 @@ test "blade_runner configures Firecracker container flags and detects image arch
     assert args.contains("--container-images") && args.contains("--container-init")
     assert args.contains("6")
 }
+
+test "derive_seal_key handles empty, 64-char hex, and passphrase inputs" {
+    assert derive_seal_key("").is_empty()
+    assert derive_seal_key("   ").is_empty()
+    let hex_key = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+    let decoded = derive_seal_key(hex_key)
+    assert decoded.len() == 32 && decoded[0] == 0x00 && decoded[31] == 0x1f
+    let hashed = derive_seal_key("my-persistent-passphrase")
+    assert hashed.len() == 32
+    assert hashed == derive_seal_key("my-persistent-passphrase")
+    assert hashed != derive_seal_key("different-passphrase")
+}
