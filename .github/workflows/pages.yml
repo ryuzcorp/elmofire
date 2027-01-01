@@ -1,0 +1,92 @@
+name: pages
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "blud.toml"
+      - "docs/**"
+      - "pages/**"
+      - "static/**"
+      - "examples/**"
+      - "pkg/**"
+      - "README.md"
+      - "LICENSE"
+      - ".github/workflows/pages.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - uses: ./.github/actions/blood
+        with:
+          job: pages
+
+      - name: Checkout blud
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: ryuzcorp/blud
+          ref: main
+          path: .blud-src
+          persist-credentials: false
+
+      - name: Install Bless and Nub for blud
+        env:
+          BLESS: 790515f751f2ab361abdca4642624bf27df7f5af
+          BLESS_VERSION: 0.1.0-beta.9
+          BLESS_INSTALL_DIR: /usr/local/bin
+        run: |
+          curl -fsSL "https://raw.githubusercontent.com/ryuzcorp/bless/$BLESS/scripts/install.sh" | sudo -E sh
+          sudo npm install --global --silent @nubjs/nub@0.11.9
+
+      - name: Build blud
+        working-directory: .blud-src
+        run: |
+          ./scripts/js.sh
+          blood pkg fetch
+          mkdir -p bin
+          blood build blud.main -o bin/blud
+
+      - name: Install Ilha build dependencies
+        run: npm --prefix "$RUNNER_TEMP/ilha-deps" install --no-save --silent esbuild@0.28.2 ilha@0.17.4 effect@4.2.2
+
+      - name: Build Elmofire site
+        env:
+          BLUD_NODE_PATH: ${{ runner.temp }}/ilha-deps/node_modules
+        run: |
+          blood pkg fetch
+          .blud-src/bin/blud build . -o "$RUNNER_TEMP/site"
+          python3 .blud-src/tests/site.py "$RUNNER_TEMP/site"
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5
+        with:
+          path: ${{ runner.temp }}/site
+          include-hidden-files: true
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - id: deploy
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5

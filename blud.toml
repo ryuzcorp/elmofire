@@ -1,0 +1,50 @@
+title = "Elmofire"
+description = "Self-hosted edge PaaS written in Blood. Cloudflare Worker APIs, Firecracker microVM Containers, and stock void CLI."
+url = "https://elmofire.com"
+out = "site"
+
+docs = "docs"
+examples = "examples"
+home = "pages/index.tsx"
+pages = "pages"
+public = "static"
+source = true
+
+repository = "https://github.com/ryuzcorp/elmofire"
+branch = "main"
+
+logo = { light = "static/media/logo-icon.png", dark = "static/media/logo-icon.png", text = "Elmofire" }
+icon = "static/media/logo-icon.png"
+image = "static/media/film-poster.jpg"
+cards = true
+organization = { text = "RyuzCorp", href = "https://github.com/ryuzcorp" }
+
+links = [
+  { text = "Docs", href = "docs/getting-started.md" },
+  { text = "Containers", href = "docs/containers.md" },
+  { text = "Void CLI", href = "docs/void-cli.md" },
+  { text = "Reference", href = "elmo.core" },
+]
+
+css = "pages/style.css"
+
+[agents]
+notes = "Elmofire is a headless-first, self-hosted Void-compatible edge PaaS written in Blood. Use `mise use -g github:ryuzcorp/elmofire` to install the `elmo` CLI, set `ELMO_INTERNAL_SECRET` and `ELMO_BOOTSTRAP_SECRET`, and manage deployments with the stock `void` CLI (`VOID_API_URL`)."
+training = true
+
+[footer]
+text = "Elmofire · Apache-2.0"
+links = [
+  { text = "Getting Started", href = "docs/getting-started.md" },
+  { text = "Security", href = "docs/security.md" },
+  { text = "License", href = "LICENSE" },
+]
+credit = true
+
+[theme]
+accent = { light = "#0891b2", dark = "#03dffa" }
+mode = "dark"
+toggle = false
+radius = "sm"
+font = '"Geist", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif'
+code_font = '"Geist Mono", ui-monospace, SFMono-Regular, Menlo, monospace'

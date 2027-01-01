@@ -5,6 +5,7 @@ target/
 bin/
 dist/
 build/
+site/
 data/
 DATA/
 
