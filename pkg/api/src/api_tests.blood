@@ -864,3 +864,20 @@ test "container image name validation and bounded log tail" {
     let encoded = std.json.encode(status)
     assert encoded.contains("\"enabled\":true") && encoded.contains("\"maxInstances\":4")
 }
+
+test "void cli iso timestamps and view encoding" {
+    assert epoch_ms_to_iso(0) == "1970-01-01T00:00:00Z"
+    assert epoch_ms_to_iso(1709215845000) == "2024-02-29T14:10:45Z"
+    assert epoch_ms_to_iso(1798738360803) == "2026-12-31T17:32:40Z"
+    let p = elmo.db.ProjectRecord { id: "prj_1", orgId: "org_default", slug: "counter", name: "counter", ownerUserId: "usr_1", createdAt: 1000 }
+    let pv = std.json.encode(project_view(p, "owner", "elmofire.com"))
+    assert pv.contains("\"role\":\"owner\"")
+    assert pv.contains("\"url\":\"https://counter.elmofire.com\"")
+    let zt = std.json.encode(zero_trust_status(ZeroTrustPolicy {}))
+    assert zt.contains("\"available\":true")
+    assert zt.contains("\"desired_protected\":false")
+    assert zt.contains("\"effective_protected\":false")
+    let zt_prot = std.json.encode(zero_trust_status(ZeroTrustPolicy { mode: "authenticated", allowedEmails: [] }))
+    assert zt_prot.contains("\"desired_protected\":true")
+    assert zt_prot.contains("\"state\":\"protected\"")
+}

@@ -2440,7 +2440,7 @@ pub struct GithubLinkInput {
 
 @derive(std.Json)
 pub struct MintTokenInput {
-    pub name: str,
+    pub name: str = "ci-token",
     pub scopes: Vec<str> = [],
     pub expiresInDays: u64 = 30,
 }
@@ -2452,7 +2452,7 @@ pub struct TokenMintResponse {
     pub name: str,
     pub token: str,
     pub scopes: Vec<str>,
-    pub expiresAt: Option<u64> = .None,
+    pub expiresAt: str,
 }
 
 @derive(bxum.Params)
@@ -2464,7 +2464,7 @@ pub struct TokenPath {
 @derive(std.Json)
 pub struct TokenRenewResponse {
     pub id: str,
-    pub expiresAt: u64,
+    pub expiresAt: str,
 }
 
 @derive(std.Json)
@@ -2788,6 +2788,323 @@ pub struct DoClassView {
     pub className: str,
     pub binding: str,
     pub status: str,
+}
+
+// --- Void CLI v1.22.0 compatible view structs ---
+
+priv fn pad2(n: u64) -> str {
+    if n < 10 { "0${n}" } else { "${n}" }
+}
+
+priv fn pad4(n: u64) -> str {
+    if n < 10 { "000${n}" }
+    else if n < 100 { "00${n}" }
+    else if n < 1000 { "0${n}" }
+    else { "${n}" }
+}
+
+/// Formats Unix epoch milliseconds as UTC ISO-8601 (`YYYY-MM-DDTHH:MM:SSZ`)
+/// using Howard Hinnant's civil-from-days conversion.
+pub fn epoch_ms_to_iso(ms: u64) -> str {
+    let total_secs = ms / 1000
+    let secs_of_day = total_secs % 86400
+    let hour = secs_of_day / 3600
+    let minute = (secs_of_day % 3600) / 60
+    let second = secs_of_day % 60
+    let days = (total_secs / 86400).to_i64()
+    let z = days + 719468
+    let era: i64 = (if z >= 0 { z } else { z - 146096 }) / 146097
+    let doe = (z - era * 146097).to_u64()
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    let y = yoe.to_i64() + era * 400
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let d = doy - (153 * mp + 2) / 5 + 1
+    let m = if mp < 10 { mp + 3 } else { mp - 9 }
+    let year = (if m <= 2 { y + 1 } else { y }).to_u64()
+    "${pad4(year)}-${pad2(m)}-${pad2(d)}T${pad2(hour)}:${pad2(minute)}:${pad2(second)}Z"
+}
+
+@derive(std.Json)
+pub struct ProjectView {
+    pub id: str,
+    pub orgId: str,
+    pub slug: str,
+    pub name: str,
+    pub ownerUserId: str,
+    pub mode: str,
+    pub activeDeploymentId: Option<str> = .None,
+    pub analyticsMode: str,
+    pub zeroTrustJson: str,
+    pub createdAt: u64,
+    pub deletedAt: Option<u64> = .None,
+    pub role: str,
+    pub projectType: str = "worker",
+    pub url: str,
+}
+
+priv fn project_view(p: elmo.db.ProjectRecord, role: str, app_domain: str) -> ProjectView {
+    let url = "https://${p.slug}.${app_domain}"
+    ProjectView {
+        id: p.id.clone(),
+        orgId: p.orgId.clone(),
+        slug: p.slug.clone(),
+        name: p.name.clone(),
+        ownerUserId: p.ownerUserId.clone(),
+        mode: p.mode.clone(),
+        activeDeploymentId: p.activeDeploymentId.clone(),
+        analyticsMode: p.analyticsMode.clone(),
+        zeroTrustJson: p.zeroTrustJson.clone(),
+        createdAt: p.createdAt,
+        deletedAt: p.deletedAt.clone(),
+        role: role.clone(),
+        projectType: "worker",
+        url,
+    }
+}
+
+@derive(std.Json)
+pub struct ResolveProjectResponse {
+    pub project: ProjectView,
+    pub id: str,
+    pub slug: str,
+    pub name: str,
+}
+
+@derive(std.Json)
+pub struct DeploymentView {
+    pub id: str,
+    pub projectId: str,
+    pub number: u64,
+    pub environment: str,
+    pub status: str,
+    pub releaseRef: str,
+    pub workerSha256: Option<str> = .None,
+    pub source: str,
+    pub commit: Option<str> = .None,
+    pub retained: bool = true,
+    pub manifest: Option<str> = .None,
+    pub error_message: Option<str> = .None,
+    pub deployed_at: str,
+    pub url: str,
+    pub createdAt: u64,
+    pub activatedAt: Option<u64> = .None,
+}
+
+priv fn deployment_view(d: elmo.db.DeploymentRecord) -> DeploymentView {
+    let ts = d.activatedAt ?? d.createdAt
+    DeploymentView {
+        id: d.id.clone(),
+        projectId: d.projectId.clone(),
+        number: d.number,
+        environment: d.environment.clone(),
+        status: d.status.clone(),
+        releaseRef: d.releaseRef.clone(),
+        workerSha256: d.workerSha256.clone(),
+        source: d.sourceKind.clone(),
+        commit: d.commitSha.clone(),
+        retained: d.status == "live",
+        manifest: .None,
+        error_message: .None,
+        deployed_at: epoch_ms_to_iso(ts),
+        url: d.url.clone(),
+        createdAt: d.createdAt,
+        activatedAt: d.activatedAt.clone(),
+    }
+}
+
+@derive(std.Json)
+pub struct DeploymentsListResponse {
+    pub deployments: Vec<DeploymentView>,
+    pub activeDeploymentId: Option<str> = .None,
+    pub warnings: Vec<str> = [],
+}
+
+@derive(std.Json)
+pub struct RollbackResponse {
+    pub ok: bool,
+    pub id: str,
+    pub deploymentId: str,
+    pub activeDeploymentId: Option<str> = .None,
+}
+
+@derive(std.Json)
+pub struct OkWarningsResponse {
+    pub ok: bool,
+    pub id: str = "",
+    pub warnings: Vec<str> = [],
+}
+
+@derive(std.Json)
+pub struct BuildsListResponse {
+    pub builds: Vec<elmo.builder.BuildJob>,
+}
+
+@derive(std.Json)
+pub struct ProjectTokenView {
+    pub id: str,
+    pub projectId: str,
+    pub name: str,
+    pub scopes: Vec<str>,
+    pub createdAt: str,
+    pub expiresAt: str,
+    pub revokedAt: Option<str> = .None,
+}
+
+@derive(std.Json)
+pub struct MemberUserView {
+    pub id: str,
+    pub login: str,
+}
+
+@derive(std.Json)
+pub struct MemberView {
+    pub user: MemberUserView,
+    pub projectId: str,
+    pub userId: str,
+    pub role: str,
+    pub createdAt: u64,
+}
+
+@derive(std.Json)
+pub struct MembersListResponse {
+    pub members: Vec<MemberView>,
+    pub warnings: Vec<str> = [],
+}
+
+@derive(std.Json)
+pub struct InvitationProjectView {
+    pub slug: str,
+}
+
+@derive(std.Json)
+pub struct InvitationView {
+    pub id: str,
+    pub projectId: str,
+    pub target_email: str,
+    pub role: str,
+    pub status: str,
+    pub expires_at: str,
+    pub project: Option<InvitationProjectView> = .None,
+}
+
+@derive(std.Json)
+pub struct InvitationsListResponse {
+    pub invitations: Vec<InvitationView>,
+}
+
+@derive(std.Json)
+pub struct ZeroTrustProjectState {
+    pub desired_protected: bool,
+    pub effective_protected: bool,
+    pub state: str,
+    pub last_error: Option<str> = .None,
+}
+
+@derive(std.Json)
+pub struct ZeroTrustStatusResponse {
+    pub available: bool,
+    pub platformStatus: str,
+    pub protectNewProjects: bool,
+    pub project: Option<ZeroTrustProjectState> = .None,
+    pub publicRequest: Option<str> = .None,
+    pub mode: str,
+    pub allowedEmails: Vec<str> = [],
+}
+
+priv fn zero_trust_status(policy: ZeroTrustPolicy) -> ZeroTrustStatusResponse {
+    let is_protected = policy.mode != "open"
+    let state = if is_protected { "protected" } else { "public" }
+    ZeroTrustStatusResponse {
+        available: true,
+        platformStatus: "ready",
+        protectNewProjects: false,
+        project: .Some(ZeroTrustProjectState {
+            desired_protected: is_protected,
+            effective_protected: is_protected,
+            state,
+            last_error: .None,
+        }),
+        publicRequest: .None,
+        mode: policy.mode.clone(),
+        allowedEmails: policy.allowedEmails.clone(),
+    }
+}
+
+@derive(std.Json)
+pub struct ZeroTrustPutInput {
+    pub mode: str = "",
+    pub allowedEmails: Vec<str> = [],
+}
+
+@derive(std.Json)
+pub struct DoClassListView {
+    pub className: str,
+    pub binding: str,
+    pub status: str,
+    pub inUse: bool,
+    pub lastDeployedAt: Option<str> = .None,
+    pub rollbackTargets: u64 = 0,
+}
+
+@derive(std.Json)
+pub struct DurableObjectsListResponse {
+    pub classes: Vec<DoClassListView>,
+    pub limit: u64 = 100,
+}
+
+@derive(std.Json)
+pub struct VoidLogLineView {
+    pub level: str,
+    pub message: Vec<str>,
+}
+
+@derive(std.Json)
+pub struct VoidLogEntryView {
+    pub timestamp: u64,
+    pub method: str,
+    pub url: str,
+    pub status: str,
+    pub outcome: str,
+    pub logs: Vec<VoidLogLineView>,
+    pub exceptions: Vec<str>,
+}
+
+@derive(std.Json)
+pub struct VoidLogsResponse {
+    pub data: Vec<VoidLogEntryView>,
+    pub logs: Vec<elmo.tail.RuntimeLogEntry>,
+}
+
+@derive(std.Json)
+pub struct VoidRequestEntryView {
+    pub timestamp: str,
+    pub method: str,
+    pub status: str,
+    pub reqType: str = "fetch",
+    pub durationMs: u64,
+    pub host: str,
+    pub path: str,
+}
+
+@derive(std.Json)
+pub struct VoidRequestsResponse {
+    pub data: Vec<VoidRequestEntryView>,
+    pub requests: Vec<elmo.tail.RequestLogEntry>,
+}
+
+priv fn caller_project_role(aux: view std.sync.Mutex<ControlAux>, project_id: str, user: elmo.auth.AuthUser) -> str {
+    let found = aux.with { mut a => a.members.role_of(project_id, user.id.clone()) }
+    match found {
+        .Some(r) => r,
+        .None => if user.role.is_empty() { "viewer" } else { user.role.clone() },
+    }
+}
+
+priv fn token_expires_iso(expires_at: Option<u64>, created_at: u64) -> str {
+    // 10 years from creation for non-expiring tokens so stock `void` can slice YYYY-MM-DD.
+    let exp = expires_at ?? (created_at + 315_360_000_000)
+    epoch_ms_to_iso(exp)
 }
 
 @derive(std.Json)
@@ -3702,38 +4019,44 @@ pub fn routes(
 
     // 3. Projects, Deployments, blade.artifact Uploads, Rollbacks & Bindings
     r.nest("/projects") { mut r =>
-        r.get("/", { (req: bxum.Request) -> Result<bxum.Json<Vec<elmo.db.ProjectRecord>>, elmo.core.ApiError> =>
-            let _ = enforce_authed(req.headers, authn, now_ms())?
+        r.get("/", { (req: bxum.Request) -> Result<bxum.Json<Vec<ProjectView>>, elmo.core.ApiError> =>
+            let user = enforce_authed(req.headers, authn, now_ms())?
             let all = store.with { mut s => s.list_projects() }
             let gone = aux.with { mut a => a.deletedProjects.clone() }
-            let items: Vec<elmo.db.ProjectRecord> = []
+            let items: Vec<ProjectView> = []
             for p in all {
                 if !gone.contains(p.id.clone()) {
-                    items.push(p.clone())
+                    let role = caller_project_role(aux, p.id.clone(), user.clone())
+                    items.push(project_view(p.clone(), role, platform.app_domain.clone()))
                 }
             }
             .Ok(bxum.Json { value: items })
         })
 
-        r.get("/choices", { (req: bxum.Request) -> Result<bxum.Json<Vec<elmo.db.ProjectRecord>>, elmo.core.ApiError> =>
-            let _ = enforce_authed(req.headers, authn, now_ms())?
+        r.get("/choices", { (req: bxum.Request) -> Result<bxum.Json<Vec<ProjectView>>, elmo.core.ApiError> =>
+            let user = enforce_authed(req.headers, authn, now_ms())?
             let all = store.with { mut s => s.list_projects() }
             let gone = aux.with { mut a => a.deletedProjects.clone() }
-            let items: Vec<elmo.db.ProjectRecord> = []
+            let items: Vec<ProjectView> = []
             for p in all {
                 if !gone.contains(p.id.clone()) {
-                    items.push(p.clone())
+                    let role = caller_project_role(aux, p.id.clone(), user.clone())
+                    items.push(project_view(p.clone(), role, platform.app_domain.clone()))
                 }
             }
             .Ok(bxum.Json { value: items })
         })
 
-        r.get2("/resolve", { (q: bxum.Query<ResolveProjectQuery>, req: bxum.Request) -> Result<bxum.Json<elmo.db.ProjectRecord>, elmo.core.ApiError> =>
+        r.get2("/resolve", { (q: bxum.Query<ResolveProjectQuery>, req: bxum.Request) -> Result<bxum.Json<ResolveProjectResponse>, elmo.core.ApiError> =>
             if !q.value.slug.trim().is_empty() {
-                let (resolved, _) = require_project_access(req.headers.clone(), authn, aux, store, q.value.slug.clone(), "viewer", now_ms())?
+                let (resolved, user) = require_project_access(req.headers.clone(), authn, aux, store, q.value.slug.clone(), "viewer", now_ms())?
                 let found = store.with { mut s => s.find_project(resolved.id.clone()) }
                 match found {
-                    .Some(p) => .Ok(bxum.Json { value: p }),
+                    .Some(p) => {
+                        let role = caller_project_role(aux, p.id.clone(), user)
+                        let pv = project_view(p.clone(), role, platform.app_domain.clone())
+                        .Ok(bxum.Json { value: ResolveProjectResponse { project: pv, id: p.id.clone(), slug: p.slug.clone(), name: p.name.clone() } })
+                    },
                     .None => .Err(elmo.core.ApiError.new(.NotFound, "Project '${q.value.slug}' was not found.")),
                 }
             } else if !q.value.name.trim().is_empty() {
@@ -3741,8 +4064,10 @@ pub fn routes(
                 let .Some(hit) = resolve_by_name(all, q.value.name.clone()) else {
                     return .Err(elmo.core.ApiError.new(.NotFound, "Project '${q.value.name}' was not found."))
                 }
-                let _ = require_project_access(req.headers.clone(), authn, aux, store, hit.id.clone(), "viewer", now_ms())?
-                .Ok(bxum.Json { value: hit })
+                let (_, user) = require_project_access(req.headers.clone(), authn, aux, store, hit.id.clone(), "viewer", now_ms())?
+                let role = caller_project_role(aux, hit.id.clone(), user)
+                let pv = project_view(hit.clone(), role, platform.app_domain.clone())
+                .Ok(bxum.Json { value: ResolveProjectResponse { project: pv, id: hit.id.clone(), slug: hit.slug.clone(), name: hit.name.clone() } })
             } else {
                 .Err(elmo.core.ApiError.new(.InvalidRequest, "Resolve needs a `slug` or `name` query parameter."))
             }
@@ -3771,9 +4096,10 @@ pub fn routes(
             }
         })
 
-        r.delete3("/{id}", { (id: bxum.Path<str>, q: bxum.Query<DeleteQuery>, req: bxum.Request) -> Result<bxum.StatusCode, elmo.core.ApiError> =>
+        r.delete3("/{id}", { (id: bxum.Path<str>, q: bxum.Query<DeleteQuery>, req: bxum.Request) -> Result<bxum.Json<OkWarningsResponse>, elmo.core.ApiError> =>
             try {
             let (proj, _) = require_project_access(req.headers.clone(), authn, aux, store, id.value.clone(), "admin", now_ms())?
+            let deleted_id = proj.id.clone()
             if q.value.hard {
                 let pid = proj.id.clone()
                 let slug = proj.slug.clone()
@@ -3840,14 +4166,14 @@ pub fn routes(
                     idx.prod.remove(pid.clone())
                 }
                 aux.with { mut a => a.purge_project(pid.clone()) }
-                bxum.StatusCode.NoContent
+                bxum.Json { value: OkWarningsResponse { ok: true, id: deleted_id, warnings: [] } }
             } else {
                 let at = now_ms()
                 aux.with { mut a =>
                     a.deletedProjects.insert(proj.id.clone())
                     a.deletedAt.insert(proj.id.clone(), at)
                 }
-                bxum.StatusCode.NoContent
+                bxum.Json { value: OkWarningsResponse { ok: true, id: deleted_id, warnings: [] } }
             }
         } })
 
@@ -4052,14 +4378,23 @@ pub fn routes(
             }
         })
 
-        r.get2("/{id}/deployments", { (id: bxum.Path<str>, req: bxum.Request) -> Result<bxum.Json<Vec<elmo.db.DeploymentRecord>>, elmo.core.ApiError> =>
+        r.get2("/{id}/deployments", { (id: bxum.Path<str>, req: bxum.Request) -> Result<bxum.Json<DeploymentsListResponse>, elmo.core.ApiError> =>
             let _ = require_project_access(req.headers.clone(), authn, aux, store, id.value.clone(), "viewer", now_ms())?
             let found = store.with { mut s =>
                 let .Some(p) = s.find_project(id.value) else { return Option.None }
-                Option.Some(s.deployments.lookup(p.id) ?? [])
+                let raw = s.deployments.lookup(p.id) ?? []
+                let views: Vec<DeploymentView> = []
+                for d in raw {
+                    views.push(deployment_view(d.clone()))
+                }
+                Option.Some(DeploymentsListResponse {
+                    deployments: views,
+                    activeDeploymentId: p.activeDeploymentId.clone(),
+                    warnings: [],
+                })
             }
             match found {
-                .Some(list) => .Ok(bxum.Json { value: list }),
+                .Some(resp) => .Ok(bxum.Json { value: resp }),
                 .None => .Err(elmo.core.ApiError.new(.NotFound, "Project '${id.value}' was not found.")),
             }
         })
@@ -4126,7 +4461,7 @@ pub fn routes(
             .Ok(bxum.Json { value: canceled })
         })
 
-        r.post3("/{id}/rollback", { (id: bxum.Path<str>, body: bxum.Json<RollbackInput>, req: bxum.Request) -> Result<bxum.Json<elmo.db.ProjectRecord>, elmo.core.ApiError> =>
+        r.post3("/{id}/rollback", { (id: bxum.Path<str>, body: bxum.Json<RollbackInput>, req: bxum.Request) -> Result<bxum.Json<RollbackResponse>, elmo.core.ApiError> =>
             let _ = require_project_access(req.headers.clone(), authn, aux, store, id.value.clone(), "developer", now_ms())?
             let project_ref = id.value.clone()
             let target = body.value.deploymentId.clone()
@@ -4150,7 +4485,14 @@ pub fn routes(
                 } }
             }
             match updated {
-                .Ok(p) => .Ok(bxum.Json { value: p }),
+                .Ok(p) => .Ok(bxum.Json {
+                    value: RollbackResponse {
+                        ok: true,
+                        id: p.id.clone(),
+                        deploymentId: target,
+                        activeDeploymentId: p.activeDeploymentId.clone(),
+                    },
+                }),
                 .Err(e) => .Err(e),
             }
         })
@@ -4320,21 +4662,28 @@ pub fn routes(
         } })
 
         // 3d. Tenant Durable Object classes (`<project_id>_<Class>` on the edge).
-        r.get2("/{id}/durable-objects", { (id: bxum.Path<str>, req: bxum.Request) -> Result<bxum.Json<Vec<DoClassView>>, elmo.core.ApiError> =>
+        r.get2("/{id}/durable-objects", { (id: bxum.Path<str>, req: bxum.Request) -> Result<bxum.Json<DurableObjectsListResponse>, elmo.core.ApiError> =>
             let _ = require_project_access(req.headers.clone(), authn, aux, store, id.value.clone(), "viewer", now_ms())?
             try {
             let proj = need_project(store, id.value.clone())?
             let classes = store.with { mut s =>
                 let have = s.resources.lookup(proj.id.clone()) ?? []
-                let out: Vec<DoClassView> = []
+                let out: Vec<DoClassListView> = []
                 for r in have {
                     if r.kind == "do" {
-                        out.push(DoClassView { className: r.bindingName.clone(), binding: r.physicalId.clone(), status: "active" })
+                        out.push(DoClassListView {
+                            className: r.bindingName.clone(),
+                            binding: r.physicalId.clone(),
+                            status: "active",
+                            inUse: true,
+                            lastDeployedAt: .None,
+                            rollbackTargets: 0,
+                        })
                     }
                 }
                 out
             }
-            bxum.Json { value: classes }
+            bxum.Json { value: DurableObjectsListResponse { classes, limit: 100 } }
         } })
 
         r.get2("/{id}/durable-objects/{className}", { (p: bxum.Path<DoClassPath>, req: bxum.Request) -> Result<bxum.Json<DoClassView>, elmo.core.ApiError> =>
@@ -4434,7 +4783,7 @@ pub fn routes(
             }
         } })
 
-        r.delete2("/{id}/domains/{domainId}", { (p: bxum.Path<SiteDomainPath>, req: bxum.Request) -> Result<bxum.StatusCode, elmo.core.ApiError> =>
+        r.delete2("/{id}/domains/{domainId}", { (p: bxum.Path<SiteDomainPath>, req: bxum.Request) -> Result<bxum.Json<OkWarningsResponse>, elmo.core.ApiError> =>
             let _ = require_project_access(req.headers.clone(), authn, aux, store, p.value.id.clone(), "developer", now_ms())?
             try {
             let proj = need_project(store, p.value.id.clone())?
@@ -4443,7 +4792,7 @@ pub fn routes(
                 fail elmo.core.ApiError.new(.NotFound, "Domain '${p.value.domainId}' was not found.")
             }
             store.with { mut s => try { s.flush_domains(proj.id.clone())? } }?
-            bxum.StatusCode.NoContent
+            bxum.Json { value: OkWarningsResponse { ok: true, id: p.value.domainId.clone(), warnings: [] } }
         } })
 
         // 3f. Project secrets: AES-256-GCM sealed at rest, metadata-only listing,
@@ -4494,7 +4843,7 @@ pub fn routes(
             bxum.StatusCode.NoContent
         } })
 
-        r.delete2("/{id}/secrets/{name}", { (p: bxum.Path<SecretPath>, req: bxum.Request) -> Result<bxum.StatusCode, elmo.core.ApiError> =>
+        r.delete2("/{id}/secrets/{name}", { (p: bxum.Path<SecretPath>, req: bxum.Request) -> Result<bxum.Json<OkWarningsResponse>, elmo.core.ApiError> =>
             let (gate_proj, _) = require_project_access(req.headers.clone(), authn, aux, store, p.value.id.clone(), "developer", now_ms())?
             if enforce_authed(req.headers.clone(), authn, now_ms()).is_err() {
                 let .Some(plaintext) = bearer_token(req.headers.clone()) else {
@@ -4516,7 +4865,7 @@ pub fn routes(
                 fail elmo.core.ApiError.new(.NotFound, "Secret '${p.value.name}' was not found.")
             }
             store.with { mut s => try { s.flush_secrets(proj.id.clone(), now_ms())? } }?
-            bxum.StatusCode.NoContent
+            bxum.Json { value: OkWarningsResponse { ok: true, id: p.value.name.clone(), warnings: [] } }
         } })
 
         r.post3("/{id}/secrets/rotate", { (id: bxum.Path<str>, body: bxum.Json<SecretRotateInput>, req: bxum.Request) -> Result<bxum.Json<SecretRotateResponse>, elmo.core.ApiError> =>
@@ -4598,20 +4947,46 @@ pub fn routes(
         } })
 
         // 3g. Observability: runtime logs + request summaries ingested by `elmofire-tail`.
-        r.get3("/{id}/logs", { (id: bxum.Path<str>, q: bxum.Query<LogsQuery>, req: bxum.Request) -> Result<bxum.Json<elmo.tail.LogsResponse>, elmo.core.ApiError> =>
+        r.get3("/{id}/logs", { (id: bxum.Path<str>, q: bxum.Query<LogsQuery>, req: bxum.Request) -> Result<bxum.Json<VoidLogsResponse>, elmo.core.ApiError> =>
             let _ = require_project_access(req.headers.clone(), authn, aux, store, id.value.clone(), "viewer", now_ms())?
             try {
             let proj = need_project(store, id.value.clone())?
             let entries = store.with { mut s => s.logs_for(proj.id.clone(), q.value.level.clone(), q.value.limit) }
-            bxum.Json { value: elmo.tail.LogsResponse { logs: entries } }
+            let data: Vec<VoidLogEntryView> = []
+            for e in entries {
+                let lines: Vec<VoidLogLineView> = [VoidLogLineView { level: e.level.clone(), message: [e.message.clone()].to_vec() }].to_vec()
+                data.push(VoidLogEntryView {
+                    timestamp: e.timestampMs,
+                    method: "-",
+                    url: "-",
+                    status: e.outcome.clone(),
+                    outcome: e.outcome.clone(),
+                    logs: lines,
+                    exceptions: [],
+                })
+            }
+            bxum.Json { value: VoidLogsResponse { data, logs: entries } }
         } })
 
-        r.get3("/{id}/requests", { (id: bxum.Path<str>, q: bxum.Query<RequestsQuery>, req: bxum.Request) -> Result<bxum.Json<elmo.tail.RequestsResponse>, elmo.core.ApiError> =>
+        r.get3("/{id}/requests", { (id: bxum.Path<str>, q: bxum.Query<RequestsQuery>, req: bxum.Request) -> Result<bxum.Json<VoidRequestsResponse>, elmo.core.ApiError> =>
             let _ = require_project_access(req.headers.clone(), authn, aux, store, id.value.clone(), "viewer", now_ms())?
             try {
             let proj = need_project(store, id.value.clone())?
+            let host = "${proj.slug}.${platform.app_domain}"
             let entries = store.with { mut s => s.requests_for(proj.id.clone(), q.value.limit) }
-            bxum.Json { value: elmo.tail.RequestsResponse { requests: entries } }
+            let data: Vec<VoidRequestEntryView> = []
+            for e in entries {
+                data.push(VoidRequestEntryView {
+                    timestamp: epoch_ms_to_iso(e.timestampMs),
+                    method: e.method.clone(),
+                    status: "${e.status}",
+                    reqType: "fetch",
+                    durationMs: e.durationMs,
+                    host: host.clone(),
+                    path: e.path.clone(),
+                })
+            }
+            bxum.Json { value: VoidRequestsResponse { data, requests: entries } }
         } })
 
         // M4: GitHub connection for managed remote builds.
@@ -4656,56 +5031,34 @@ pub fn routes(
         })
 
         // M4: Remote builds queued from verified pushes (token scope `logs:read`).
-        r.get3("/{id}/builds", { (id: bxum.Path<str>, headers: bxum.HeaderMap, req: bxum.Request) -> Result<bxum.Json<Vec<elmo.builder.BuildJob>>, elmo.core.ApiError> =>
-            let _ = require_project_access(req.headers.clone(), authn, aux, store, id.value.clone(), "viewer", now_ms())?
-            let project_ref = id.value.clone()
-            let found = store.with { mut s => s.find_project(project_ref) }
-            let .Some(project) = found else {
-                return .Err(elmo.core.ApiError.new(.NotFound, "Project '${project_ref}' was not found."))
-            }
-            let ts = now_ms()
-            let .Some(plaintext) = bearer_token(headers) else {
-                return .Err(elmo.core.ApiError.new(.Unauthorized, "Missing Authorization: Bearer VOID_TOKEN."))
-            }
-            let gated = aux.with { mut a => try a.tokens.check_scope(plaintext, project.id, SCOPE_LOGS_READ, ts) }
-            match gated {
-                .Ok(_) => .Ok(bxum.Json { value: aux.with { mut a => a.builds.list_for_project(project.id) } }),
-                .Err(e) => .Err(e),
-            }
+        r.get2("/{id}/builds", { (id: bxum.Path<str>, req: bxum.Request) -> Result<bxum.Json<BuildsListResponse>, elmo.core.ApiError> =>
+            let (project, _) = require_project_access(req.headers.clone(), authn, aux, store, id.value.clone(), "viewer", now_ms())?
+            let builds = aux.with { mut a => a.builds.list_for_project(project.id) }
+            .Ok(bxum.Json { value: BuildsListResponse { builds } })
         })
 
-        r.get3("/{id}/builds/{buildId}", { (p: bxum.Path<BuildLogsPath>, headers: bxum.HeaderMap, req: bxum.Request) -> Result<bxum.Json<elmo.builder.BuildJob>, elmo.core.ApiError> =>
-            let _ = require_project_access(req.headers.clone(), authn, aux, store, p.value.id.clone(), "viewer", now_ms())?
-            let ts = now_ms()
-            let .Some(plaintext) = bearer_token(headers) else {
-                return .Err(elmo.core.ApiError.new(.Unauthorized, "Missing Authorization: Bearer VOID_TOKEN."))
-            }
+        r.get2("/{id}/builds/{buildId}", { (p: bxum.Path<BuildLogsPath>, req: bxum.Request) -> Result<bxum.Json<elmo.builder.BuildJob>, elmo.core.ApiError> =>
+            let (project, _) = require_project_access(req.headers.clone(), authn, aux, store, p.value.id.clone(), "viewer", now_ms())?
             let job = aux.with { mut a => a.builds.find(p.value.buildId) }
             let .Some(job) = job else {
                 return .Err(elmo.core.ApiError.new(.NotFound, "Build '${p.value.buildId}' was not found."))
             }
-            let gated = aux.with { mut a => try a.tokens.check_scope(plaintext, job.projectId, SCOPE_LOGS_READ, ts) }
-            match gated {
-                .Ok(_) => .Ok(bxum.Json { value: job }),
-                .Err(e) => .Err(e),
+            if job.projectId != project.id {
+                return .Err(elmo.core.ApiError.new(.NotFound, "Build '${p.value.buildId}' was not found."))
             }
+            .Ok(bxum.Json { value: job })
         })
 
-        r.get4("/{id}/builds/{buildId}/logs", { (p: bxum.Path<BuildLogsPath>, q: bxum.Query<BuildLogsQuery>, headers: bxum.HeaderMap, req: bxum.Request) -> Result<bxum.Json<Vec<elmo.builder.BuildLogChunk>>, elmo.core.ApiError> =>
-            let _ = require_project_access(req.headers.clone(), authn, aux, store, p.value.id.clone(), "viewer", now_ms())?
-            let ts = now_ms()
-            let .Some(plaintext) = bearer_token(headers) else {
-                return .Err(elmo.core.ApiError.new(.Unauthorized, "Missing Authorization: Bearer VOID_TOKEN."))
-            }
+        r.get3("/{id}/builds/{buildId}/logs", { (p: bxum.Path<BuildLogsPath>, q: bxum.Query<BuildLogsQuery>, req: bxum.Request) -> Result<bxum.Json<Vec<elmo.builder.BuildLogChunk>>, elmo.core.ApiError> =>
+            let (project, _) = require_project_access(req.headers.clone(), authn, aux, store, p.value.id.clone(), "viewer", now_ms())?
             let job = aux.with { mut a => a.builds.find(p.value.buildId) }
             let .Some(job) = job else {
                 return .Err(elmo.core.ApiError.new(.NotFound, "Build '${p.value.buildId}' was not found."))
             }
-            let gated = aux.with { mut a => try a.tokens.check_scope(plaintext, job.projectId, SCOPE_LOGS_READ, ts) }
-            match gated {
-                .Ok(_) => .Ok(bxum.Json { value: aux.with { mut a => a.builds.logs_since(job.id, (try std.num.parse_u64(q.value.since.trim())).ok() ?? 0) } }),
-                .Err(e) => .Err(e),
+            if job.projectId != project.id {
+                return .Err(elmo.core.ApiError.new(.NotFound, "Build '${p.value.buildId}' was not found."))
             }
+            .Ok(bxum.Json { value: aux.with { mut a => a.builds.logs_since(job.id, (try std.num.parse_u64(q.value.since.trim())).ok() ?? 0) } })
         })
 
         // Jailed-builder log handoff (called by the builder over the internal network).
@@ -4720,16 +5073,10 @@ pub fn routes(
 
         // M5: Scoped project tokens (`VOID_TOKEN`).
         r.post3("/{id}/tokens", { (id: bxum.Path<str>, body: bxum.Json<MintTokenInput>, req: bxum.Request) -> Result<(bxum.StatusCode, bxum.Json<TokenMintResponse>), elmo.core.ApiError> =>
-            let _ = require_project_access(req.headers.clone(), authn, aux, store, id.value.clone(), "admin", now_ms())?
-            let project_ref = id.value.clone()
-            let found = store.with { mut s => s.find_project(project_ref) }
-            let .Some(project) = found else {
-                return .Err(elmo.core.ApiError.new(.NotFound, "Project '${project_ref}' was not found."))
-            }
-            if body.value.name.trim().is_empty() {
-                return .Err(elmo.core.ApiError.new(.InvalidRequest, "Token name is required."))
-            }
-            for scope in body.value.scopes {
+            let (project, _) = require_project_access(req.headers.clone(), authn, aux, store, id.value.clone(), "admin", now_ms())?
+            let token_name = if body.value.name.trim().is_empty() { "ci-token" } else { body.value.name.trim() }
+            let scopes: Vec<str> = if body.value.scopes.is_empty() { [SCOPE_DEPLOY].to_vec() } else { body.value.scopes.clone() }
+            for scope in scopes {
                 if !is_known_scope(scope) {
                     return .Err(elmo.core.ApiError.new(.InvalidRequest, "Unknown scope '${scope}'."))
                 }
@@ -4742,7 +5089,7 @@ pub fn routes(
                 .Err(e) => return .Err(e),
             }
             let plaintext = "${elmo.auth.TOKEN_PREFIX}${elmo.auth.encode_challenge(token_bytes)}"
-            let token = aux.with { mut a => a.tokens.mint(token_id, project.id, body.value.name, plaintext, body.value.scopes.view_of(), expires_at, ts) }
+            let token = aux.with { mut a => a.tokens.mint(token_id, project.id.clone(), token_name, plaintext, scopes.view_of(), expires_at, ts) }
             sync_project_tokens(store, aux, project.id.clone())?
             .Ok((bxum.StatusCode.Created, bxum.Json {
                 value: TokenMintResponse {
@@ -4751,78 +5098,87 @@ pub fn routes(
                     name: token.name.clone(),
                     token: plaintext,
                     scopes: token.scopes.clone(),
-                    expiresAt: token.expiresAt.clone(),
+                    expiresAt: token_expires_iso(token.expiresAt, token.createdAt),
                 },
             }))
         })
 
-        r.get3("/{id}/tokens", { (id: bxum.Path<str>, headers: bxum.HeaderMap, req: bxum.Request) -> Result<bxum.Json<Vec<elmo.db.ProjectTokenMeta>>, elmo.core.ApiError> =>
-            let _ = require_project_access(req.headers.clone(), authn, aux, store, id.value.clone(), "admin", now_ms())?
-            let project_ref = id.value.clone()
-            let found = store.with { mut s => s.find_project(project_ref) }
-            let .Some(project) = found else {
-                return .Err(elmo.core.ApiError.new(.NotFound, "Project '${project_ref}' was not found."))
+        r.get2("/{id}/tokens", { (id: bxum.Path<str>, req: bxum.Request) -> Result<bxum.Json<Vec<ProjectTokenView>>, elmo.core.ApiError> =>
+            let (project, _) = require_project_access(req.headers.clone(), authn, aux, store, id.value.clone(), "admin", now_ms())?
+            let tokens = aux.with { mut a => a.tokens.tokens_for_project(project.id) }
+            let out: Vec<ProjectTokenView> = []
+            for t in tokens {
+                let revoked_iso: Option<str> = match t.revokedAt {
+                    .Some(ms) => .Some(epoch_ms_to_iso(ms)),
+                    .None => .None,
+                }
+                out.push(ProjectTokenView {
+                    id: t.id.clone(),
+                    projectId: t.projectId.clone(),
+                    name: t.name.clone(),
+                    scopes: t.scopes.clone(),
+                    createdAt: epoch_ms_to_iso(t.createdAt),
+                    expiresAt: token_expires_iso(t.expiresAt, t.createdAt),
+                    revokedAt: revoked_iso,
+                })
             }
-            let ts = now_ms()
-            let .Some(plaintext) = bearer_token(headers) else {
-                return .Err(elmo.core.ApiError.new(.Unauthorized, "Missing Authorization: Bearer VOID_TOKEN."))
-            }
-            let gated = aux.with { mut a => try a.tokens.check_scope(plaintext, project.id, SCOPE_ADMIN, ts) }
-            match gated {
-                .Ok(_) => .Ok(bxum.Json { value: aux.with { mut a => a.tokens.list_for_project(project.id) } }),
-                .Err(e) => .Err(e),
-            }
+            .Ok(bxum.Json { value: out })
         })
 
-        r.delete3("/{id}/tokens/{credentialId}", { (p: bxum.Path<TokenPath>, headers: bxum.HeaderMap, req: bxum.Request) -> Result<bxum.StatusCode, elmo.core.ApiError> =>
-            let _ = require_project_access(req.headers.clone(), authn, aux, store, p.value.id.clone(), "admin", now_ms())?
+        r.delete2("/{id}/tokens/{credentialId}", { (p: bxum.Path<TokenPath>, req: bxum.Request) -> Result<bxum.Json<OkWarningsResponse>, elmo.core.ApiError> =>
+            let (project, _) = require_project_access(req.headers.clone(), authn, aux, store, p.value.id.clone(), "admin", now_ms())?
             let ts = now_ms()
-            let .Some(plaintext) = bearer_token(headers) else {
-                return .Err(elmo.core.ApiError.new(.Unauthorized, "Missing Authorization: Bearer VOID_TOKEN."))
-            }
             let target = aux.with { mut a => a.tokens.tokens.lookup(p.value.credentialId) }
             let .Some(target) = target else {
                 return .Err(elmo.core.ApiError.new(.NotFound, "Token '${p.value.credentialId}' was not found."))
             }
-            let gated = aux.with { mut a => try a.tokens.check_scope(plaintext, target.projectId, SCOPE_ADMIN, ts) }
-            match gated {
-                .Ok(_) => {
-                    aux.with { mut a => a.tokens.revoke(target.id, ts) }
-                    sync_project_tokens(store, aux, target.projectId.clone())?
-                    .Ok(.NoContent)
-                },
-                .Err(e) => .Err(e),
+            if target.projectId != project.id {
+                return .Err(elmo.core.ApiError.new(.NotFound, "Token '${p.value.credentialId}' was not found."))
             }
+            aux.with { mut a => a.tokens.revoke(target.id.clone(), ts) }
+            sync_project_tokens(store, aux, target.projectId.clone())?
+            .Ok(bxum.Json { value: OkWarningsResponse { ok: true, id: target.id.clone(), warnings: [] } })
         })
 
-        r.post3("/{id}/tokens/{credentialId}/renew", { (p: bxum.Path<TokenPath>, headers: bxum.HeaderMap, req: bxum.Request) -> Result<bxum.Json<TokenRenewResponse>, elmo.core.ApiError> =>
-            let _ = require_project_access(req.headers.clone(), authn, aux, store, p.value.id.clone(), "admin", now_ms())?
+        r.post2("/{id}/tokens/{credentialId}/renew", { (p: bxum.Path<TokenPath>, req: bxum.Request) -> Result<bxum.Json<TokenRenewResponse>, elmo.core.ApiError> =>
+            let (project, _) = require_project_access(req.headers.clone(), authn, aux, store, p.value.id.clone(), "admin", now_ms())?
             let ts = now_ms()
-            let .Some(plaintext) = bearer_token(headers) else {
-                return .Err(elmo.core.ApiError.new(.Unauthorized, "Missing Authorization: Bearer VOID_TOKEN."))
-            }
             let target = aux.with { mut a => a.tokens.tokens.lookup(p.value.credentialId) }
             let .Some(target) = target else {
                 return .Err(elmo.core.ApiError.new(.NotFound, "Token '${p.value.credentialId}' was not found."))
             }
-            let gated = aux.with { mut a => try a.tokens.check_scope(plaintext, target.projectId, SCOPE_ADMIN, ts) }
-            match gated {
-                .Ok(_) => {
-                    let renewed = aux.with { mut a => a.tokens.renew(target.id, ts) }
-                    sync_project_tokens(store, aux, target.projectId.clone())?
-                    match renewed {
-                        .Some(token) => .Ok(bxum.Json { value: TokenRenewResponse { id: token.id.clone(), expiresAt: token.expiresAt ?? ts } }),
-                        .None => .Err(elmo.core.ApiError.new(.InvalidRequest, "Token cannot be renewed.")),
-                    }
-                },
-                .Err(e) => .Err(e),
+            if target.projectId != project.id {
+                return .Err(elmo.core.ApiError.new(.NotFound, "Token '${p.value.credentialId}' was not found."))
+            }
+            let renewed = aux.with { mut a => a.tokens.renew(target.id.clone(), ts) }
+            sync_project_tokens(store, aux, target.projectId.clone())?
+            match renewed {
+                .Some(token) => .Ok(bxum.Json { value: TokenRenewResponse { id: token.id.clone(), expiresAt: token_expires_iso(token.expiresAt, token.createdAt) } }),
+                .None => .Err(elmo.core.ApiError.new(.InvalidRequest, "Token cannot be renewed.")),
             }
         })
 
         // M5: Project members and team invitations (RBAC).
-        r.get2("/{id}/members", { (id: bxum.Path<str>, req: bxum.Request) -> Result<bxum.Json<Vec<ProjectMember>>, elmo.core.ApiError> =>
+        r.get2("/{id}/members", { (id: bxum.Path<str>, req: bxum.Request) -> Result<bxum.Json<MembersListResponse>, elmo.core.ApiError> =>
             let (proj, _) = require_project_access(req.headers.clone(), authn, aux, store, id.value.clone(), "viewer", now_ms())?
-            .Ok(bxum.Json { value: aux.with { mut a => a.members.list_members(proj.id) } })
+            let raw = aux.with { mut a => a.members.list_members(proj.id) }
+            let members: Vec<MemberView> = []
+            for m in raw {
+                let login = authn.with { mut a =>
+                    match a.lookup_user(m.userId.clone()) {
+                        .Some(u) => if u.email.is_empty() { u.id.clone() } else { u.email.clone() },
+                        .None => m.userId.clone(),
+                    }
+                }
+                members.push(MemberView {
+                    user: MemberUserView { id: m.userId.clone(), login },
+                    projectId: m.projectId.clone(),
+                    userId: m.userId.clone(),
+                    role: m.role.clone(),
+                    createdAt: m.createdAt,
+                })
+            }
+            .Ok(bxum.Json { value: MembersListResponse { members, warnings: [] } })
         })
 
         r.post3("/{id}/members", { (id: bxum.Path<str>, body: bxum.Json<MemberInput>, req: bxum.Request) -> Result<bxum.Json<ProjectMember>, elmo.core.ApiError> =>
@@ -4871,9 +5227,22 @@ pub fn routes(
             }
         })
 
-        r.get2("/{id}/invitations", { (id: bxum.Path<str>, req: bxum.Request) -> Result<bxum.Json<Vec<ProjectInvitation>>, elmo.core.ApiError> =>
+        r.get2("/{id}/invitations", { (id: bxum.Path<str>, req: bxum.Request) -> Result<bxum.Json<InvitationsListResponse>, elmo.core.ApiError> =>
             let (proj, _) = require_project_access(req.headers.clone(), authn, aux, store, id.value.clone(), "viewer", now_ms())?
-            .Ok(bxum.Json { value: aux.with { mut a => a.members.list_invitations(proj.id) } })
+            let raw = aux.with { mut a => a.members.list_invitations(proj.id.clone()) }
+            let invitations: Vec<InvitationView> = []
+            for inv in raw {
+                invitations.push(InvitationView {
+                    id: inv.id.clone(),
+                    projectId: inv.projectId.clone(),
+                    target_email: inv.email.clone(),
+                    role: inv.role.clone(),
+                    status: inv.status.clone(),
+                    expires_at: epoch_ms_to_iso(inv.expiresAt),
+                    project: .Some(InvitationProjectView { slug: proj.slug.clone() }),
+                })
+            }
+            .Ok(bxum.Json { value: InvitationsListResponse { invitations } })
         })
 
         r.post3("/{id}/invitations", { (id: bxum.Path<str>, body: bxum.Json<InviteInput>, req: bxum.Request) -> Result<(bxum.StatusCode, bxum.Json<ProjectInvitation>), elmo.core.ApiError> =>
@@ -4946,21 +5315,46 @@ pub fn routes(
         })
 
         // M5: Zero-trust project gates.
-        r.get2("/{id}/zero-trust", { (id: bxum.Path<str>, req: bxum.Request) -> Result<bxum.Json<ZeroTrustPolicy>, elmo.core.ApiError> =>
-            let _ = require_project_access(req.headers.clone(), authn, aux, store, id.value.clone(), "viewer", now_ms())?
-            let policy = aux.with { mut a => a.zeroTrust.lookup(id.value) } ?? ZeroTrustPolicy {}
-            .Ok(bxum.Json { value: policy })
+        r.get2("/{id}/zero-trust", { (id: bxum.Path<str>, req: bxum.Request) -> Result<bxum.Json<ZeroTrustStatusResponse>, elmo.core.ApiError> =>
+            let (proj, _) = require_project_access(req.headers.clone(), authn, aux, store, id.value.clone(), "viewer", now_ms())?
+            let policy = aux.with { mut a => a.zeroTrust.lookup(proj.id.clone()) } ?? ZeroTrustPolicy {}
+            .Ok(bxum.Json { value: zero_trust_status(policy) })
         })
 
-        r.put3("/{id}/zero-trust", { (id: bxum.Path<str>, body: bxum.Json<ZeroTrustPolicy>, req: bxum.Request) -> Result<bxum.Json<ZeroTrustPolicy>, elmo.core.ApiError> =>
-            let _ = require_project_access(req.headers.clone(), authn, aux, store, id.value.clone(), "admin", now_ms())?
-            let mode = body.value.mode.clone()
+        r.put3("/{id}/zero-trust", { (id: bxum.Path<str>, body: bxum.Json<std.json.Value>, req: bxum.Request) -> Result<bxum.Json<ZeroTrustStatusResponse>, elmo.core.ApiError> =>
+            let (proj, _) = require_project_access(req.headers.clone(), authn, aux, store, id.value.clone(), "admin", now_ms())?
+            let raw_mode = match body.value.get_view("mode") {
+                .Some(v) => v.as_str() ?? "",
+                .None => "",
+            }
+            let mode = if !raw_mode.is_empty() {
+                raw_mode
+            } else {
+                match body.value.get_view("protected") {
+                    .Some(v) => if v.as_bool() ?? false { "authenticated" } else { "open" },
+                    .None => "open",
+                }
+            }
             if mode != "open" && mode != "authenticated" && mode != "oidc" {
                 return .Err(elmo.core.ApiError.new(.InvalidRequest, "Unknown zero-trust mode '${mode}'."))
             }
-            let policy = ZeroTrustPolicy { mode: mode.clone(), allowedEmails: body.value.allowedEmails.clone() }
-            aux.with { mut a => a.zeroTrust.insert(id.value.clone(), policy.clone()) }
-            .Ok(bxum.Json { value: policy })
+            let allowed: Vec<str> = []
+            match body.value.get_view("allowedEmails") {
+                .Some(v) => match v {
+                    .List { items } => {
+                        for i in 0..items.len() {
+                            if items[i].as_str() is .Some(em) {
+                                allowed.push(em.clone())
+                            }
+                        }
+                    },
+                    _ => {},
+                },
+                .None => {},
+            }
+            let policy = ZeroTrustPolicy { mode: mode.clone(), allowedEmails: allowed }
+            aux.with { mut a => a.zeroTrust.insert(proj.id.clone(), policy.clone()) }
+            .Ok(bxum.Json { value: zero_trust_status(policy) })
         })
 
         r.post2("/{id}/zero-trust/reconcile", { (id: bxum.Path<str>, req: bxum.Request) -> Result<bxum.Json<ZeroTrustReconcile>, elmo.core.ApiError> =>
@@ -5150,9 +5544,29 @@ pub fn routes(
     })
 
     // M4: Pending invitations for the authenticated user (by verified email).
-    r.get2("/me/project-invitations", { (q: bxum.Query<InvitationsQuery>, req: bxum.Request) -> Result<bxum.Json<Vec<ProjectInvitation>>, elmo.core.ApiError> =>
-        let _ = enforce_authed(req.headers, authn, now_ms())?
-        .Ok(bxum.Json { value: aux.with { mut a => a.members.invitations_for_email(q.value.email) } })
+    r.get2("/me/project-invitations", { (q: bxum.Query<InvitationsQuery>, req: bxum.Request) -> Result<bxum.Json<InvitationsListResponse>, elmo.core.ApiError> =>
+        let user = enforce_authed(req.headers, authn, now_ms())?
+        let email = if q.value.email.trim().is_empty() { user.email.clone() } else { q.value.email.clone() }
+        let raw = aux.with { mut a => a.members.invitations_for_email(email) }
+        let invitations: Vec<InvitationView> = []
+        for inv in raw {
+            let slug = store.with { mut s =>
+                match s.find_project(inv.projectId.clone()) {
+                    .Some(p) => p.slug.clone(),
+                    .None => inv.projectId.clone(),
+                }
+            }
+            invitations.push(InvitationView {
+                id: inv.id.clone(),
+                projectId: inv.projectId.clone(),
+                target_email: inv.email.clone(),
+                role: inv.role.clone(),
+                status: inv.status.clone(),
+                expires_at: epoch_ms_to_iso(inv.expiresAt),
+                project: .Some(InvitationProjectView { slug }),
+            })
+        }
+        .Ok(bxum.Json { value: InvitationsListResponse { invitations } })
     })
 
     // M5: Invitation accept/decline for invited users. Both require an
