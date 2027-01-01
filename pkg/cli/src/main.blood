@@ -153,6 +153,35 @@ priv fn serve_static_deployment(
     .Some(res)
 }
 
+priv fn find_verified_custom_domain(
+    store: view std.sync.Mutex<elmo.db.Repository>,
+    host: str,
+) -> Option<(elmo.db.ProjectRecord, Option<elmo.db.DeploymentRecord>)> {
+    store.with { mut s =>
+        for pid in s.domains.keys_view() {
+            let doms = s.domains.lookup(pid.clone()) ?? []
+            for d in doms {
+                if d.status == "verified" && elmo.edge.normalize_host(d.hostname.clone()) == host {
+                    let .Some(proj) = s.projects.lookup(pid.clone()) else { continue }
+                    let dep_found: Option<elmo.db.DeploymentRecord> = match proj.activeDeploymentId.clone() {
+                        .Some(id) => {
+                            let list = s.deployments.lookup(proj.id.clone()) ?? []
+                            let hit: Option<elmo.db.DeploymentRecord> = .None
+                            for dep in list {
+                                if dep.id == id { hit = .Some(dep.clone()) }
+                            }
+                            hit
+                        },
+                        .None => .None,
+                    }
+                    return Option.Some((proj, dep_found))
+                }
+            }
+        }
+        Option.None<(elmo.db.ProjectRecord, Option<elmo.db.DeploymentRecord>)>
+    }
+}
+
 priv fn tenant_host_guard(
     mut req: bxum.Request,
     api_url: str,
@@ -160,7 +189,9 @@ priv fn tenant_host_guard(
     store: view std.sync.Mutex<elmo.db.Repository>,
     artifact_idx: view std.sync.Mutex<elmo.artifacts.ArtifactIndex>,
     blade_rt: view std.sync.Mutex<BladeRuntime>,
-) -> Result<(), bxum.Response> needs { std.sys.Fs, std.sys.Process } {
+    aux: view std.sync.Mutex<elmo.api.ControlAux>,
+    authn: view std.sync.Mutex<elmo.auth.AuthStore>,
+) -> Result<(), bxum.Response> needs { std.sys.Clock, std.sys.Fs, std.sys.Process } {
     // Strip internal WS relay headers so clients can never spoof a loopback blade port.
     let _ = req.headers.remove("x-elmo-ws-port")
     let _ = req.headers.remove("x-elmo-ws-host")
@@ -172,53 +203,89 @@ priv fn tenant_host_guard(
     let norm = elmo.edge.normalize_host(raw_host.clone())
     let base = elmo.edge.normalize_host(app_domain.clone())
     let api_host = host_of_url(api_url)
-    if norm == api_host || norm == base || !norm.ends_with(".${base}") {
+    if norm == api_host || norm == base {
         return .Ok(())
     }
     let req_path = req.uri.path.clone()
-    let (slug, preview_dep) = match elmo.edge.classify_host(raw_host.clone(), app_domain) {
-        .Some(.Production { slug }) => (slug, Option.None<str>),
-        .Some(.Preview { deployment_id, slug }) => (slug, Option.Some(deployment_id)),
-        _ => {
-            let body = std.json.encode(elmo.core.ErrorBody {
-                error: "not_found",
-                message: "No deployment matched host '${norm}'.",
-            })
-            let res = bxum.Response.of(std.bytes.of_str(body), "application/json")
-            res.status = .NotFound
-            return .Err(res)
-        },
-    }
-    if elmo.core.is_reserved_slug(slug.clone()) {
-        let body = std.json.encode(elmo.core.ErrorBody {
-            error: "not_found",
-            message: "Hostname '${norm}' is reserved for system use.",
-        })
-        let res = bxum.Response.of(std.bytes.of_str(body), "application/json")
-        res.status = .NotFound
-        return .Err(res)
-    }
-    let resolved = store.with { mut s =>
-        let .Some(proj) = s.find_project(slug.clone()) else { return Option.None<(elmo.db.ProjectRecord, Option<elmo.db.DeploymentRecord>)> }
-        let target_id = match preview_dep {
-            .Some(id) => Option.Some(id),
-            .None => proj.activeDeploymentId.clone(),
+    let custom_hit: Option<(elmo.db.ProjectRecord, Option<elmo.db.DeploymentRecord>)> = if !norm.ends_with(".${base}") {
+        match find_verified_custom_domain(store, norm.clone()) {
+            .Some(pair) => Option.Some(pair),
+            .None => return .Ok(()),
         }
-        let dep_found: Option<elmo.db.DeploymentRecord> = match target_id {
-            .Some(id) => {
-                let list = s.deployments.lookup(proj.id.clone()) ?? []
-                let hit: Option<elmo.db.DeploymentRecord> = .None
-                for d in list {
-                    if d.id == id { hit = .Some(d.clone()) }
+    } else {
+        Option.None<(elmo.db.ProjectRecord, Option<elmo.db.DeploymentRecord>)>
+    }
+    let resolved = match custom_hit {
+        .Some(pair) => Option.Some(pair),
+        .None => {
+            let (slug, preview_dep) = match elmo.edge.classify_host(raw_host.clone(), app_domain) {
+                .Some(.Production { slug }) => (slug, Option.None<str>),
+                .Some(.Preview { deployment_id, slug }) => (slug, Option.Some(deployment_id)),
+                _ => {
+                    let body = std.json.encode(elmo.core.ErrorBody {
+                        error: "not_found",
+                        message: "No deployment matched host '${norm}'.",
+                    })
+                    let res = bxum.Response.of(std.bytes.of_str(body), "application/json")
+                    res.status = .NotFound
+                    return .Err(res)
+                },
+            }
+            if elmo.core.is_reserved_slug(slug.clone()) {
+                let body = std.json.encode(elmo.core.ErrorBody {
+                    error: "not_found",
+                    message: "Hostname '${norm}' is reserved for system use.",
+                })
+                let res = bxum.Response.of(std.bytes.of_str(body), "application/json")
+                res.status = .NotFound
+                return .Err(res)
+            }
+            store.with { mut s =>
+                let .Some(proj) = s.find_project(slug.clone()) else { return Option.None<(elmo.db.ProjectRecord, Option<elmo.db.DeploymentRecord>)> }
+                let target_id = match preview_dep {
+                    .Some(id) => Option.Some(id),
+                    .None => proj.activeDeploymentId.clone(),
                 }
-                hit
-            },
-            .None => .None,
-        }
-        Option.Some((proj, dep_found))
+                let dep_found: Option<elmo.db.DeploymentRecord> = match target_id {
+                    .Some(id) => {
+                        let list = s.deployments.lookup(proj.id.clone()) ?? []
+                        let hit: Option<elmo.db.DeploymentRecord> = .None
+                        for d in list {
+                            if d.id == id { hit = .Some(d.clone()) }
+                        }
+                        hit
+                    },
+                    .None => .None,
+                }
+                Option.Some((proj, dep_found))
+            }
+        },
     }
     match resolved {
         .Some((proj, .Some(dep))) => {
+            // Zero Trust gate enforced before static assets, Blade proxy, or WS upgrades.
+            let zt_policy = aux.with { mut a => a.zero_trust_policy(proj.id.clone()) }
+            if zt_policy.mode == "authenticated" || zt_policy.mode == "oidc" {
+                let now = std.num.max(std.sys.Clock.wall().ns, 0).to_u64() / 1_000_000
+                let caller = elmo.api.caller_user_from_headers(req.headers.clone(), authn, now)
+                if elmo.api.check_zero_trust_user(zt_policy, caller.clone()) is .Err(err) {
+                    let accept = req.headers.get("accept") ?? ""
+                    if caller is .None && accept.contains("text/html") && req.method.as_str() == "GET" {
+                        let login_url = "${api_url}/auth/login"
+                        let res = bxum.Response.of(std.bytes.of_str("Redirecting to ${login_url}"), "text/plain; charset=utf-8")
+                        res.status = .Found
+                        res.headers.insert("location", login_url)
+                        return .Err(res)
+                    }
+                    let body = std.json.encode(elmo.core.ErrorBody {
+                        error: err.code.as_str(),
+                        message: err.message,
+                    })
+                    let res = bxum.Response.of(std.bytes.of_str(body), "application/json")
+                    res.status = err.code.status()
+                    return .Err(res)
+                }
+            }
             if serve_static_deployment(proj.id.clone(), dep.clone(), req_path, artifact_idx) is .Some(asset_res) {
                 return .Err(asset_res)
             }
@@ -431,12 +498,209 @@ priv fn run_containers_cli(args: [str], api_url: str) needs { std.sys.Env, std.s
     }
 }
 
+priv fn check_dcv_http_native(hostname: str, token: str) -> Result<bool, str> needs { std.sys.Process } {
+    let url = elmo.edge.dcv_url(hostname.clone(), token.clone())
+    // No `-L` (no redirect SSRF), strict http proto, 5s timeout, 4 KiB cap.
+    let cmd = std.sys.argv_command([
+        "curl", "-fsS", "--proto", "=http", "--max-time", "5", "--max-filesize", "4096", "--", url,
+    ])
+    cmd.stdout = .Capture
+    cmd.stderr = .Capture
+    cmd.timeout_ns = 7_000_000_000
+    try {
+        let out = std.sys.Process.run(cmd)?
+        if out.status != (.Code { code: 0 }) {
+            return .Err("Challenge URL fetch failed.")
+        }
+        .Ok(elmo.edge.check_dcv_body(token, out.stdout))
+    } catch {
+        _ => .Err("Challenge URL fetch failed."),
+    }
+}
+
+priv fn check_dcv_txt_native(hostname: str, token: str) -> bool needs { std.sys.Process } {
+    let txt_name = elmo.edge.dcv_txt_name(hostname)
+    let want = elmo.edge.dcv_txt_value(token)
+    let cmd = std.sys.argv_command(["dig", "+short", "+time=3", "+tries=1", "TXT", "--", txt_name])
+    cmd.stdout = .Capture
+    cmd.stderr = .Capture
+    cmd.timeout_ns = 5_000_000_000
+    try {
+        let out = std.sys.Process.run(cmd)?
+        if out.status != (.Code { code: 0 }) { return false }
+        out.stdout.contains(want)
+    } catch {
+        _ => false,
+    }
+}
+
+priv fn native_verify_domain_routes(
+    mut r: bxum.Router,
+    platform: elmo.core.PlatformConfig,
+    store: std.sync.Mutex<elmo.db.Repository>,
+    authn: view std.sync.Mutex<elmo.auth.AuthStore>,
+    aux: view std.sync.Mutex<elmo.api.ControlAux>,
+) needs { elmo.db.Persister, std.sys.Clock, std.sys.Process } {
+    r.post2("/projects/{id}/domains/{domainId}/verify", { (p: bxum.Path<elmo.api.SiteDomainPath>, req: bxum.Request) -> Result<bxum.Json<elmo.api.SiteDomainVerifyResponse>, elmo.core.ApiError> => try {
+        let now = std.num.max(std.sys.Clock.wall().ns, 0).to_u64() / 1_000_000
+        let _ = elmo.api.require_project_access(req.headers.clone(), authn, aux, store, p.value.id.clone(), "developer", now)?
+        let found: Option<(str, elmo.db.DomainRecord)> = store.with { mut s =>
+            let .Some(proj) = s.find_project(p.value.id.clone()) else { return Option.None<(str, elmo.db.DomainRecord)> }
+            match s.find_domain(proj.id.clone(), p.value.domainId.clone()) {
+                .Some(d) => Option.Some((proj.id.clone(), d)),
+                .None => Option.None<(str, elmo.db.DomainRecord)>,
+            }
+        }
+        let .Some((pid, dom)) = found else {
+            fail elmo.core.ApiError.new(.NotFound, "Domain '${p.value.domainId}' was not found.")
+        }
+        if !elmo.api.dcv_fetch_ok(dom.hostname.clone(), platform.app_domain.clone()) {
+            fail elmo.core.ApiError.new(.InvalidRequest, "Domain '${dom.hostname}' is not eligible for DCV verification.")
+        }
+        if dom.status == "verified" {
+            return .Ok(bxum.Json {
+                value: elmo.api.SiteDomainVerifyResponse {
+                    domainId: dom.id.clone(),
+                    hostname: dom.hostname.clone(),
+                    status: "verified",
+                    checkedAt: now,
+                    detail: "Domain is already verified.",
+                },
+            })
+        }
+        let dcv_ok = aux.with { mut a => a.dcv_attempt_ok(dom.id.clone(), now) }
+        if !dcv_ok {
+            fail elmo.core.ApiError.busy("Domain verification was attempted recently; retry shortly.", 30)
+        }
+        let http_ok = match check_dcv_http_native(dom.hostname.clone(), dom.dcvToken.clone()) {
+            .Ok(matched) => matched,
+            .Err(_) => false,
+        }
+        let verified_via = if http_ok {
+            "HTTP DCV succeeded."
+        } else if check_dcv_txt_native(dom.hostname.clone(), dom.dcvToken.clone()) {
+            "DNS TXT DCV succeeded."
+        } else {
+            return .Ok(bxum.Json {
+                value: elmo.api.SiteDomainVerifyResponse {
+                    domainId: dom.id.clone(),
+                    hostname: dom.hostname.clone(),
+                    status: "pending_verification",
+                    checkedAt: now,
+                    detail: "Neither HTTP challenge URL nor DNS TXT record matched the DCV token.",
+                },
+            })
+        }
+        let _ = store.with { mut s => s.mark_domain_verified(pid.clone(), dom.id.clone(), now) }
+        store.with { mut s => try { s.flush_domains(pid.clone())? } }?
+        bxum.Json {
+            value: elmo.api.SiteDomainVerifyResponse {
+                domainId: dom.id.clone(),
+                hostname: dom.hostname.clone(),
+                status: "verified",
+                checkedAt: now,
+                detail: verified_via,
+            },
+        }
+    } })
+}
+
+priv fn run_gc_cli(data_dir: str, db_path: str, dry_run: bool) needs { std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    let mode_flag = if dry_run { "1" } else { "0" }
+    let script = r#"
+import json, os, shutil, sqlite3, sys
+data_dir, db_path, dry = sys.argv[1], sys.argv[2], sys.argv[3] == "1"
+artifacts_dir = os.path.join(data_dir, "artifacts")
+referenced = set()
+if os.path.exists(db_path):
+    con = sqlite3.connect(db_path)
+    try:
+        for (wsha, manifest) in con.execute("SELECT worker_sha256, asset_manifest_json FROM deployments"):
+            if wsha:
+                referenced.add(wsha.strip())
+            if manifest:
+                try:
+                    items = json.loads(manifest)
+                    if isinstance(items, list):
+                        for item in items:
+                            if isinstance(item, dict) and item.get("sha256"):
+                                referenced.add(str(item["sha256"]).strip())
+                except Exception:
+                    pass
+    finally:
+        con.close()
+if os.path.isdir(artifacts_dir):
+    for name in os.listdir(artifacts_dir):
+        if name.startswith("release__") and name.endswith(".json"):
+            try:
+                with open(os.path.join(artifacts_dir, name), "r") as f:
+                    pack = json.load(f)
+                if pack.get("workerSha256"):
+                    referenced.add(str(pack["workerSha256"]).strip())
+                for m in pack.get("modules", []) or []:
+                    if isinstance(m, dict) and m.get("sha256"):
+                        referenced.add(str(m["sha256"]).strip())
+                for a in pack.get("assets", []) or []:
+                    if isinstance(a, dict) and a.get("sha256"):
+                        referenced.add(str(a["sha256"]).strip())
+            except Exception:
+                pass
+removed = 0
+reclaimed = 0
+kept = 0
+if os.path.isdir(artifacts_dir):
+    for name in sorted(os.listdir(artifacts_dir)):
+        if name.startswith("release__") or name.startswith("prod__") or "__" not in name:
+            continue
+        _, sha = name.split("__", 1)
+        if len(sha) != 64:
+            continue
+        full = os.path.join(artifacts_dir, name)
+        if not os.path.isfile(full):
+            continue
+        if sha in referenced:
+            kept += 1
+        else:
+            sz = os.path.getsize(full)
+            if not dry:
+                os.remove(full)
+            removed += 1
+            reclaimed += sz
+builds_dir = os.path.join(data_dir, "builds")
+stale_builds = 0
+if os.path.isdir(builds_dir):
+    for entry in os.listdir(builds_dir):
+        p = os.path.join(builds_dir, entry)
+        if os.path.isdir(p):
+            stale_builds += 1
+            if not dry:
+                shutil.rmtree(p, ignore_errors=True)
+action = "would remove" if dry else "removed"
+print(json.dumps({"dryRun": dry, "keptBlobs": kept, "removedBlobs": removed, "reclaimedBytes": reclaimed, "staleBuildDirs": stale_builds, "action": action}))
+"#
+    let cmd = std.sys.argv_command(["python3", "-c", script, data_dir.clone(), db_path.clone(), mode_flag])
+    cmd.stdout = .Capture
+    cmd.stderr = .Capture
+    cmd.timeout_ns = 30_000_000_000
+    try {
+        let out = std.sys.Process.run(cmd)?
+        if out.status == (.Code { code: 0 }) {
+            std.sys.Stdio.write_out("${out.stdout}\n")?
+        } else {
+            std.sys.Stdio.eprintln("elmo gc failed: ${out.stderr}")
+        }
+    } catch {
+        _ => std.sys.Stdio.eprintln("elmo gc failed"),
+    }
+}
+
 priv fn print_usage() needs { std.sys.Stdio } fails { std.sys.IoError } {
     std.sys.Stdio.write_out("Elmofire v${elmo.core.PLATFORM_VERSION} — self-hosted Void-compatible PaaS\n")?
     std.sys.Stdio.write_out("\nUsage:\n")?
     std.sys.Stdio.write_out("  elmo serve       Start the local control plane and tenant proxy (default)\n")?
     std.sys.Stdio.write_out("  elmo info        Print the Void Platform discovery document (JSON)\n")?
     std.sys.Stdio.write_out("  elmo doctor      Check runtime dependencies and required secret configuration\n")?
+    std.sys.Stdio.write_out("  elmo gc          Remove unreferenced artifact blobs and stale build dirs (--dry-run)\n")?
     std.sys.Stdio.write_out("  elmo containers  Manage Firecracker container images & logs (status|list|push|delete|logs)\n")?
     std.sys.Stdio.write_out("  elmo version     Print the Elmofire version\n")?
     std.sys.Stdio.write_out("  elmo help        Show this help message\n")?
@@ -524,6 +788,12 @@ pub fn main() needs { bxum.server.Peers, std.sys.Clock } fails { bxum.server.Ser
             std.sys.Stdio.write_out("  ELMO_INVITE_ONLY:         $invite_only\n")?
             std.sys.Stdio.write_out("  ELMO_SECRET_KEY:          $has_seal_key\n")?
             std.sys.Stdio.write_out("  CF email sending token:   $has_cf_mail\n")?
+            return
+        }
+
+        if cmd == "gc" {
+            let dry_run = args.len() >= 2 && (args[1] == "--dry-run" || args[1] == "-n")
+            run_gc_cli(data_dir, db_path, dry_run)?
             return
         }
 
@@ -700,12 +970,13 @@ pub fn main() needs { bxum.server.Peers, std.sys.Clock } fails { bxum.server.Ser
         // Project migrations execute for real here: `ProjectDbSqlite` runs
         // each migration against `<data_dir>/<physical_id>.sqlite`
         // transactionally (SPEC §7.5).
-        provide { elmo.db.PersistSqlite(db_path), elmo.db.ProjectDbSqlite(data_dir), elmo.artifacts.FsBlobStore(artifacts_dir) } {
+        let build_data_dir = data_dir.clone()
+        provide { elmo.db.PersistSqlite(db_path), elmo.db.ProjectDbSqlite(data_dir), elmo.artifacts.FsBlobStore(artifacts_dir), elmo.api.NoBuildTrigger } {
             std.sys.Stdio.write_out("Elmofire v${elmo.core.PLATFORM_VERSION} listening on http://127.0.0.1:$port (VOID_API_URL=${platform.api_url})\n")?
             if use_cf_email {
                 provide { CloudflareEmailSender(cf_account, cf_email_token, email_from, mail_dir) } {
                     bxum.server.serve(port, { mut r =>
-                        r.map_request({ mut req => tenant_host_guard(mut req, platform.api_url.clone(), platform.app_domain.clone(), store, artifact_idx, blade_rt) }) { mut r =>
+                        r.map_request({ mut req => tenant_host_guard(mut req, platform.api_url.clone(), platform.app_domain.clone(), store, artifact_idx, blade_rt, aux, authn) }) { mut r =>
                             r.map_response({ mut res =>
                                 res.headers.insert("x-content-type-options", "nosniff")
                                 res.headers.insert("referrer-policy", "strict-origin-when-cross-origin")
@@ -731,6 +1002,8 @@ pub fn main() needs { bxum.server.Peers, std.sys.Clock } fails { bxum.server.Ser
                                 bxum.Router.respond(mut r, bxum.MethodFilter.GET, "/_emdash/{*rest}", { (req: bxum.Request, mut out: bxum.Wire) -> () => relay_websocket_to_blade(req, mut out) })
                                 bxum.Router.respond(mut r, bxum.MethodFilter.GET, "/ws", { (req: bxum.Request, mut out: bxum.Wire) -> () => relay_websocket_to_blade(req, mut out) })
                                 elmo.api.routes(mut r, platform, inertia_cfg, store, artifact_idx, auth_cfg, aux, authn)
+                                native_verify_domain_routes(mut r, platform.clone(), store, authn, aux)
+                                native_build_routes(mut r, build_data_dir.clone(), platform.app_domain.clone(), store, artifact_idx, authn, aux)
                                 elmo.api.container_routes(mut r, ct_runtime_dir.clone(), ct_status.clone(), store, authn, aux)
                             }
                         }
@@ -739,7 +1012,7 @@ pub fn main() needs { bxum.server.Peers, std.sys.Clock } fails { bxum.server.Ser
             } else {
                 provide { elmo.api.LogOtpSender } {
                     bxum.server.serve(port, { mut r =>
-                        r.map_request({ mut req => tenant_host_guard(mut req, platform.api_url.clone(), platform.app_domain.clone(), store, artifact_idx, blade_rt) }) { mut r =>
+                        r.map_request({ mut req => tenant_host_guard(mut req, platform.api_url.clone(), platform.app_domain.clone(), store, artifact_idx, blade_rt, aux, authn) }) { mut r =>
                             r.map_response({ mut res =>
                                 res.headers.insert("x-content-type-options", "nosniff")
                                 res.headers.insert("referrer-policy", "strict-origin-when-cross-origin")
@@ -765,6 +1038,8 @@ pub fn main() needs { bxum.server.Peers, std.sys.Clock } fails { bxum.server.Ser
                                 bxum.Router.respond(mut r, bxum.MethodFilter.GET, "/_emdash/{*rest}", { (req: bxum.Request, mut out: bxum.Wire) -> () => relay_websocket_to_blade(req, mut out) })
                                 bxum.Router.respond(mut r, bxum.MethodFilter.GET, "/ws", { (req: bxum.Request, mut out: bxum.Wire) -> () => relay_websocket_to_blade(req, mut out) })
                                 elmo.api.routes(mut r, platform, inertia_cfg, store, artifact_idx, auth_cfg, aux, authn)
+                                native_verify_domain_routes(mut r, platform.clone(), store, authn, aux)
+                                native_build_routes(mut r, build_data_dir.clone(), platform.app_domain.clone(), store, artifact_idx, authn, aux)
                                 elmo.api.container_routes(mut r, ct_runtime_dir.clone(), ct_status.clone(), store, authn, aux)
                             }
                         }

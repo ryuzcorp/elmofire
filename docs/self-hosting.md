@@ -41,6 +41,12 @@ Run `elmo doctor` on your host to check all runtime dependencies, file permissio
 elmo doctor
 ```
 
+## Operations
+
+- **Fast production deploys:** `./scripts/deploy-prod.sh` downloads the latest signed GitHub release tarball (or use `--local` to build on your workstation), atomically replaces `bin/elmo` and `ui/dist/client`, restarts `elmo`, and probes health.
+- **Artifact garbage collection:** Run `elmo gc --dry-run` (or `elmo gc`) to reclaim unreferenced blobs and stale remote build directories.
+- **Encrypted off-box backups:** `scripts/backup-db.sh` supports optional off-box sync via `ELMO_BACKUP_REMOTE` (`r2:bucket` with `rclone` or `s3://bucket/prefix` with AWS CLI) and client-side encryption via `ELMO_BACKUP_AGE_RECIPIENT` (`age`).
+
 ## Headless PaaS usage
 
 Because Elmofire exposes a complete, documented Void-compatible HTTP API, you can also run it purely as a headless backend and build your own customer-facing dashboard, billing, or internal developer portal on top of it.

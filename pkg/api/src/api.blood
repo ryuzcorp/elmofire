@@ -366,6 +366,17 @@ priv fn bootstrap_ok(provided: str, secret: str) -> bool {
     elmo.auth.constant_time_eq(elmo.auth.sha256_hex(secret), elmo.auth.sha256_hex(provided.trim()))
 }
 
+/// Hook invoked whenever a verified GitHub webhook enqueues a build job.
+/// The default layer is a no-op (used by `elmo.worker`); `elmo.cli` provides
+/// `BwrapBuildTrigger` to execute queued builds inside a `bwrap` sandbox.
+pub shareable service BuildTrigger default NoBuildTrigger {
+    fn on_queued(job: elmo.builder.BuildJob)
+}
+
+pub layer NoBuildTrigger: BuildTrigger {
+    fn on_queued(_job: elmo.builder.BuildJob) {}
+}
+
 /// Outbound Email OTP delivery service. The default layer logs metadata only
 /// (never the code itself, M1); `elmo.cli` provides `CloudflareEmailSender`
 /// when `ELMO_CF_ACCOUNT_ID` and `ELMO_CF_EMAIL_TOKEN` are set.
@@ -400,6 +411,18 @@ priv fn cookie_key(authn: view std.sync.Mutex<elmo.auth.AuthStore>) -> Option<bx
         .Ok(k) => .Some(k),
         .Err(_) => .None,
     }
+}
+
+/// Returns the authenticated session user from `Authorization: Bearer` or the
+/// encrypted `elmo_session` cookie, without producing an HTTP error.
+pub fn caller_user_from_headers(headers: bxum.HeaderMap, authn: view std.sync.Mutex<elmo.auth.AuthStore>, now: u64) -> Option<elmo.auth.AuthUser> {
+    if bearer_token(headers.clone()) is .Some(t) {
+        return authn.with { mut a => elmo.auth.AuthStore.check_token(a, t, now) }
+    }
+    let .Some(key) = cookie_key(authn) else { return .None }
+    let jar = bxum.extra.PrivateCookieJar.from_headers(headers, key)
+    let .Some(cookie) = jar.get(elmo.auth.SESSION_COOKIE) else { return .None }
+    authn.with { mut a => elmo.auth.AuthStore.check_token(a, cookie.value.clone(), now) }
 }
 
 /// Reads the session token: `Authorization: Bearer ef_...` first, then the
@@ -931,7 +954,7 @@ priv fn token_covers(granted: [str], bucket: [str]) -> bool {
 /// or id both work) and the caller. The first authenticated caller of a
 /// memberless project becomes its owner, so project creation self-heals
 /// instead of locking everyone out. Soft-deleted projects 404 like missing.
-priv fn require_project_access(
+pub fn require_project_access(
     headers: bxum.HeaderMap,
     authn: view std.sync.Mutex<elmo.auth.AuthStore>,
     aux: view std.sync.Mutex<ControlAux>,
@@ -1978,6 +2001,17 @@ pub fn BuildLedger.mark(mut ledger: BuildLedger, build_id: str, status: str) -> 
     true
 }
 
+pub fn BuildLedger.next_queued(ledger: BuildLedger) -> Option<elmo.builder.BuildJob> {
+    for id in ledger.order {
+        if ledger.builds.lookup(id) is .Some(job) {
+            if job.status == elmo.builder.STATUS_QUEUED {
+                return .Some(job.clone())
+            }
+        }
+    }
+    .None
+}
+
 /// Daily per-project build meter backing `UsageCounter` plan enforcement on
 /// the webhook path (pure check; the DO owns the durable counters).
 @derive(std.Json, Eq, Show)
@@ -2023,7 +2057,7 @@ pub struct ZeroTrustPolicy {
 }
 
 pub fn check_zero_trust(policy: ZeroTrustPolicy, authenticated: bool) -> () fails { elmo.core.ApiError } {
-    if policy.mode == "open" {
+    if policy.mode == "open" || policy.mode == "public" || policy.mode.is_empty() {
         return
     }
     if policy.mode == "authenticated" || policy.mode == "oidc" {
@@ -2033,6 +2067,31 @@ pub fn check_zero_trust(policy: ZeroTrustPolicy, authenticated: bool) -> () fail
         return
     }
     fail elmo.core.ApiError.new(.InvalidRequest, "Unknown zero-trust mode '${policy.mode}'.")
+}
+
+/// Enforces `ZeroTrustPolicy` against an optional resolved user, including
+/// `allowedEmails` when the policy restricts access to specific addresses.
+pub fn check_zero_trust_user(policy: ZeroTrustPolicy, user: Option<elmo.auth.AuthUser>) -> Result<(), elmo.core.ApiError> {
+    if policy.mode == "open" || policy.mode == "public" || policy.mode.is_empty() {
+        return .Ok(())
+    }
+    if policy.mode != "authenticated" && policy.mode != "oidc" {
+        return .Err(elmo.core.ApiError.new(.InvalidRequest, "Unknown zero-trust mode '${policy.mode}'."))
+    }
+    let .Some(u) = user else {
+        return .Err(elmo.core.ApiError.new(.Forbidden, "This project requires platform authentication."))
+    }
+    if policy.allowedEmails.is_empty() {
+        return .Ok(())
+    }
+    let user_email = std.text.lower(u.email.trim())
+    for allowed in policy.allowedEmails {
+        let norm = std.text.lower(allowed.trim())
+        if !norm.is_empty() && norm == user_email {
+            return .Ok(())
+        }
+    }
+    .Err(elmo.core.ApiError.new(.Forbidden, "Your account is not authorized for this project."))
 }
 
 /// Inbound email destinations and custom domains for the email gateway.
@@ -2372,9 +2431,48 @@ pub fn ControlAux.restore_from_repository(mut aux: ControlAux, repo: elmo.db.Rep
             })
         }
     }
+    for project_id in repo.projects.keys_view() {
+        if repo.projects.lookup(project_id.clone()) is .Some(proj) {
+            let decoded: Option<ZeroTrustPolicy> = try std.json.decode(proj.zeroTrustJson.clone())
+            if decoded is .Some(policy) {
+                if policy.mode == "authenticated" || policy.mode == "oidc" {
+                    aux.zeroTrust.insert(project_id.clone(), policy)
+                }
+            }
+        }
+    }
     if repo.next_seq > aux.nextSeq {
         aux.nextSeq = repo.next_seq
     }
+}
+
+pub fn ControlAux.zero_trust_policy(aux: ControlAux, project_id: str) -> ZeroTrustPolicy {
+    aux.zeroTrust.lookup(project_id) ?? ZeroTrustPolicy {}
+}
+
+pub fn ControlAux.github_link(aux: ControlAux, project_id: str) -> Option<GithubLink> {
+    aux.github.find_by_project(project_id)
+}
+
+pub fn ControlAux.mark_build_status(mut aux: ControlAux, build_id: str, status: str) -> bool {
+    aux.builds.mark(build_id, status)
+}
+
+pub fn ControlAux.append_build_log_line(mut aux: ControlAux, build_id: str, stream: str, text: str) -> Option<elmo.builder.BuildLogChunk> {
+    aux.builds.append_log(build_id, stream, text)
+}
+
+pub fn ControlAux.next_queued_build(aux: ControlAux) -> Option<elmo.builder.BuildJob> {
+    aux.builds.next_queued()
+}
+
+pub fn ControlAux.dcv_attempt_ok(mut aux: ControlAux, domain_id: str, now_ms: u64) -> bool {
+    let last_attempt = aux.dcvAttempts.lookup(domain_id.clone()) ?? 0
+    if now_ms >= last_attempt && now_ms < last_attempt + DCV_ATTEMPT_GAP_MS {
+        return false
+    }
+    aux.dcvAttempts.insert(domain_id.clone(), now_ms)
+    true
 }
 
 /// Mirrors project memberships into `Repository` and flushes the scope.
@@ -3426,7 +3524,7 @@ pub fn routes(
     auth_cfg: AuthConfig,
     aux: std.sync.Mutex<ControlAux>,
     authn: std.sync.Mutex<elmo.auth.AuthStore>,
-) needs { bxum.inertia.Rendering, elmo.artifacts.BlobStore, elmo.db.Persister, elmo.db.ProjectDb, OtpSender, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+) needs { bxum.inertia.Rendering, elmo.artifacts.BlobStore, elmo.db.Persister, elmo.db.ProjectDb, BuildTrigger, OtpSender, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
     // NOTE: `aux`/`authn` are entrypoint-owned (like `store`): `routes`
     // returns right after registering handlers while the server keeps
     // using them, so shutdown `into_inner` lives in worker/CLI `main`.
@@ -5434,6 +5532,14 @@ pub fn routes(
                 .None => {},
             }
             let policy = ZeroTrustPolicy { mode: mode.clone(), allowedEmails: allowed }
+            let encoded = std.json.encode(policy.clone())
+            store.with { mut s => try {
+                let .Some(existing) = s.projects.lookup(proj.id.clone()) else {
+                    fail elmo.core.ApiError.new(.NotFound, "Project '${proj.id}' was not found.")
+                }
+                s.projects.insert(proj.id.clone(), elmo.db.ProjectRecord { zeroTrustJson: encoded, ..existing })
+                s.flush_project(proj.id.clone())?
+            } }?
             aux.with { mut a => a.zeroTrust.insert(proj.id.clone(), policy.clone()) }
             .Ok(bxum.Json { value: zero_trust_status(policy) })
         })
@@ -5619,6 +5725,7 @@ pub fn routes(
             a.usage.insert(key.clone(), UsageDay { builds: current.builds + 1, requests: current.requests, aiTokens: current.aiTokens, ..current.clone() })
         }
         sync_project_usage(store, aux, job.projectId.clone())?
+        BuildTrigger.on_queued(job.clone())
         .Ok((bxum.StatusCode.Accepted, bxum.Json {
             value: GithubDelivery { status: "queued", buildId: job.id.clone(), projectId: job.projectId.clone() },
         }))
@@ -5876,6 +5983,7 @@ pub fn routes(
                 let current = a.usage.lookup(key) ?? UsageDay { projectId: job.projectId.clone(), day, builds: 0, requests: 0, aiTokens: 0 }
                 a.usage.insert(key.clone(), UsageDay { builds: current.builds + 1, requests: current.requests, aiTokens: current.aiTokens, ..current.clone() })
             }
+            BuildTrigger.on_queued(job.clone())
             .Ok((bxum.StatusCode.Accepted, bxum.Json {
                 value: GithubDelivery { status: "queued", buildId: job.id.clone(), projectId: job.projectId.clone() },
             }))

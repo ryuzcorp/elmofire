@@ -34,4 +34,4 @@ Secrets uploaded via `PUT /projects/:id/secrets/:name` (or `void secret put`) ar
 
 - **Remote Git builds** execute inside `bubblewrap` (`bwrap`) filesystem/namespace jails.
 - **Cloudflare Containers** execute inside hardware-isolated **Firecracker microVMs** on KVM with dedicated kernels and ext4 scratch volumes.
-- **Zero Trust** (`void zero-trust protect`) gates any project or preview deployment behind a verified Elmofire passkey session at the edge proxy.
+- **Zero Trust** (`void zero-trust protect`) gates any project or preview deployment behind a verified Elmofire session (and optional `allowedEmails` allowlist) directly at the native edge proxy (`tenant_host_guard`). Policy state is persisted in SQLite.

@@ -1094,7 +1094,9 @@ pub fn main() needs { worker.Host } {
                     worker.run { mut w =>
                         w.fetch { req =>
                             serve_bxum_worker(req, { mut r =>
-                                elmo.api.routes(mut r, platform, inertia_cfg, store, artifact_idx, auth_cfg, aux, authn)
+                                provide { elmo.api.NoBuildTrigger } {
+                                    elmo.api.routes(mut r, platform, inertia_cfg, store, artifact_idx, auth_cfg, aux, authn)
+                                }
                                 elmo.api.verify_routes(mut r, platform, store, authn, aux)
                             })
                         }
@@ -1113,7 +1115,9 @@ pub fn main() needs { worker.Host } {
                     worker.run { mut w =>
                         w.fetch { req =>
                             serve_bxum_worker(req, { mut r =>
-                                elmo.api.routes(mut r, platform, inertia_cfg, store, artifact_idx, auth_cfg, aux, authn)
+                                provide { elmo.api.NoBuildTrigger } {
+                                    elmo.api.routes(mut r, platform, inertia_cfg, store, artifact_idx, auth_cfg, aux, authn)
+                                }
                                 elmo.api.verify_routes(mut r, platform, store, authn, aux)
                             })
                         }

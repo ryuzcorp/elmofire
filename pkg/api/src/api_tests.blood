@@ -938,3 +938,23 @@ test "invite-only signup policy gates unknown emails and permits existing, allow
     let _ = std.sync.Mutex.into_inner(move aux)
     let _ = std.sync.Mutex.into_inner(move authn)
 }
+
+test "check_zero_trust_user enforces auth and email allowlist" {
+    let open = ZeroTrustPolicy { mode: "open", allowedEmails: [] }
+    let pub_pol = ZeroTrustPolicy { mode: "public", allowedEmails: [] }
+    assert check_zero_trust_user(open, .None) is .Ok
+    assert check_zero_trust_user(pub_pol, .None) is .Ok
+
+    let authed_only = ZeroTrustPolicy { mode: "authenticated", allowedEmails: [] }
+    assert check_zero_trust_user(authed_only.clone(), .None) is .Err(e) && e.code is .Forbidden
+    let alice = elmo.auth.AuthUser { id: "usr_1", email: "Alice@Example.com", displayName: "Alice", role: "owner", createdAt: 1 }
+    assert check_zero_trust_user(authed_only, .Some(alice.clone())) is .Ok
+
+    let restricted = ZeroTrustPolicy { mode: "authenticated", allowedEmails: ["alice@example.com"].to_vec() }
+    assert check_zero_trust_user(restricted.clone(), .Some(alice)) is .Ok
+    let mallory = elmo.auth.AuthUser { id: "usr_2", email: "mallory@evil.com", displayName: "Mallory", role: "developer", createdAt: 2 }
+    assert check_zero_trust_user(restricted, .Some(mallory)) is .Err(e) && e.code is .Forbidden
+
+    let bad = ZeroTrustPolicy { mode: "bogus", allowedEmails: [] }
+    assert check_zero_trust_user(bad, .None) is .Err(e) && e.code is .InvalidRequest
+}

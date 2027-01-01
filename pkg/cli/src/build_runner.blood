@@ -1,0 +1,286 @@
+/// Native `bwrap`-jailed remote GitHub build runner and helper validators for `elmo serve`.
+///
+/// Runs queued builds triggered by verified GitHub webhooks (or manually via
+/// `POST /projects/{id}/builds/{buildId}/run` / `POST /projects/{id}/builds/drain`).
+/// Fails closed if `/usr/bin/bwrap` is unavailable — untrusted repository build
+/// commands never execute unsandboxed on the host.
+namespace elmo.cli
+
+pub fn is_safe_repo_name(repo: str) -> bool {
+    let trimmed = repo.trim()
+    if trimmed.is_empty() || trimmed.len() > 200 || trimmed.contains("..") {
+        return false
+    }
+    let slashes: u64 = 0
+    let i: u64 = 0
+    while i < trimmed.len() {
+        let b = trimmed.byte(i)
+        if b == 47 { // '/'
+            slashes += 1
+        } else {
+            let ok = (b >= 97 && b <= 122) || (b >= 65 && b <= 90)
+                || (b >= 48 && b <= 57) || b == 45 || b == 95 || b == 46
+            if !ok { return false }
+        }
+        i += 1
+    }
+    if slashes != 1 { return false }
+    let sep = (try trimmed.find("/")).ok() ?? 0
+    sep > 0 && sep + 1 < trimmed.len()
+}
+
+pub fn is_safe_git_ref(ref_name: str) -> bool {
+    let trimmed = ref_name.trim()
+    if trimmed.is_empty() || trimmed.len() > 160 || trimmed.starts_with("-") || trimmed.contains("..") {
+        return false
+    }
+    let i: u64 = 0
+    while i < trimmed.len() {
+        let b = trimmed.byte(i)
+        let ok = (b >= 97 && b <= 122) || (b >= 65 && b <= 90)
+            || (b >= 48 && b <= 57) || b == 45 || b == 95 || b == 46 || b == 47
+        if !ok { return false }
+        i += 1
+    }
+    true
+}
+
+priv fn append_bounded_log(
+    aux: view std.sync.Mutex<elmo.api.ControlAux>,
+    build_id: str,
+    stream: str,
+    text: str,
+) {
+    let trimmed = text.trim()
+    if trimmed.is_empty() { return }
+    let clipped = if trimmed.len() > 8192 {
+        trimmed[trimmed.len() - 8192..trimmed.len()].clone()
+    } else {
+        trimmed
+    }
+    let _ = aux.with { mut a => a.append_build_log_line(build_id.clone(), stream.clone(), clipped) }
+}
+
+priv fn find_first_existing(candidates: [str]) -> Option<str> needs { std.sys.Fs } {
+    for c in candidates {
+        if (try std.sys.Fs.exists(c.clone())).ok() ?? false {
+            return .Some(c.clone())
+        }
+    }
+    .None
+}
+
+priv fn now_epoch_ms() -> u64 needs { std.sys.Clock } {
+    std.num.max(std.sys.Clock.wall().ns, 0).to_u64() / 1_000_000
+}
+
+/// Executes one queued GitHub build inside a `bwrap` sandbox and publishes the
+/// resulting Worker bundle (if present) as a deployment in `store`.
+pub fn execute_github_build(
+    job: elmo.builder.BuildJob,
+    data_dir: str,
+    app_domain: str,
+    store: std.sync.Mutex<elmo.db.Repository>,
+    artifact_idx: std.sync.Mutex<elmo.artifacts.ArtifactIndex>,
+    aux: std.sync.Mutex<elmo.api.ControlAux>,
+) -> Result<str, str> needs { elmo.artifacts.BlobStore, elmo.db.Persister, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let bid = job.id.clone()
+    let pid = job.projectId.clone()
+    let _ = aux.with { mut a => a.mark_build_status(bid.clone(), elmo.builder.STATUS_RUNNING.clone()) }
+    append_bounded_log(aux, bid.clone(), "stdout", "starting build ${bid} for ${job.repoFullName}@${job.branch}")
+
+    if !is_safe_repo_name(job.repoFullName.clone()) {
+        let msg = "rejected unsafe repository name '${job.repoFullName}'"
+        append_bounded_log(aux, bid.clone(), "stderr", msg.clone())
+        let _ = aux.with { mut a => a.mark_build_status(bid.clone(), elmo.builder.STATUS_FAILED.clone()) }
+        return .Err(msg)
+    }
+    if !is_safe_git_ref(job.branch.clone()) {
+        let msg = "rejected unsafe branch name '${job.branch}'"
+        append_bounded_log(aux, bid.clone(), "stderr", msg.clone())
+        let _ = aux.with { mut a => a.mark_build_status(bid.clone(), elmo.builder.STATUS_FAILED.clone()) }
+        return .Err(msg)
+    }
+    if !((try std.sys.Fs.exists("/usr/bin/bwrap")).ok() ?? false) {
+        let msg = "bubblewrap (/usr/bin/bwrap) is required for managed remote builds; refusing unsandboxed execution"
+        append_bounded_log(aux, bid.clone(), "stderr", msg.clone())
+        let _ = aux.with { mut a => a.mark_build_status(bid.clone(), elmo.builder.STATUS_FAILED.clone()) }
+        return .Err(msg)
+    }
+
+    let builds_root = std.path.join(data_dir.clone(), "builds")
+    let work_dir = std.path.join(builds_root, bid.clone())
+    let repo_dir = std.path.join(work_dir.clone(), "repo")
+    let work_tmp = std.path.join(work_dir.clone(), "tmp")
+    let _ = try std.sys.Fs.make_dir_all(work_tmp.clone())
+    defer {
+        let rm = std.sys.argv_command(["rm", "-rf", "--", work_dir.clone()])
+        rm.stdout = .Capture
+        rm.stderr = .Capture
+        rm.timeout_ns = 10_000_000_000
+        try { let _ = std.sys.Process.run(rm)? } catch { _ => () }
+    }
+
+    let clone_url = "https://github.com/${job.repoFullName}.git"
+    let clone_cmd = std.sys.argv_command([
+        "env", "GIT_TERMINAL_PROMPT=0",
+        "git", "clone", "--depth", "1", "--branch", job.branch.clone(), "--", clone_url, repo_dir.clone(),
+    ])
+    clone_cmd.stdout = .Capture
+    clone_cmd.stderr = .Capture
+    clone_cmd.timeout_ns = 120_000_000_000
+    let cloned = try {
+        let out = std.sys.Process.run(clone_cmd)?
+        append_bounded_log(aux, bid.clone(), "stdout", out.stdout)
+        append_bounded_log(aux, bid.clone(), "stderr", out.stderr)
+        out.status == (.Code { code: 0 })
+    } catch {
+        _ => false,
+    }
+    if !cloned {
+        let msg = "git clone failed for ${job.repoFullName}@${job.branch}"
+        append_bounded_log(aux, bid.clone(), "stderr", msg.clone())
+        let _ = aux.with { mut a => a.mark_build_status(bid.clone(), elmo.builder.STATUS_FAILED.clone()) }
+        return .Err(msg)
+    }
+
+    let argv = elmo.builder.sandbox_argv(job.clone(), repo_dir.clone(), work_tmp)
+    let run_cmd = std.sys.argv_command(argv)
+    run_cmd.stdout = .Capture
+    run_cmd.stderr = .Capture
+    run_cmd.timeout_ns = 180_000_000_000
+    let built = try {
+        let out = std.sys.Process.run(run_cmd)?
+        append_bounded_log(aux, bid.clone(), "stdout", out.stdout)
+        append_bounded_log(aux, bid.clone(), "stderr", out.stderr)
+        out.status == (.Code { code: 0 })
+    } catch {
+        _ => false,
+    }
+    if !built {
+        let msg = "sandboxed build command failed"
+        append_bounded_log(aux, bid.clone(), "stderr", msg.clone())
+        let _ = aux.with { mut a => a.mark_build_status(bid.clone(), elmo.builder.STATUS_FAILED.clone()) }
+        return .Err(msg)
+    }
+
+    let worker_candidates: [str] = [
+        std.path.join(repo_dir.clone(), "dist/worker.js"),
+        std.path.join(repo_dir.clone(), "worker.js"),
+        std.path.join(repo_dir.clone(), "src/index.js"),
+    ]
+    let .Some(worker_path) = find_first_existing(worker_candidates) else {
+        let msg = "build succeeded but no worker bundle found (expected dist/worker.js, worker.js, or src/index.js)"
+        append_bounded_log(aux, bid.clone(), "stderr", msg.clone())
+        let _ = aux.with { mut a => a.mark_build_status(bid.clone(), elmo.builder.STATUS_FAILED.clone()) }
+        return .Err(msg)
+    }
+    let worker_bytes = match try std.sys.Fs.read(worker_path.clone()) {
+        .Ok(b) => b,
+        .Err(_) => {
+            let msg = "failed to read built worker artifact"
+            append_bounded_log(aux, bid.clone(), "stderr", msg.clone())
+            let _ = aux.with { mut a => a.mark_build_status(bid.clone(), elmo.builder.STATUS_FAILED.clone()) }
+            return .Err(msg)
+        },
+    }
+    let worker_sha = std.enc.hex_32(std.crypto.sha256(worker_bytes.view_of()))
+    let ns_res: Result<str, elmo.core.ApiError> = try elmo.artifacts.workers_namespace(pid.clone())
+    let .Ok(ns) = ns_res else {
+        let _ = aux.with { mut a => a.mark_build_status(bid.clone(), elmo.builder.STATUS_FAILED.clone()) }
+        return .Err("invalid project namespace")
+    }
+    let ingest_res: Result<elmo.artifacts.BlobRecord, elmo.core.ApiError> =
+        artifact_idx.with { mut idx => try idx.ingest_blob(ns.clone(), worker_sha.clone(), worker_bytes.clone()) }
+    if ingest_res is .Err(_) {
+        let _ = aux.with { mut a => a.mark_build_status(bid.clone(), elmo.builder.STATUS_FAILED.clone()) }
+        return .Err("failed to ingest built worker blob")
+    }
+    let persist_res: Result<(), elmo.core.ApiError> = try {
+        elmo.artifacts.BlobStore.put_blob(ns, worker_sha.clone(), worker_bytes.view_of())?
+    }
+    if persist_res is .Err(_) {
+        let _ = aux.with { mut a => a.mark_build_status(bid.clone(), elmo.builder.STATUS_FAILED.clone()) }
+        return .Err("failed to persist built worker blob")
+    }
+
+    let gh_link = aux.with { mut a => a.github_link(pid.clone()) }
+    let is_prod = match gh_link {
+        .Some(link) => job.branch == link.prodBranch,
+        .None => job.branch == "main",
+    }
+    let env_name = if is_prod { "production" } else { "preview" }
+    let ts = now_epoch_ms()
+    let dep_res: Result<elmo.db.DeploymentRecord, elmo.core.ApiError> = store.with { mut s => try {
+        let dep = s.record_deployment(pid.clone(), env_name, .Some(worker_sha.clone()), app_domain.clone(), ts)?
+        let updated = elmo.db.DeploymentRecord {
+            status: "ready",
+            sourceKind: "github",
+            commitSha: .Some(job.commitSha.clone()),
+            activatedAt: if is_prod { .Some(ts) } else { .None },
+            ..dep
+        }
+        let list = s.deployments.lookup(pid.clone()) ?? []
+        let kept: Vec<elmo.db.DeploymentRecord> = []
+        for d in list {
+            if d.id != updated.id { kept.push(d.clone()) }
+        }
+        kept.push(updated.clone())
+        s.deployments.insert(pid.clone(), kept)
+        s.flush_deployments(pid.clone())?
+        if is_prod {
+            if s.projects.lookup(pid.clone()) is .Some(proj) {
+                s.projects.insert(pid.clone(), elmo.db.ProjectRecord { activeDeploymentId: .Some(updated.id.clone()), ..proj })
+                s.flush_project(pid.clone())?
+            }
+        }
+        updated
+    } }
+    match dep_res {
+        .Ok(dep) => {
+            append_bounded_log(aux, bid.clone(), "stdout", "deployed ${dep.id} (${env_name}) -> ${dep.url}")
+            let _ = aux.with { mut a => a.mark_build_status(bid.clone(), elmo.builder.STATUS_SUCCEEDED.clone()) }
+            .Ok(dep.id)
+        },
+        .Err(e) => {
+            append_bounded_log(aux, bid.clone(), "stderr", "failed to record deployment: ${e.message}")
+            let _ = aux.with { mut a => a.mark_build_status(bid.clone(), elmo.builder.STATUS_FAILED.clone()) }
+            .Err(e.message)
+        },
+    }
+}
+
+@derive(std.Json)
+pub struct DrainBuildResponse {
+    pub ran: bool,
+    pub status: str,
+    pub buildId: str = "",
+    pub deploymentId: str = "",
+}
+
+/// Mounts `POST /projects/{id}/builds/drain` so operators or CI can trigger queued
+/// `bwrap`-sandboxed GitHub builds immediately on a native `elmo serve` host.
+pub fn native_build_routes(
+    mut r: bxum.Router,
+    data_dir: str,
+    app_domain: str,
+    store: std.sync.Mutex<elmo.db.Repository>,
+    artifact_idx: std.sync.Mutex<elmo.artifacts.ArtifactIndex>,
+    authn: view std.sync.Mutex<elmo.auth.AuthStore>,
+    aux: std.sync.Mutex<elmo.api.ControlAux>,
+) needs { elmo.artifacts.BlobStore, elmo.db.Persister, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    r.post2("/projects/{id}/builds/drain", { (id: bxum.Path<str>, req: bxum.Request) -> Result<bxum.Json<DrainBuildResponse>, elmo.core.ApiError> =>
+        let (proj, _) = elmo.api.require_project_access(req.headers.clone(), authn, aux, store, id.value.clone(), "developer", now_epoch_ms())?
+        let queued = aux.with { mut a => a.next_queued_build() }
+        let .Some(job) = queued else {
+            return .Ok(bxum.Json { value: DrainBuildResponse { ran: false, status: "idle" } })
+        }
+        if job.projectId != proj.id {
+            return .Ok(bxum.Json { value: DrainBuildResponse { ran: false, status: "other_project_queued" } })
+        }
+        match execute_github_build(job.clone(), data_dir.clone(), app_domain.clone(), store, artifact_idx, aux) {
+            .Ok(dep_id) => .Ok(bxum.Json { value: DrainBuildResponse { ran: true, status: "succeeded", buildId: job.id.clone(), deploymentId: dep_id } }),
+            .Err(_) => .Ok(bxum.Json { value: DrainBuildResponse { ran: true, status: "failed", buildId: job.id.clone() } }),
+        }
+    })
+}

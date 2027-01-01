@@ -116,3 +116,20 @@ test "derive_seal_key handles empty, 64-char hex, and passphrase inputs" {
     assert hashed == derive_seal_key("my-persistent-passphrase")
     assert hashed != derive_seal_key("different-passphrase")
 }
+
+test "github build repo and ref validators block traversal and injection" {
+    assert is_safe_repo_name("ryuzcorp/elmofire")
+    assert is_safe_repo_name("org-1/app_2.js")
+    assert !is_safe_repo_name("")
+    assert !is_safe_repo_name("single")
+    assert !is_safe_repo_name("a/b/c")
+    assert !is_safe_repo_name("a/../b")
+    assert !is_safe_repo_name("a/b;rm -rf /")
+    assert !is_safe_repo_name("https://github.com/a/b")
+    assert is_safe_git_ref("main")
+    assert is_safe_git_ref("feature/new-ui_2.0")
+    assert !is_safe_git_ref("")
+    assert !is_safe_git_ref("--upload-pack=evil")
+    assert !is_safe_git_ref("main;id")
+    assert !is_safe_git_ref("a..b")
+}
