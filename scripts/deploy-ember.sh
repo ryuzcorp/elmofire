@@ -63,13 +63,12 @@ esbuild "$WORKER_ENTRY" \
   --loader:.svg=text \
   --outfile="$TMP/out/worker.js"
 
-# Patch bundled Ember Worker for Blade 0.1.0-beta.13 / bsqlite compatibility:
-# (`0026` RENAME TO, `0048` leading WITH RECURSIVE...INSERT, `LATEST_CHANGE`
-# multi-arg MAX(subq, subq), and HTTPS request URLs via `--trust-proxy` are now native.)
-#   1. 0041_email_links.sql: replace lower(email_address) expression indexes.
-#   2. passwords.ts: use Ember's built-in Web Crypto PBKDF2-SHA256 instead of pure-JS scrypt
+# Patch bundled Ember Worker for Blade 0.1.0-beta.14 / bsqlite compatibility:
+# (`0026` RENAME TO, `0041` lower(email_address) expression indexes, `0048` leading
+# WITH RECURSIVE...INSERT, `UPDATE ... FROM`, `LATEST_CHANGE` multi-arg MAX(subq, subq),
+# `thread_latest` grandparent subquery, and HTTPS request URLs via `--trust-proxy` are now native.)
+#   1. passwords.ts: use Ember's built-in Web Crypto PBKDF2-SHA256 instead of pure-JS scrypt
 #      (N=1024/16384 exceeds the default 1s turn CPU budget in interpreted JS).
-#   3. store.ts (SELECT_MESSAGES): replace nested correlated latest_at subquery with max(replies.created_at).
 python3 - "$TMP/out/worker.js" <<'PY'
 import pathlib, re, sys
 
@@ -77,14 +76,7 @@ p = pathlib.Path(sys.argv[1])
 s = p.read_text()
 applied = []
 
-# 1. 0041_email_links
-c41a = s.count("(kind, lower(email_address))")
-s = s.replace("(kind, lower(email_address))", "(kind, email_address)")
-c41b = s.count("(lower(email_address))")
-s = s.replace("(lower(email_address))", "(email_address)")
-applied.append(f"mig_0041={c41a + c41b}")
-
-# 2. PBKDF2-SHA256 instead of pure-JS node:crypto scrypt
+# 1. PBKDF2-SHA256 instead of pure-JS node:crypto scrypt
 pat_hp = re.compile(
     r'async function ([\w$]+)\(([\w$]+)\)\{let ([\w$]+)=crypto\.getRandomValues\(new Uint8Array\(([\w$]+)\)\);return`\$\{([\w$]+)\}\$\{([\w$]+)\(\3\)\}\$\$\{\6\(await ([\w$]+)\(\2,\3,([\w$]+),([\w$]+),([\w$]+),([\w$]+)\)\)\}`\}'
 )
@@ -112,16 +104,6 @@ if m_hp and m_pb:
     applied.append(f"pbkdf2={nhp}+{nv}")
 else:
     applied.append("pbkdf2=0")
-
-# 3. Replace nested correlated subquery inside SELECT_MESSAGES thread json_object with max(replies.created_at).
-pat_th = re.compile(
-    r"SELECT json_object\('count', count\(\*\), 'latest_at', \(\s*SELECT latest\.created_at FROM messages AS latest WHERE latest\.parent_id = messages\.id ORDER BY latest\.id DESC LIMIT 1\s*\)\) FROM messages AS replies WHERE replies\.parent_id = messages\.id"
-)
-s, nth = pat_th.subn(
-    "SELECT json_object('count', count(*), 'latest_at', max(replies.created_at)) FROM messages AS replies WHERE replies.parent_id = messages.id",
-    s,
-)
-applied.append(f"thread_latest_at={nth}")
 
 p.write_text(s)
 print("   blade patches:", ", ".join(applied))

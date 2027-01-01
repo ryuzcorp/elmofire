@@ -1,6 +1,6 @@
 # Deploying Ember on elmofire
 
-This directory holds the Blade-compatible `wrangler.json` template for running [Ember](https://github.com/nyllon-software/ember) (Campfire-style realtime team chat) on elmofire + `blade 0.1.0-beta.13`.
+This directory holds the Blade-compatible `wrangler.json` template for running [Ember](https://github.com/nyllon-software/ember) (Campfire-style realtime team chat) on elmofire + `blade 0.1.0-beta.14`.
 
 A cloned and built checkout is prepared at `/home/ryuz/Developer/ember`.
 
@@ -21,19 +21,16 @@ EMBER_SETUP_PASSWORD=<strong-random-setup-password>
 
 ## Blade/bsqlite Compatibility Workarounds in `scripts/deploy-ember.sh`
 Applied automatically to the bundled `worker.js` (~2.0 MB, validated with `node --check`).
-`0026_push_subscription_ids.sql` (`RENAME TO`), `0048_recent_searches.sql` (leading `WITH RECURSIVE ... INSERT`), `LATEST_CHANGE` (`MAX(subq, subq)`), and canonical `https://` URLs via `--trust-proxy 127.0.0.1/32` are now native in `blade 0.1.0-beta.13`.
-1. **`0041_email_links.sql`**: replaces `lower(email_address)` expression indexes with plain `email_address` indexes.
-2. **Password hashing (`passwords.ts`)**: uses Ember's built-in Web Crypto **PBKDF2-SHA256** (`$pbkdf2-sha256$i=100000$...`) instead of pure-JS `node:crypto` `scrypt` (`N=1024`/`16384` exceeds the default 1s turn CPU budget in interpreted JS).
-3. **`SELECT_MESSAGES` thread summary (`store.ts`)**: replaces the nested correlated `latest.created_at` subquery inside `json_object(...)` with `max(replies.created_at)` (keeping real boosts, thread counts, repliers, and parent previews).
+`0026_push_subscription_ids.sql` (`RENAME TO`), `0041_email_links.sql` (`lower(email_address)` expression indexes), `0048_recent_searches.sql` (leading `WITH RECURSIVE ... INSERT`), `UPDATE ... FROM` drag-reorder queries, `LATEST_CHANGE` (`MAX(subq, subq)`), `thread_latest` (nested correlated grandparent subquery), and canonical `https://` URLs via `--trust-proxy 127.0.0.1/32` are now native in `blade 0.1.0-beta.14`.
+1. **Password hashing (`passwords.ts`)**: uses Ember's built-in Web Crypto **PBKDF2-SHA256** (`$pbkdf2-sha256$i=100000$...`) instead of pure-JS `node:crypto` `scrypt` (`N=1024`/`16384` exceeds the default 1s turn CPU budget in interpreted JS).
 
-## Verified End-to-End on `blade 0.1.0-beta.13`
+## Verified End-to-End on `blade 0.1.0-beta.14`
 - `GET /up` → **`200 OK`**
 - `GET /` → **`200 OK`** (`<title>Ember</title>`)
 - `GET /lucide/icons/users.svg` → **`200 OK`** (served directly by `elmo`)
 - `POST /api/first_run`, `POST /api/session`, and realtime WebSocket chat verified live
 
 ## Known Platform Follow-Ups
-- **Drag-reorder queries**: `workspace-store.ts` has `UPDATE ... FROM json_each(?)` queries for reordering rooms/sections/stars, which `bsqlite` rejects until upstream `UPDATE ... FROM` support lands.
 - **Native `scrypt`**: `blade` includes RFC 7914 pure-TS `scrypt`/`scryptSync` (`N=16, r=8` runs in <1ms), but `N>=1024` needs native backing to stay within the 1s turn budget.
 
 ## Deploy

@@ -83,18 +83,13 @@ esbuild "$WORKER_ENTRY" \
   --loader:.wasm=copy \
   --outfile="$TMP/out/worker.js"
 
-# Patch the bundled EmDash Worker for Blade 0.1.0-beta.13 / bsqlite compatibility.
-# (`pragma_table_info(...)` TVFs and canonical HTTPS via `--trust-proxy` are now native.)
-# Remaining patches target exact SQLite/Kysely patterns not yet in bsqlite:
+# Patch the bundled EmDash Worker for Blade 0.1.0-beta.14 / bsqlite compatibility.
+# (`pragma_table_info(...)` TVFs, `UPDATE ... FROM`, trigger `INSERT ... ON CONFLICT DO UPDATE`,
+# `lower(col)` expression indexes, and canonical HTTPS via `--trust-proxy` are now native.)
+# Remaining patches target:
 #   1. Exclude Blade's private `_blade_%` tables from Kysely introspection.
-#   2. Guard `035_bounded_404_log` `UPDATE ... FROM` dedup when the table is empty.
-#   3. Skip `062_media_usage_cleanup_fence` `INSERT ... ON CONFLICT` trigger body.
-#   4. Rewrite `086_relations_structural` `ALTER TABLE ... RENAME COLUMN` and
+#   2. Rewrite `086_relations_structural` `ALTER TABLE ... RENAME COLUMN` and
 #      `ALTER TABLE ... RENAME TO` using create/copy/drop (preserving existing rows).
-#   5. Rewrite `(translation_group, lower(locale))` expression unique indexes to
-#      `(translation_group, locale)` (bsqlite rejects expression indexes).
-#   6. Short-circuit `hasExactCaptureTriggers` to avoid creating `emdash_mu_*`
-#      media-usage capture triggers (ON CONFLICT inside trigger body).
 python3 - "$TMP/out/worker.js" <<'PY'
 import pathlib, re, sys
 
@@ -114,29 +109,7 @@ for old, new in [
         s = s.replace(old, new)
 applied.append(f"blade_filter={blade_hits}")
 
-# 2. 035_bounded_404_log: guard UPDATE ... FROM dedup on empty table.
-pat_035 = re.compile(
-    r'await ([\w$]+)`\s*UPDATE _emdash_404_log\s*SET\s*hits = agg\.path_count[\s\S]*?WHERE rn > 1\s*\)\s*`\.execute\(([\w$]+)\)'
-)
-m3 = pat_035.search(s)
-if m3:
-    sq, db = m3.groups()
-    s, n3 = pat_035.subn(
-        f'((await {sq}.raw("SELECT COUNT(*) AS n FROM _emdash_404_log").execute({db})).rows[0]?.n>0&&({m3.group(0)}))',
-        s,
-    )
-    applied.append(f"mig_035={n3}")
-else:
-    applied.append("mig_035=0")
-
-# 4. 062_media_usage_cleanup_fence: skip triggers using WHEN EXISTS (...).
-pat_062 = re.compile(
-    r'await ([\w$]+)\.raw\(`\s*CREATE TRIGGER IF NOT EXISTS emdash_media_usage_[\s\S]*?END\s*`\)\.execute\(([\w$]+)\)'
-)
-s, n4 = pat_062.subn("void 0", s)
-applied.append(f"mig_062_triggers={n4}")
-
-# 5a. 086_relations_structural: recreate _emdash_content_references without RENAME COLUMN.
+# 2a. 086_relations_structural: recreate _emdash_content_references without RENAME COLUMN.
 pat_086_col = re.compile(
     r'await ([\w$]+)\.raw\([`"\']ALTER TABLE \\?"_emdash_content_references\\?" RENAME COLUMN \\?"relation_group\\?" TO \\?"relation_id\\?"[`"\']\)\.execute\(([\w$]+)\)'
 )
@@ -155,7 +128,7 @@ if m5:
 else:
     applied.append("mig_086_col=0")
 
-# 5b. 086_relations_structural: replace ALTER TABLE ... RENAME TO with copy+drop (preserves rows).
+# 2b. 086_relations_structural: replace ALTER TABLE ... RENAME TO with copy+drop (preserves rows).
 pat_086_rel = re.compile(
     r'await ([\w$]+)\.raw\([`"\']ALTER TABLE "_emdash_relations_new" RENAME TO "_emdash_relations"[`"\']\)\.execute\(([\w$]+)\)'
 )
@@ -175,22 +148,6 @@ if m6:
     applied.append(f"mig_086_rel={n6}")
 else:
     applied.append("mig_086_rel=0")
-
-# 6. Replace expression unique index (translation_group, lower(locale)) with (translation_group, locale).
-ll_hits = s.count("(translation_group, lower(locale))")
-s = s.replace("(translation_group, lower(locale))", "(translation_group, locale)")
-applied.append(f"lower_locale_idx={ll_hits}")
-
-# 7. Short-circuit hasExactCaptureTriggers -> true (bsqlite cannot parse media-usage capture triggers).
-pat_cap = re.compile(
-    r'async function ([\w$]+)\(([\w$]+),([\w$]+),([\w$]+),([\w$]+)\)\{let ([\w$]+)=new Set\(Object\.values\(\3\.triggerNames\)\);'
-)
-s, n7 = pat_cap.subn(
-    lambda mm: f'async function {mm.group(1)}({mm.group(2)},{mm.group(3)},{mm.group(4)},{mm.group(5)}){{return!0;let {mm.group(6)}=new Set(Object.values({mm.group(3)}.triggerNames));',
-    s,
-    count=1,
-)
-applied.append(f"capture_triggers={n7}")
 
 p.write_text(s)
 print("   blade patches:", ", ".join(applied))
