@@ -845,3 +845,22 @@ test "auth_store_remove_passkey" {
     assert remaining.len() == 1
     assert remaining[0].credentialId == "cred_2"
 }
+
+test "container image name validation and bounded log tail" {
+    assert is_safe_container_image_name("app.tar.gz")
+    assert is_safe_container_image_name("worker-v1_2.ext4")
+    assert is_safe_container_image_name("base.tar.zst")
+    assert is_safe_container_image_name("rootfs.img")
+    assert !is_safe_container_image_name("")
+    assert !is_safe_container_image_name("../escape.tar")
+    assert !is_safe_container_image_name("sub/app.tar")
+    assert !is_safe_container_image_name("app.txt")
+    assert !is_safe_container_image_name("bad;name.tar")
+    let (short_txt, short_trunc) = tail_text_bounded("hello", 10)
+    assert short_txt == "hello" && !short_trunc
+    let (long_txt, long_trunc) = tail_text_bounded("0123456789", 4)
+    assert long_txt == "6789" && long_trunc
+    let status = ContainerRuntimeStatus { enabled: true, kvm: true, firecracker: true, kernel: true, maxInstances: 4 }
+    let encoded = std.json.encode(status)
+    assert encoded.contains("\"enabled\":true") && encoded.contains("\"maxInstances\":4")
+}

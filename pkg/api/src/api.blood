@@ -5594,3 +5594,178 @@ pub fn verify_routes(
         }
     } })
 }
+
+/// Public boolean-only status of the host's Firecracker container runtime.
+/// Never exposes host paths, binary locations, or secret values.
+@derive(std.Json)
+pub struct ContainerRuntimeStatus {
+    pub enabled: bool,
+    pub kvm: bool,
+    pub firecracker: bool,
+    pub kernel: bool,
+    pub maxInstances: u64,
+}
+
+@derive(std.Json)
+pub struct ContainerImageItem {
+    pub name: str,
+    pub bytes: u64,
+    pub sha256: str,
+}
+
+@derive(std.Json)
+pub struct ProjectContainersResponse {
+    pub runtime: ContainerRuntimeStatus,
+    pub images: Vec<ContainerImageItem>,
+}
+
+@derive(std.Json)
+pub struct ContainerLogsResponse {
+    pub logs: str,
+    pub truncated: bool,
+}
+
+@derive(bxum.Params)
+pub struct ContainerImagePath {
+    pub id: str,
+    pub name: str,
+}
+
+@derive(std.Json)
+pub struct ContainerImageUploadResponse {
+    pub ok: bool,
+    pub name: str,
+    pub bytes: u64,
+    pub sha256: str,
+}
+
+pub const MAX_CONTAINER_IMAGE_BYTES: u64 = 268_435_456
+
+/// Validates a flat container image filename (no path traversal, must use a supported archive/ext4 suffix).
+pub fn is_safe_container_image_name(raw: str) -> bool {
+    let name = raw.trim()
+    if name.is_empty() || name.len() > 128 { return false }
+    if name.contains("/") || name.contains("\\") || name.contains("\0") || name.contains("..") { return false }
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        let ok = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
+            || b == '.' || b == '_' || b == '-'
+        if !ok { return false }
+    }
+    let lower = std.text.lower(name)
+    lower.ends_with(".ext4") || lower.ends_with(".img")
+        || lower.ends_with(".tar") || lower.ends_with(".tar.gz")
+        || lower.ends_with(".tgz") || lower.ends_with(".tar.zst")
+}
+
+/// Returns the last `max_bytes` bytes of `text` and whether it was truncated.
+pub fn tail_text_bounded(text: str, max_bytes: u64) -> (str, bool) {
+    if text.len() <= max_bytes { return (text.clone(), false) }
+    let start = text.len() - max_bytes
+    (text[start..text.len()].clone(), true)
+}
+
+priv fn proj_container_images_dir(runtime_dir: str, proj_id: str) -> str {
+    std.path.join(std.path.join(runtime_dir, proj_id), "container-images")
+}
+
+priv fn list_staged_container_images(runtime_dir: str, proj_id: str) -> Vec<ContainerImageItem> needs { std.sys.Fs } {
+    let dir = proj_container_images_dir(runtime_dir, proj_id)
+    let out: Vec<ContainerImageItem> = []
+    let entries = match try std.sys.Fs.list(dir.clone()) {
+        .Ok(e) => e,
+        .Err(_) => return out,
+    }
+    for entry in entries {
+        if !is_safe_container_image_name(entry.name.clone()) { continue }
+        let full = std.path.join(dir.clone(), entry.name.clone())
+        if (try std.sys.Fs.read(full)) is .Ok(data) {
+            let digest = std.enc.hex_32(std.crypto.sha256(data.view_of()))
+            out.push(ContainerImageItem { name: entry.name.clone(), bytes: data.len(), sha256: digest })
+        }
+    }
+    out
+}
+
+/// Mounts Firecracker container status, image upload/list/delete, and log tail endpoints.
+pub fn container_routes(
+    mut r: bxum.Router,
+    runtime_dir: str,
+    status: ContainerRuntimeStatus,
+    store: std.sync.Mutex<elmo.db.Repository>,
+    authn: view std.sync.Mutex<elmo.auth.AuthStore>,
+    aux: view std.sync.Mutex<ControlAux>,
+) needs { std.sys.Clock, std.sys.Fs } {
+    r.get0("/containers/status", { =>
+        bxum.Json { value: status.clone() }
+    })
+
+    r.get2("/projects/{id}/containers", { (id: bxum.Path<str>, req: bxum.Request) -> Result<bxum.Json<ProjectContainersResponse>, elmo.core.ApiError> => try {
+        let _ = require_project_access(req.headers.clone(), authn, aux, store, id.value.clone(), "viewer", now_ms())?
+        let proj = store.with { mut s => s.find_project(id.value.clone()) }
+        let .Some(project) = proj else {
+            fail elmo.core.ApiError.new(.NotFound, "Project '${id.value}' was not found.")
+        }
+        let images = list_staged_container_images(runtime_dir.clone(), project.id.clone())
+        bxum.Json { value: ProjectContainersResponse { runtime: status.clone(), images } }
+    } })
+
+    r.post3("/projects/{id}/containers/images/{name}", { (p: bxum.Path<ContainerImagePath>, headers: bxum.HeaderMap, body: Vec<u8>) -> Result<bxum.Json<ContainerImageUploadResponse>, elmo.core.ApiError> => try {
+        let _ = require_project_access(headers, authn, aux, store, p.value.id.clone(), "developer", now_ms())?
+        if !is_safe_container_image_name(p.value.name.clone()) {
+            fail elmo.core.ApiError.new(.InvalidRequest, "Invalid container image name. Use a flat filename ending in .ext4, .img, .tar, .tar.gz, .tgz, or .tar.zst.")
+        }
+        let proj = store.with { mut s => s.find_project(p.value.id.clone()) }
+        let .Some(project) = proj else {
+            fail elmo.core.ApiError.new(.NotFound, "Project '${p.value.id}' was not found.")
+        }
+        if body.is_empty() {
+            fail elmo.core.ApiError.new(.InvalidRequest, "Container image body cannot be empty.")
+        }
+        if body.len() > MAX_CONTAINER_IMAGE_BYTES {
+            fail elmo.core.ApiError.new(.InvalidRequest, "Container image exceeds maximum allowed size.")
+        }
+        let dir = proj_container_images_dir(runtime_dir.clone(), project.id.clone())
+        if (try std.sys.Fs.make_dir_all(dir.clone())) is .Err(_) {
+            fail elmo.core.ApiError.new(.InternalError, "Could not prepare container images directory.")
+        }
+        let target = std.path.join(dir, p.value.name.clone())
+        let sha = std.enc.hex_32(std.crypto.sha256(body.view_of()))
+        let size = body.len()
+        if (try std.sys.Fs.write(target, body)) is .Err(_) {
+            fail elmo.core.ApiError.new(.InternalError, "Could not store container image.")
+        }
+        bxum.Json { value: ContainerImageUploadResponse { ok: true, name: p.value.name.clone(), bytes: size, sha256: sha } }
+    } })
+
+    r.delete2("/projects/{id}/containers/images/{name}", { (p: bxum.Path<ContainerImagePath>, req: bxum.Request) -> Result<bxum.StatusCode, elmo.core.ApiError> => try {
+        let _ = require_project_access(req.headers.clone(), authn, aux, store, p.value.id.clone(), "developer", now_ms())?
+        if !is_safe_container_image_name(p.value.name.clone()) {
+            fail elmo.core.ApiError.new(.InvalidRequest, "Invalid container image name.")
+        }
+        let proj = store.with { mut s => s.find_project(p.value.id.clone()) }
+        let .Some(project) = proj else {
+            fail elmo.core.ApiError.new(.NotFound, "Project '${p.value.id}' was not found.")
+        }
+        let target = std.path.join(proj_container_images_dir(runtime_dir.clone(), project.id.clone()), p.value.name.clone())
+        if !((try std.sys.Fs.exists(target.clone())).ok() ?? false) {
+            fail elmo.core.ApiError.new(.NotFound, "Container image '${p.value.name}' was not found.")
+        }
+        if (try std.sys.Fs.remove(target)) is .Err(_) {
+            fail elmo.core.ApiError.new(.InternalError, "Could not delete container image.")
+        }
+        bxum.StatusCode.NoContent
+    } })
+
+    r.get2("/projects/{id}/containers/logs", { (id: bxum.Path<str>, req: bxum.Request) -> Result<bxum.Json<ContainerLogsResponse>, elmo.core.ApiError> => try {
+        let _ = require_project_access(req.headers.clone(), authn, aux, store, id.value.clone(), "viewer", now_ms())?
+        let proj = store.with { mut s => s.find_project(id.value.clone()) }
+        let .Some(project) = proj else {
+            fail elmo.core.ApiError.new(.NotFound, "Project '${id.value}' was not found.")
+        }
+        let log_path = std.path.join(std.path.join(std.path.join(runtime_dir.clone(), project.id.clone()), "data"), "blade.log")
+        let raw = (try std.sys.Fs.read_text(log_path)).ok() ?? ""
+        let (logs, truncated) = tail_text_bounded(raw, 65_536)
+        bxum.Json { value: ContainerLogsResponse { logs, truncated } }
+    } })
+}

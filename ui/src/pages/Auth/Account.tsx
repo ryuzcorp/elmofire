@@ -35,6 +35,14 @@ interface PasskeyItem {
   lastUsedAtMs: number;
 }
 
+interface ContainerStatus {
+  enabled: boolean;
+  kvm: boolean;
+  firecracker: boolean;
+  kernel: boolean;
+  maxInstances: number;
+}
+
 const formatTime = (ms: number): string => {
   if (!ms) return "Never";
   try {
@@ -53,6 +61,7 @@ const Account = () => {
   const me = atom<MeUser | null>(null);
   const sessions = atom<SessionItem[]>([]);
   const passkeys = atom<PasskeyItem[]>([]);
+  const containers = atom<ContainerStatus | null>(null);
   const busy = atom(false);
   const statusError = atom("");
   const statusOk = atom("");
@@ -66,10 +75,11 @@ const Account = () => {
     loading.set(true);
     statusError.set("");
     try {
-      const [meRes, sessRes, pkRes] = await Promise.all([
+      const [meRes, sessRes, pkRes, ctRes] = await Promise.all([
         fetch("/me"),
         fetch("/me/sessions"),
         fetch("/me/passkeys"),
+        fetch("/containers/status"),
       ]);
       if (meRes.status === 401 || sessRes.status === 401 || pkRes.status === 401) {
         unauthenticated.set(true);
@@ -86,6 +96,9 @@ const Account = () => {
       if (pkRes.ok) {
         const body = await pkRes.json();
         passkeys.set(Array.isArray(body) ? body : []);
+      }
+      if (ctRes.ok) {
+        containers.set((await ctRes.json()) as ContainerStatus);
       }
       unauthenticated.set(false);
     } catch {
@@ -434,6 +447,25 @@ const Account = () => {
                     )
                   }
                 </div>
+
+                {() => {
+                  const cs = containers();
+                  if (!cs) return null;
+                  return (
+                    <div class="elmo-stack">
+                      <div class="elmo-row">
+                        <h2>Containers (Firecracker)</h2>
+                        <span class={badge({ variant: cs.enabled ? "outline" : "secondary" })}>
+                          {cs.enabled ? "Enabled" : "Not configured"}
+                        </span>
+                      </div>
+                      <p class="elmo-muted">
+                        KVM: {cs.kvm ? "ready" : "missing"} · Firecracker: {cs.firecracker ? "ready" : "missing"} ·
+                        Kernel: {cs.kernel ? "ready" : "missing"} · Max instances: {cs.maxInstances}
+                      </p>
+                    </div>
+                  );
+                }}
               </div>
             )
           }

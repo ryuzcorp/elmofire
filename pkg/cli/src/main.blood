@@ -516,6 +516,14 @@ pub fn main() needs { bxum.server.Peers, std.sys.Clock } fails { bxum.server.Ser
             ..BladeRuntime.new(blade_bin.clone(), runtime_dir, blade_cpu_ms)
         }
         let fc_enabled = rt_init.containers_enabled()
+        let ct_runtime_dir = runtime_dir.clone()
+        let ct_status = elmo.api.ContainerRuntimeStatus {
+            enabled: fc_enabled && path_exists("/dev/kvm"),
+            kvm: path_exists("/dev/kvm"),
+            firecracker: !fc_bin.is_empty() && path_exists(fc_bin.clone()),
+            kernel: !fc_kernel.is_empty() && path_exists(fc_kernel.clone()),
+            maxInstances: max_containers,
+        }
         let blade_rt = std.sync.Mutex.new(rt_init)
         defer { let _ = std.sync.Mutex.into_inner(move blade_rt) }
         if !blade_bin.is_empty() {
@@ -575,6 +583,7 @@ pub fn main() needs { bxum.server.Peers, std.sys.Clock } fails { bxum.server.Ser
                                 bxum.Router.respond(mut r, bxum.MethodFilter.GET, "/_emdash/{*rest}", { (req: bxum.Request, mut out: bxum.Wire) -> () => relay_websocket_to_blade(req, mut out) })
                                 bxum.Router.respond(mut r, bxum.MethodFilter.GET, "/ws", { (req: bxum.Request, mut out: bxum.Wire) -> () => relay_websocket_to_blade(req, mut out) })
                                 elmo.api.routes(mut r, platform, inertia_cfg, store, artifact_idx, auth_cfg, aux, authn)
+                                elmo.api.container_routes(mut r, ct_runtime_dir.clone(), ct_status.clone(), store, authn, aux)
                             }
                         }
                     })?
@@ -608,6 +617,7 @@ pub fn main() needs { bxum.server.Peers, std.sys.Clock } fails { bxum.server.Ser
                                 bxum.Router.respond(mut r, bxum.MethodFilter.GET, "/_emdash/{*rest}", { (req: bxum.Request, mut out: bxum.Wire) -> () => relay_websocket_to_blade(req, mut out) })
                                 bxum.Router.respond(mut r, bxum.MethodFilter.GET, "/ws", { (req: bxum.Request, mut out: bxum.Wire) -> () => relay_websocket_to_blade(req, mut out) })
                                 elmo.api.routes(mut r, platform, inertia_cfg, store, artifact_idx, auth_cfg, aux, authn)
+                                elmo.api.container_routes(mut r, ct_runtime_dir.clone(), ct_status.clone(), store, authn, aux)
                             }
                         }
                     })?
