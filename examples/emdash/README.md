@@ -1,6 +1,6 @@
-# Deploying EmDash CMS on elmofire
+# Deploying EmDash CMS on Elmofire
 
-This directory holds the Blade-compatible `wrangler.json` template for running [EmDash CMS](https://emdashcms.com/) (`emdash@1.8.0` + `@emdash-cms/cloudflare@1.8.0` + Astro 7.5) on elmofire + `blade`.
+This directory holds the Blade-compatible `wrangler.json` template for running [EmDash CMS](https://emdashcms.com/) (`emdash@1.8.0` + `@emdash-cms/cloudflare@1.8.0` + Astro 7.5) on Elmofire + `blade`.
 
 A scaffolded starter project is prepared at `/home/ryuz/Developer/emdash` (with `wrangler.json` configured and `npm run build` verified).
 

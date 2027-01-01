@@ -1,6 +1,6 @@
-# Deploying Ember on elmofire
+# Deploying Ember on Elmofire
 
-This directory holds the Blade-compatible `wrangler.json` template for running [Ember](https://github.com/nyllon-software/ember) (Campfire-style realtime team chat) on elmofire + `blade 0.1.0-beta.14`.
+This directory holds the Blade-compatible `wrangler.json` template for running [Ember](https://github.com/nyllon-software/ember) (Campfire-style realtime team chat) on Elmofire + `blade 0.1.0-beta.14`.
 
 A cloned and built checkout is prepared at `/home/ryuz/Developer/ember`.
 

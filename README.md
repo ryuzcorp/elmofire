@@ -1,6 +1,6 @@
 <div align="center">
 
-# elmofire
+# Elmofire
 
 **A headless-first, Void-compatible PaaS written in Blood.**
 
@@ -9,10 +9,10 @@
 </div>
 
 > [!WARNING]
-> **elmofire is early pre-1.0 software and will change quickly.**
+> **Elmofire is early pre-1.0 software and will change quickly.**
 > Set `ELMO_INTERNAL_SECRET` and `ELMO_BOOTSTRAP_SECRET` before exposing an instance — both fail closed when unset.
 
-elmofire runs Workers, Durable Objects, SQLite/D1, KV, R2, and static assets on [BLADE](https://github.com/ryuzcorp/blade) behind a [bxum](https://github.com/ryuzcorp/bxum) control plane compatible with the [`void`](https://void.cloud/reference/api) CLI (`VOID_API_URL`).
+Elmofire runs Workers, Durable Objects, SQLite/D1, KV, R2, and static assets on [BLADE](https://github.com/ryuzcorp/blade) behind a [bxum](https://github.com/ryuzcorp/bxum) control plane compatible with the [`void`](https://void.cloud/reference/api) CLI (`VOID_API_URL`).
 
 - **Single native CLI.** `elmo` hosts the control plane, tenant proxy, SQLite migrations, and WebSocket relay on `bxum.server`.
 - **Passkey-first auth.** WebAuthn passkeys (P-256) with Email OTP enrollment/recovery, persistent `bxum.auth` sessions, and manual CLI token approval for cross-machine logins.
@@ -74,7 +74,17 @@ The archive also includes `ui/dist/client`; pass `ELMO_UI_DIR` to point `elmo se
 
 ## Docker
 
-Built with [mise's Docker cookbook](https://mise.jdx.dev/mise-cookbook/docker.html) pattern (`ghcr.io/jdx/mise` binary copy + multi-stage runtime bundling `blade`):
+Prebuilt multi-arch images (`linux/amd64`, `linux/arm64`) are published to GHCR:
+
+```sh
+docker run --rm -p 127.0.0.1:8787:8787 \
+  -e ELMO_INTERNAL_SECRET="$(openssl rand -hex 32)" \
+  -e ELMO_BOOTSTRAP_SECRET="$(openssl rand -hex 32)" \
+  -v elmo-data:/data \
+  ghcr.io/ryuzcorp/elmofire:latest
+```
+
+Or build locally with [mise's Docker cookbook](https://mise.jdx.dev/mise-cookbook/docker.html) pattern (`ghcr.io/jdx/mise` binary copy + multi-stage runtime bundling `blade`):
 
 ```sh
 export ELMO_INTERNAL_SECRET="$(openssl rand -hex 32)"
@@ -133,4 +143,4 @@ See [`examples/`](examples/) for deploying [EmDash](examples/emdash/README.md), 
 
 ## License
 
-elmofire is licensed under the [Apache License, Version 2.0](LICENSE).
+Elmofire is licensed under the [Apache License, Version 2.0](LICENSE).

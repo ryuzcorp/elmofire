@@ -4,7 +4,7 @@ namespace elmo.cli
 priv fn env_platform(port: u16) -> elmo.core.PlatformConfig needs { std.sys.Env } {
     let default_origin = "http://localhost:$port"
     elmo.core.PlatformConfig {
-        display_name: std.sys.Env.var("ELMO_DISPLAY_NAME") ?? "elmofire",
+        display_name: std.sys.Env.var("ELMO_DISPLAY_NAME") ?? "Elmofire",
         api_url: std.sys.Env.var("ELMO_API_URL") ?? default_origin.clone(),
         proxy_url: std.sys.Env.var("ELMO_PROXY_URL") ?? default_origin,
         app_domain: std.sys.Env.var("ELMO_APP_DOMAIN") ?? "apps.elmo.localhost",
@@ -301,12 +301,12 @@ priv fn path_exists(p: str) -> bool needs { std.sys.Fs } {
 }
 
 priv fn print_usage() needs { std.sys.Stdio } fails { std.sys.IoError } {
-    std.sys.Stdio.write_out("elmofire v${elmo.core.PLATFORM_VERSION} — self-hosted Void-compatible PaaS\n")?
+    std.sys.Stdio.write_out("Elmofire v${elmo.core.PLATFORM_VERSION} — self-hosted Void-compatible PaaS\n")?
     std.sys.Stdio.write_out("\nUsage:\n")?
     std.sys.Stdio.write_out("  elmo serve    Start the local control plane and tenant proxy (default)\n")?
     std.sys.Stdio.write_out("  elmo info     Print the Void Platform discovery document (JSON)\n")?
     std.sys.Stdio.write_out("  elmo doctor   Check runtime dependencies and required secret configuration\n")?
-    std.sys.Stdio.write_out("  elmo version  Print the elmofire version\n")?
+    std.sys.Stdio.write_out("  elmo version  Print the Elmofire version\n")?
     std.sys.Stdio.write_out("  elmo help     Show this help message\n")?
     std.sys.Stdio.write_out("\nKey environment variables:\n")?
     std.sys.Stdio.write_out("  ELMO_PORT               HTTP listen port on 127.0.0.1 (default: 8787)\n")?
@@ -357,7 +357,7 @@ pub fn main() needs { bxum.server.Peers, std.sys.Clock } fails { bxum.server.Ser
             let has_internal = !(std.sys.Env.var("ELMO_INTERNAL_SECRET") ?? "").is_empty()
             let has_bootstrap = !(std.sys.Env.var("ELMO_BOOTSTRAP_SECRET") ?? "").trim().is_empty()
             let has_cf_mail = !(std.sys.Env.var("ELMO_CF_EMAIL_TOKEN") ?? "").is_empty()
-            std.sys.Stdio.write_out("elmofire v${elmo.core.PLATFORM_VERSION}\n")?
+            std.sys.Stdio.write_out("Elmofire v${elmo.core.PLATFORM_VERSION}\n")?
             std.sys.Stdio.write_out("  migrations/0001_init.sql: $has_migrations\n")?
             std.sys.Stdio.write_out("  wrangler.json:            $has_wrangler\n")?
             std.sys.Stdio.write_out("  ui assets/source:         $has_ui (${ui_dir_check})\n")?
@@ -504,7 +504,7 @@ pub fn main() needs { bxum.server.Peers, std.sys.Clock } fails { bxum.server.Ser
         // each migration against `<data_dir>/<physical_id>.sqlite`
         // transactionally (SPEC §7.5).
         provide { elmo.db.PersistSqlite(db_path), elmo.db.ProjectDbSqlite(data_dir), elmo.artifacts.FsBlobStore(artifacts_dir) } {
-            std.sys.Stdio.write_out("elmofire v${elmo.core.PLATFORM_VERSION} listening on http://127.0.0.1:$port (VOID_API_URL=${platform.api_url})\n")?
+            std.sys.Stdio.write_out("Elmofire v${elmo.core.PLATFORM_VERSION} listening on http://127.0.0.1:$port (VOID_API_URL=${platform.api_url})\n")?
             if use_cf_email {
                 provide { CloudflareEmailSender(cf_account, cf_email_token, email_from, mail_dir) } {
                     bxum.server.serve(port, { mut r =>
