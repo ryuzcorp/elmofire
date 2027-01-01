@@ -254,6 +254,32 @@ test "upload urls verify expiring hmac signatures and reject forgeries" {
     assert !verify_upload_query(query, "worker", "prj_1", sha, "wrong", 1_000_000)
     assert !verify_upload_query(query, "assets", "prj_1", sha, secret, 1_000_000)
     assert !verify_upload_query("", "worker", "prj_1", sha, secret, 1_000_000)
+    // Fail-closed: an empty internal secret rejects even a URL signed with "".
+    let empty_url = sign_upload_url("https://api.elmo.local/internal/upload/worker/prj_1/${sha}", "worker", "prj_1", sha, 1_000_000, "")
+    let empty_start = (try empty_url.find("?")).ok() ?? 0
+    let empty_query = empty_url[empty_start + 1..empty_url.len()].clone()
+    assert !verify_upload_query(empty_query, "worker", "prj_1", sha, "", 1_000_000)
+}
+
+test "bootstrap_ok fails closed when ELMO_BOOTSTRAP_SECRET is unset or empty" {
+    assert !bootstrap_ok("", "")
+    assert !bootstrap_ok("anything", "")
+    assert !bootstrap_ok("anything", "   ")
+    assert !bootstrap_ok("wrong", "s3cr3t")
+    assert bootstrap_ok("s3cr3t", "s3cr3t")
+    assert bootstrap_ok("  s3cr3t  ", "s3cr3t")
+}
+
+test "signed_upload_plan fails closed when internal secret is empty" {
+    let idx = std.sync.Mutex.new(elmo.artifacts.ArtifactIndex.new())
+    let mods: Vec<elmo.artifacts.ModuleDescriptor> = [elmo.artifacts.ModuleDescriptor {
+        path: "worker.js",
+        sha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        size: 12,
+    }]
+    let res = try signed_upload_plan(idx, "https://api.elmo.local", "", "worker", "prj_1", mods.view_of(), true, 1_000_000)
+    assert res is .Err(e) && e.code is .InternalError
+    let _ = std.sync.Mutex.into_inner(move idx)
 }
 
 test "oauth gates loopback and same-origin redirects and platform webauthn origins" {

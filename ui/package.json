@@ -5,7 +5,7 @@
   "scripts": {
     "dev": "vite",
     "typecheck": "tsc --noEmit",
-    "build": "tsc --noEmit && NODE_EXECUTABLE=$(mise which node) vite build && NODE_EXECUTABLE=$(mise which node) vite build --ssr",
+    "build": "tsc --noEmit && NODE_EXECUTABLE=${NODE_EXECUTABLE:-$(mise which node 2>/dev/null || command -v node)} vite build && NODE_EXECUTABLE=${NODE_EXECUTABLE:-$(mise which node 2>/dev/null || command -v node)} vite build --ssr",
     "ssr": "node dist/ssr/main.js"
   },
   "dependencies": {

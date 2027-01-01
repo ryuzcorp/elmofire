@@ -3,6 +3,7 @@
 .blade/
 target/
 bin/
+dist/
 build/
 data/
 DATA/

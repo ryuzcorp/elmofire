@@ -298,11 +298,10 @@ pub struct AuthConfig {
     pub operatorSecret: str = "",
 }
 
-/// Whether `provided` satisfies the bootstrap secret. With no secret
-/// configured (local dev), any value passes; the caller additionally gates on
-/// setup-pending.
+/// Whether `provided` satisfies the bootstrap secret. Fail-closed: when no
+/// secret is configured, ownership cannot be claimed.
 priv fn bootstrap_ok(provided: str, secret: str) -> bool {
-    if secret.is_empty() { return true }
+    if secret.trim().is_empty() { return false }
     elmo.auth.constant_time_eq(elmo.auth.sha256_hex(secret), elmo.auth.sha256_hex(provided.trim()))
 }
 
@@ -1002,9 +1001,13 @@ pub fn sign_upload_url(base: str, kind: str, project_id: str, sha: str, now_ms: 
     "${base}?exp=${exp}&sig=${sig}"
 }
 
-/// Verifies `?exp=&sig=` on an upload PUT: well-formed, unexpired, exact
-/// signature (constant-time), and bound to this kind/project/digest (B4).
+/// Verifies `?exp=&sig=` on an upload PUT: fail-closed on empty secret,
+/// well-formed, unexpired, exact signature (constant-time), and bound to this
+/// kind/project/digest (B4).
 pub fn verify_upload_query(query: str, kind: str, project_id: str, sha: str, secret: str, now_ms: u64) -> bool {
+    if secret.is_empty() {
+        return false
+    }
     let exp_s = (try std.url.query_param(query, "exp")).ok() ?? ""
     let sig = (try std.url.query_param(query, "sig")).ok() ?? ""
     if exp_s.is_empty() || sig.is_empty() {
@@ -1045,6 +1048,9 @@ pub fn signed_upload_plan(
     use_store: bool,
     now_ms: u64,
 ) -> elmo.artifacts.UploadPlan fails { elmo.core.ApiError } {
+    if internal_secret.is_empty() {
+        fail elmo.core.ApiError.new(.InternalError, "Internal service secret is not configured; set ELMO_INTERNAL_SECRET.")
+    }
     check_module_sizes(modules)?
     let ns = if kind == "worker" {
         elmo.artifacts.workers_namespace(project_id.clone())?
@@ -3292,6 +3298,9 @@ pub fn routes(
         let count = authn.with { mut a => elmo.auth.AuthStore.user_count(a) }
         if !pending && count != 0 {
             return .Err(elmo.core.ApiError.new(.Forbidden, "Setup already completed; ask an owner to invite you."))
+        }
+        if auth_cfg.bootstrapSecret.trim().is_empty() {
+            return .Err(elmo.core.ApiError.new(.InternalError, "Bootstrap secret is not configured; set ELMO_BOOTSTRAP_SECRET to claim ownership."))
         }
         if !bootstrap_ok(body.value.secret, auth_cfg.bootstrapSecret.clone()) {
             return .Err(elmo.core.ApiError.new(.Forbidden, "Bootstrap secret is invalid."))

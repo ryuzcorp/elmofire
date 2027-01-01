@@ -25,6 +25,37 @@ See [SPEC.md](./SPEC.md) for the full architecture and API specification.
 | `elmo.worker` | `pkg/worker` | BLADE Blood Worker entrypoint (`wrangler.json`) running `elmo.api` + `elmo.coordinators` |
 | `elmo.cli` | `pkg/cli` | Native `elmo` operator CLI (`serve`, `info`, `doctor`) running on `bxum.server` |
 
+## Install `elmo` CLI
+
+Download the release archive for your architecture (`linux-amd64` or `linux-arm64`) from GitHub Releases, verify `SHA256SUMS`, and install:
+
+```sh
+tar -xzf elmo-<version>-linux-amd64.tar.gz
+sudo install -m 0755 elmo /usr/local/bin/elmo
+elmo --version
+elmo doctor
+```
+
+Operating a local instance (required secrets fail closed when unset):
+
+```sh
+export ELMO_INTERNAL_SECRET="$(openssl rand -hex 32)"
+export ELMO_BOOTSTRAP_SECRET="$(openssl rand -hex 32)"
+ELMO_UI_DIR="$PWD/ui" elmo serve
+```
+
+CLI commands: `elmo serve` (default), `elmo info`, `elmo doctor`, `elmo version`, `elmo help`.
+
+## Docker
+
+Built with [mise's Docker cookbook](https://mise.jdx.dev/mise-cookbook/docker.html) pattern (`ghcr.io/jdx/mise` binary copy + multi-stage runtime with `blade`):
+
+```sh
+export ELMO_INTERNAL_SECRET="$(openssl rand -hex 32)"
+export ELMO_BOOTSTRAP_SECRET="$(openssl rand -hex 32)"
+docker compose up --build
+```
+
 ## Quick Start
 
 ```sh
@@ -37,6 +68,8 @@ blood check
 blood test
 
 # 3a. Run standalone native control plane on bxum.server (:8787)
+ELMO_INTERNAL_SECRET="$(openssl rand -hex 32)" \
+ELMO_BOOTSTRAP_SECRET="$(openssl rand -hex 32)" \
 blood run elmo.cli.main -- serve
 
 # 3b. Or run as a Blood Worker + Durable Object cells on BLADE
@@ -45,3 +78,7 @@ blade serve .
 # 4. Point the void CLI at elmofire
 VOID_API_URL=http://127.0.0.1:8787 npx void connect http://127.0.0.1:8787
 ```
+
+## License
+
+Licensed under the [Apache License, Version 2.0](./LICENSE).

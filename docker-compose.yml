@@ -1,0 +1,15 @@
+services:
+  elmo:
+    build: .
+    ports:
+      - "127.0.0.1:8787:8787"
+    environment:
+      ELMO_API_URL: ${ELMO_API_URL:-http://localhost:8787}
+      ELMO_APP_DOMAIN: ${ELMO_APP_DOMAIN:-apps.elmo.localhost}
+      ELMO_INTERNAL_SECRET: ${ELMO_INTERNAL_SECRET:?set ELMO_INTERNAL_SECRET (e.g. openssl rand -hex 32)}
+      ELMO_BOOTSTRAP_SECRET: ${ELMO_BOOTSTRAP_SECRET:?set ELMO_BOOTSTRAP_SECRET (e.g. openssl rand -hex 32)}
+    volumes:
+      - elmo-data:/data
+
+volumes:
+  elmo-data:

@@ -1,0 +1,15 @@
+.git
+.github
+bin
+data
+dist
+vendor
+node_modules
+ui/node_modules
+ui/dist
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+.env
+.env.*
+secrets.env

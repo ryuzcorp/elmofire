@@ -1,4 +1,4 @@
-/// Operator CLI (`blood run elmo.cli.main -- serve | info | doctor`).
+/// Operator CLI (`elmo serve | info | doctor | version | help`).
 namespace elmo.cli
 
 priv fn env_platform(port: u16) -> elmo.core.PlatformConfig needs { std.sys.Env } {
@@ -300,12 +300,41 @@ priv fn path_exists(p: str) -> bool needs { std.sys.Fs } {
     (try std.sys.Fs.exists(p)).ok() ?? false
 }
 
+priv fn print_usage() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("elmofire v${elmo.core.PLATFORM_VERSION} — self-hosted Void-compatible PaaS\n")?
+    std.sys.Stdio.write_out("\nUsage:\n")?
+    std.sys.Stdio.write_out("  elmo serve    Start the local control plane and tenant proxy (default)\n")?
+    std.sys.Stdio.write_out("  elmo info     Print the Void Platform discovery document (JSON)\n")?
+    std.sys.Stdio.write_out("  elmo doctor   Check runtime dependencies and required secret configuration\n")?
+    std.sys.Stdio.write_out("  elmo version  Print the elmofire version\n")?
+    std.sys.Stdio.write_out("  elmo help     Show this help message\n")?
+    std.sys.Stdio.write_out("\nKey environment variables:\n")?
+    std.sys.Stdio.write_out("  ELMO_PORT               HTTP listen port on 127.0.0.1 (default: 8787)\n")?
+    std.sys.Stdio.write_out("  ELMO_DATA_DIR           Control database & artifact storage dir (default: data)\n")?
+    std.sys.Stdio.write_out("  ELMO_UI_DIR             Built UI directory containing dist/client (default: ui)\n")?
+    std.sys.Stdio.write_out("  ELMO_API_URL            Public control-plane URL (default: http://localhost:$$ELMO_PORT)\n")?
+    std.sys.Stdio.write_out("  ELMO_APP_DOMAIN         Wildcard tenant domain (default: apps.elmo.localhost)\n")?
+    std.sys.Stdio.write_out("  ELMO_INTERNAL_SECRET    Required HMAC secret for signed artifact uploads & /internal/*\n")?
+    std.sys.Stdio.write_out("  ELMO_BOOTSTRAP_SECRET   Required secret for initial /auth/bootstrap owner claim\n")?
+    std.sys.Stdio.write_out("  ELMO_BLADE_BIN          Path to blade binary (default: /usr/local/bin/blade)\n")?
+}
+
 pub fn main() needs { bxum.server.Peers, std.sys.Clock } fails { bxum.server.ServeError, bxum.inertia.ConfigError, std.sys.IoError } {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let args = std.os.args()
         let cmd = if args.len() > 0 { args[0].clone() } else { "serve" }
         let port = parse_port()
         let platform = env_platform(port)
+
+        if cmd == "version" || cmd == "--version" || cmd == "-v" {
+            std.sys.Stdio.write_out("elmo ${elmo.core.PLATFORM_VERSION}\n")?
+            return
+        }
+
+        if cmd == "help" || cmd == "--help" || cmd == "-h" {
+            print_usage()?
+            return
+        }
 
         if cmd == "info" {
             let doc = elmo.core.DiscoveryDocument.from_config(platform)
@@ -319,20 +348,31 @@ pub fn main() needs { bxum.server.Peers, std.sys.Clock } fails { bxum.server.Ser
         if cmd == "doctor" {
             let has_migrations = path_exists("migrations/0001_init.sql")
             let has_wrangler = path_exists("wrangler.json")
-            let has_ui = path_exists("ui/package.json")
+            let ui_dir_check = std.sys.Env.var("ELMO_UI_DIR") ?? "ui"
+            let has_ui = path_exists("${ui_dir_check}/dist/client/.vite/manifest.json") || path_exists("ui/package.json")
             let has_db = path_exists(db_path.clone())
             let blade_bin = std.sys.Env.var("ELMO_BLADE_BIN") ?? "/usr/local/bin/blade"
             let has_blade = path_exists(blade_bin.clone())
             let has_bwrap = path_exists("/usr/bin/bwrap")
+            let has_internal = !(std.sys.Env.var("ELMO_INTERNAL_SECRET") ?? "").is_empty()
+            let has_bootstrap = !(std.sys.Env.var("ELMO_BOOTSTRAP_SECRET") ?? "").trim().is_empty()
             let has_cf_mail = !(std.sys.Env.var("ELMO_CF_EMAIL_TOKEN") ?? "").is_empty()
             std.sys.Stdio.write_out("elmofire v${elmo.core.PLATFORM_VERSION}\n")?
             std.sys.Stdio.write_out("  migrations/0001_init.sql: $has_migrations\n")?
             std.sys.Stdio.write_out("  wrangler.json:            $has_wrangler\n")?
-            std.sys.Stdio.write_out("  ui/package.json:          $has_ui\n")?
+            std.sys.Stdio.write_out("  ui assets/source:         $has_ui (${ui_dir_check})\n")?
             std.sys.Stdio.write_out("  control.sqlite:           $has_db (${db_path})\n")?
             std.sys.Stdio.write_out("  blade runtime:            $has_blade (${blade_bin})\n")?
             std.sys.Stdio.write_out("  bubblewrap (/usr/bin):    $has_bwrap\n")?
+            std.sys.Stdio.write_out("  ELMO_INTERNAL_SECRET:     $has_internal\n")?
+            std.sys.Stdio.write_out("  ELMO_BOOTSTRAP_SECRET:    $has_bootstrap\n")?
             std.sys.Stdio.write_out("  CF email sending token:   $has_cf_mail\n")?
+            return
+        }
+
+        if cmd != "serve" {
+            std.sys.Stdio.eprintln("elmo: unknown command '${cmd}'")
+            print_usage()?
             return
         }
 
@@ -376,6 +416,12 @@ pub fn main() needs { bxum.server.Peers, std.sys.Clock } fails { bxum.server.Ser
             bootstrapSecret: std.sys.Env.var("ELMO_BOOTSTRAP_SECRET") ?? "",
             internalSecret: std.sys.Env.var("ELMO_INTERNAL_SECRET") ?? "",
             operatorSecret: std.sys.Env.var("ELMO_OPERATOR_SECRET") ?? "",
+        }
+        if auth_cfg.internalSecret.is_empty() {
+            std.sys.Stdio.eprintln("elmofire: WARNING: ELMO_INTERNAL_SECRET is unset; signed artifact uploads and /internal/* endpoints will fail closed")
+        }
+        if auth_cfg.bootstrapSecret.trim().is_empty() {
+            std.sys.Stdio.eprintln("elmofire: WARNING: ELMO_BOOTSTRAP_SECRET is unset; /auth/bootstrap owner claim will fail closed")
         }
         let aux = std.sync.Mutex.new(elmo.api.ControlAux.new())
         defer { let _ = std.sync.Mutex.into_inner(move aux) }
