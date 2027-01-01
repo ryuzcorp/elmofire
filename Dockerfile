@@ -37,7 +37,7 @@ RUN ./scripts/build.sh
 FROM ubuntu:24.04 AS runtime
 
 ARG TARGETARCH
-ARG BLADE_VERSION=0.1.0-beta.16
+ARG BLADE_VERSION=0.1.0-beta.20
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
