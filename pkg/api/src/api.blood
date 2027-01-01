@@ -4803,7 +4803,7 @@ pub fn routes(
             .Ok(bxum.Json { value: list })
         })
 
-        r.put3("/{id}/secrets/{name}", { (p: bxum.Path<SecretPath>, body: bxum.Json<SecretValueInput>, req: bxum.Request) -> Result<bxum.StatusCode, elmo.core.ApiError> =>
+        r.put3("/{id}/secrets/{name}", { (p: bxum.Path<SecretPath>, body: bxum.Json<SecretValueInput>, req: bxum.Request) -> Result<bxum.Json<OkWarningsResponse>, elmo.core.ApiError> =>
             let (gate_proj, _) = require_project_access(req.headers.clone(), authn, aux, store, p.value.id.clone(), "developer", now_ms())?
             // Token-bearer callers need `secrets:write` (or `admin`) for secret
             // writes: a `deploy`-scoped CI token deploys but never rewrites
@@ -4840,7 +4840,7 @@ pub fn routes(
                 s.bump_secret_epoch(proj.id.clone())
             }
             store.with { mut s => try { s.flush_secrets(proj.id.clone(), ts)? } }?
-            bxum.StatusCode.NoContent
+            bxum.Json { value: OkWarningsResponse { ok: true, id: name, warnings: [] } }
         } })
 
         r.delete2("/{id}/secrets/{name}", { (p: bxum.Path<SecretPath>, req: bxum.Request) -> Result<bxum.Json<OkWarningsResponse>, elmo.core.ApiError> =>
@@ -5418,12 +5418,12 @@ pub fn routes(
             }
         })
 
-        r.delete2("/{id}/email/destinations/{destId}", { (p: bxum.Path<DestPath>, req: bxum.Request) -> Result<bxum.StatusCode, elmo.core.ApiError> =>
+        r.delete2("/{id}/email/destinations/{destId}", { (p: bxum.Path<DestPath>, req: bxum.Request) -> Result<bxum.Json<OkWarningsResponse>, elmo.core.ApiError> =>
             let _ = require_project_access(req.headers.clone(), authn, aux, store, p.value.id.clone(), "developer", now_ms())?
             let removed = aux.with { mut a => a.email.remove_destination(p.value.id, p.value.destId) }
             if removed {
                 sync_project_email(store, aux, p.value.id.clone(), now_ms())?
-                .Ok(.NoContent)
+                .Ok(bxum.Json { value: OkWarningsResponse { ok: true, id: p.value.destId.clone(), warnings: [] } })
             } else {
                 .Err(elmo.core.ApiError.new(.NotFound, "Destination '${p.value.destId}' was not found."))
             }
@@ -5476,12 +5476,12 @@ pub fn routes(
             }
         })
 
-        r.delete2("/{id}/email/domains/{domain}", { (p: bxum.Path<DomainPath>, req: bxum.Request) -> Result<bxum.StatusCode, elmo.core.ApiError> =>
+        r.delete2("/{id}/email/domains/{domain}", { (p: bxum.Path<DomainPath>, req: bxum.Request) -> Result<bxum.Json<OkWarningsResponse>, elmo.core.ApiError> =>
             let _ = require_project_access(req.headers.clone(), authn, aux, store, p.value.id.clone(), "developer", now_ms())?
             let removed = aux.with { mut a => a.email.remove_domain(p.value.id, p.value.domain) }
             if removed {
                 sync_project_email(store, aux, p.value.id.clone(), now_ms())?
-                .Ok(.NoContent)
+                .Ok(bxum.Json { value: OkWarningsResponse { ok: true, id: p.value.domain.clone(), warnings: [] } })
             } else {
                 .Err(elmo.core.ApiError.new(.NotFound, "Domain '${p.value.domain}' was not found."))
             }

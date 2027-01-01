@@ -12,6 +12,7 @@ pub struct RevalidateRequest {
 pub struct RevalidateResponse {
     pub purgedPaths: u64,
     pub purgedTags: u64,
+    pub purged: u64 = 0,
 }
 
 @derive(std.Json, Eq, Show)
@@ -27,6 +28,7 @@ pub fn summarize_revalidation(req: RevalidateRequest) -> RevalidateResponse {
     RevalidateResponse {
         purgedPaths: req.paths.len(),
         purgedTags: req.tags.len(),
+        purged: req.paths.len() + req.tags.len(),
     }
 }
 
@@ -155,5 +157,6 @@ pub fn apply_revalidation(dispatch: RevalidateDispatch) -> RevalidateResponse {
     RevalidateResponse {
         purgedPaths: dispatch.paths.len(),
         purgedTags: dispatch.tags.len(),
+        purged: dispatch.paths.len() + dispatch.tags.len(),
     }
 }
