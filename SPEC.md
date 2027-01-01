@@ -1,7 +1,7 @@
 # elmofire — Technical Specification
 
 > **Location:** `~/Developer/elmo`
-> **Language:** [Blood](https://blood-lang.org/) (0.0.25+)
+> **Language:** [Blood](https://blood-lang.org/) (0.0.30+)
 > **Runtime & Storage:** [`@blade/`](../blade) (BLADE — Blood Workers, Cells, `blade.artifact`, `blade.oidc`, `fleet`)
 > **HTTP Framework:** [`@bxum/`](../bxum) (bxum + Inertia adapter)
 > **Minimal UI:** [`@ilha/`](../ilha) + `coatx` + `@ilha/ui-sdk` (auth & approval pages only)

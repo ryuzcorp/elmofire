@@ -4132,8 +4132,8 @@ pub fn routes(
             let target = body.value.deploymentId.clone()
             // Instant rollback: the retained release pack is re-activated and the live pointer
             // swings back to it — no re-upload, no rebuild.
-            let updated = artifact_idx.with { mut idx =>
-                store.with { mut s => try {
+            let updated = artifact_idx.with { (mut idx) -> Result<elmo.db.ProjectRecord, elmo.core.ApiError> =>
+                store.with { (mut s) -> Result<elmo.db.ProjectRecord, elmo.core.ApiError> => try {
                     let .Some(p) = s.find_project(project_ref) else {
                         return Result.Err<elmo.db.ProjectRecord, elmo.core.ApiError>(elmo.core.ApiError.new(.NotFound, "Project '${project_ref}' was not found."))
                     }

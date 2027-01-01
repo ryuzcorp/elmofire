@@ -1,5 +1,5 @@
 name: blood
-description: Installs Blood 0.0.25, Nub, and clang/lld, caching Blood object files between CI runs.
+description: Installs Blood 0.0.30, Nub, and clang/lld, caching Blood object files between CI runs.
 inputs:
   job:
     description: Cache bucket name (empty skips object caching for release builds).
@@ -16,15 +16,15 @@ runs:
         PACKAGES: ${{ inputs.packages }}
       run: |
         case $(uname -m) in
-          x86_64) arch=x86_64 sha256=0c5e90877eda2a174500dbe02f37b35b0c5e771a7e60919b3eb42cb517fd7e84 ;;
-          aarch64) arch=arm64 sha256=68a0dd09f4386ee8a39c4120857e015fc94afa1830ca98341bb7a0fb294b2249 ;;
+          x86_64) arch=x86_64 sha256=634709a5df3dcea0b6922ad6d48c426cfe92987f1457c4a13e678ab4915cf1ab ;;
+          aarch64) arch=arm64 sha256=db755c912a1de54152ba1cb7bebcc0cf7266356416df4f29e650df3bae96a387 ;;
           *) echo "unsupported arch: $(uname -m)" >&2; exit 1 ;;
         esac
         sudo apt-get update -qq
         # shellcheck disable=SC2086
         sudo apt-get install -y -qq clang lld $PACKAGES
-        archive=blood-0.0.25-linux-$arch.tar.gz
-        curl -fsSL -o "$RUNNER_TEMP/$archive" "https://github.com/anomalyco/blood/releases/download/v0.0.25/$archive"
+        archive=blood-0.0.30-linux-$arch.tar.gz
+        curl -fsSL -o "$RUNNER_TEMP/$archive" "https://github.com/anomalyco/blood/releases/download/v0.0.30/$archive"
         echo "$sha256  $RUNNER_TEMP/$archive" | sha256sum -c -
         mkdir -p "$RUNNER_TEMP/blood"
         tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP/blood"
@@ -33,8 +33,8 @@ runs:
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ~/.cache/blood/objs
-        key: elmo-objects-0.0.25-${{ runner.arch }}-${{ inputs.job }}-${{ github.sha }}
-        restore-keys: elmo-objects-0.0.25-${{ runner.arch }}-${{ inputs.job }}-
+        key: elmo-objects-0.0.30-${{ runner.arch }}-${{ inputs.job }}-${{ github.sha }}
+        restore-keys: elmo-objects-0.0.30-${{ runner.arch }}-${{ inputs.job }}-
     - if: inputs.job != ''
       shell: bash
       run: blood cache prune --max-gb 1

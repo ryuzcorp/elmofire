@@ -4,8 +4,8 @@ Lock {
       name: "artifact"
       url: "https://github.com/ryuzcorp/blade.git"
       version: "0.1.0-beta.15"
-      ref: "refs/tags/v0.1.0-beta.15"
-      commit: "cd249c10dc6d89d0160ba86bdfbff870482debc7"
+      ref: "refs/tags/v0.1.0-beta.16"
+      commit: "e0d7d793d3231df14a0dd877338a118976eb5efb"
       hash: "blake3:886d9f6ea87704907b7bc6e7ca715fe3a06d80f285d60ebf6cf45d4647288abd"
       path: "pkg/artifact"
     }
@@ -13,29 +13,29 @@ Lock {
       name: "bsqlite"
       url: "https://github.com/anomalyco/blood.git"
       version: "0.1.0"
-      ref: "refs/tags/v0.0.25"
-      commit: "427981f4d5a53da52eaa1f70b75170bd23c2de46"
-      hash: "blake3:0b4426d11974e886ac3b12c4ab2630d7d8eae745d23aa20ae221bdec1ef13e7a"
+      ref: "refs/tags/v0.0.30"
+      commit: "c28f09053cb2fdabfd3bd6ee6aa8222ad3614309"
+      hash: "blake3:e77b922ac52e53bd28e6757b9e252a8897d21b73c1ee7c4af5631bd16b32795e"
       path: "pkg/bsqlite"
-      caps: [.Clock, .Fs, .Stdio]
+      caps: [.Clock, .Fs, .Random, .Stdio]
     }
     LockedDep {
       name: "bxum"
       url: "https://github.com/ryuzcorp/bxum.git"
-      version: "0.8.1"
-      ref: "refs/tags/v0.8.1"
-      commit: "c59f429cc6efd2ca4ad67dbf136dcf3022df203f"
-      hash: "blake3:427b0f33895821ef7225e2c630bb988623c3fa2a92f948f593738025af333b7b"
+      version: "0.8.3"
+      ref: "refs/tags/v0.8.3"
+      commit: "7c28446659806e3354be0ac747532f79551792fe"
+      hash: "blake3:13ffeac463d4436923f721c22dc5b8aebfe0dea3d8dde1bc56c8af43c1a185e4"
       path: "pkg/bxum"
       caps: [.Fs, .Net, .Scheduler]
     }
     LockedDep {
       name: "bxum.auth"
       url: "https://github.com/ryuzcorp/bxum.git"
-      version: "0.8.1"
-      ref: "refs/tags/v0.8.1"
-      commit: "c59f429cc6efd2ca4ad67dbf136dcf3022df203f"
-      hash: "blake3:7bfd138a2021da8d296e078765a01861481dbfa6ef3a5417f965ab27461b82a1"
+      version: "0.8.3"
+      ref: "refs/tags/v0.8.3"
+      commit: "7c28446659806e3354be0ac747532f79551792fe"
+      hash: "blake3:9f519161675a4134103356a95b9706fae1a9107d0151b80a960153a09d3f1dc7"
       path: "pkg/auth"
       deps: ["bxum", "bxum.extra"]
       caps: [.Clock, .Fs, .Net, .Random, .Scheduler]
@@ -43,10 +43,10 @@ Lock {
     LockedDep {
       name: "bxum.extra"
       url: "https://github.com/ryuzcorp/bxum.git"
-      version: "0.8.1"
-      ref: "refs/tags/v0.8.1"
-      commit: "c59f429cc6efd2ca4ad67dbf136dcf3022df203f"
-      hash: "blake3:1287beaf4e40310490ec3e23ab7611f71dd5d9914206445964654a0fd9105849"
+      version: "0.8.3"
+      ref: "refs/tags/v0.8.3"
+      commit: "7c28446659806e3354be0ac747532f79551792fe"
+      hash: "blake3:40a7e4c8c8af32eba51aecc321a49774dce3ebe6f5b92d1de2cd7c437d688eaa"
       path: "pkg/extra"
       deps: ["bxum"]
       caps: [.Fs, .Net, .Random, .Scheduler]
@@ -54,10 +54,10 @@ Lock {
     LockedDep {
       name: "bxum.inertia"
       url: "https://github.com/ryuzcorp/bxum.git"
-      version: "0.8.1"
-      ref: "refs/tags/v0.8.1"
-      commit: "c59f429cc6efd2ca4ad67dbf136dcf3022df203f"
-      hash: "blake3:e13996ed777655a7701841e37a8e20ec4dd29d88359e75663270cf8f2a491585"
+      version: "0.8.3"
+      ref: "refs/tags/v0.8.3"
+      commit: "7c28446659806e3354be0ac747532f79551792fe"
+      hash: "blake3:ea080a65405db2cde1364d95b789057e1f35ebe1feda4940d04ccf35918a44b0"
       path: "pkg/inertia"
       deps: ["bxum", "bxum.extra"]
       caps: [.Clock, .Fs, .Net, .Random, .Scheduler, .Stdio]
@@ -65,10 +65,10 @@ Lock {
     LockedDep {
       name: "bxum.layers"
       url: "https://github.com/ryuzcorp/bxum.git"
-      version: "0.8.1"
-      ref: "refs/tags/v0.8.1"
-      commit: "c59f429cc6efd2ca4ad67dbf136dcf3022df203f"
-      hash: "blake3:9d587d214b767db30af8b0a328771ed7d1928f5f761da04909b750581a883cf4"
+      version: "0.8.3"
+      ref: "refs/tags/v0.8.3"
+      commit: "7c28446659806e3354be0ac747532f79551792fe"
+      hash: "blake3:d544594046b0a3e2a3f270cb9a86ca715a450401cd94f1df7b072afb20b530bf"
       path: "pkg/layers"
       deps: ["bxum", "bxum.extra"]
       caps: [.Clock, .Fs, .Net, .Random, .Scheduler]
@@ -76,20 +76,21 @@ Lock {
     LockedDep {
       name: "bxum.server"
       url: "https://github.com/ryuzcorp/bxum.git"
-      version: "0.8.1"
-      ref: "refs/tags/v0.8.1"
-      commit: "c59f429cc6efd2ca4ad67dbf136dcf3022df203f"
-      hash: "blake3:ecb6746d4f37091a2af6c819723e29d5f8416728a7a06768a0b7f02667c9e6d7"
+      version: "0.8.3"
+      ref: "refs/tags/v0.8.3"
+      commit: "7c28446659806e3354be0ac747532f79551792fe"
+      hash: "blake3:27a5a0d20c91da783c38e7b6500f9784f33055d36c4fe4db68933cc6a7dfb6bf"
       path: "pkg/server"
       deps: ["bxum"]
       caps: [.Clock, .Env, .Fs, .Net, .Process, .Scheduler, .Stdio]
+      allow_ffi: true
     }
     LockedDep {
       name: "oidc"
       url: "https://github.com/ryuzcorp/blade.git"
       version: "0.1.0-beta.15"
-      ref: "refs/tags/v0.1.0-beta.15"
-      commit: "cd249c10dc6d89d0160ba86bdfbff870482debc7"
+      ref: "refs/tags/v0.1.0-beta.16"
+      commit: "e0d7d793d3231df14a0dd877338a118976eb5efb"
       hash: "blake3:d884ef033446d8c424c86ba0bcf679dc81775b81639bedc62dcb7e280cd54545"
       path: "pkg/oidc"
       caps: [.Clock, .Fs, .Random]
@@ -98,9 +99,9 @@ Lock {
       name: "worker"
       url: "https://github.com/ryuzcorp/blade.git"
       version: "0.1.0-beta.15"
-      ref: "refs/tags/v0.1.0-beta.15"
-      commit: "cd249c10dc6d89d0160ba86bdfbff870482debc7"
-      hash: "blake3:e34acbeefd14645a9de0a79f68bd78925d5ab01be5735cb4fc10968baa7619ca"
+      ref: "refs/tags/v0.1.0-beta.16"
+      commit: "e0d7d793d3231df14a0dd877338a118976eb5efb"
+      hash: "blake3:7be0b304ec85a30fe6422b22a3cc28baf4a29f8404a8d7b10cd231174e56aa51"
       path: "pkg/worker"
       caps: [.Clock, .Fs, .Net, .Random, .Scheduler, .Stdio]
       allow_ffi: true

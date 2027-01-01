@@ -5,10 +5,10 @@ Package {
     caps: [.Clock, .Env, .Fs, .Net, .Random, .Scheduler, .Stdio]
     test_caps: [.Clock, .Env, .Fs, .Net, .Random, .Scheduler, .Stdio]
     deps: [
-        Dep { name: "bxum.auth", source: .Git { url: "https://github.com/ryuzcorp/bxum.git", tag: "v0.8.1", path: "pkg/auth" }, caps: [.Clock, .Fs, .Net, .Random, .Scheduler] }
-        Dep { name: "bxum", source: .Git { url: "https://github.com/ryuzcorp/bxum.git", tag: "v0.8.1", path: "pkg/bxum" }, caps: [.Fs, .Net, .Scheduler] }
-        Dep { name: "bxum.inertia", source: .Git { url: "https://github.com/ryuzcorp/bxum.git", tag: "v0.8.1", path: "pkg/inertia" }, caps: [.Clock, .Fs, .Net, .Random, .Scheduler, .Stdio] }
-        Dep { name: "bxum.extra", source: .Git { url: "https://github.com/ryuzcorp/bxum.git", tag: "v0.8.1", path: "pkg/extra" }, caps: [.Fs, .Net, .Random, .Scheduler] }
+        Dep { name: "bxum.auth", source: .Git { url: "https://github.com/ryuzcorp/bxum.git", tag: "v0.8.3", path: "pkg/auth" }, caps: [.Clock, .Fs, .Net, .Random, .Scheduler] }
+        Dep { name: "bxum", source: .Git { url: "https://github.com/ryuzcorp/bxum.git", tag: "v0.8.3", path: "pkg/bxum" }, caps: [.Fs, .Net, .Scheduler] }
+        Dep { name: "bxum.inertia", source: .Git { url: "https://github.com/ryuzcorp/bxum.git", tag: "v0.8.3", path: "pkg/inertia" }, caps: [.Clock, .Fs, .Net, .Random, .Scheduler, .Stdio] }
+        Dep { name: "bxum.extra", source: .Git { url: "https://github.com/ryuzcorp/bxum.git", tag: "v0.8.3", path: "pkg/extra" }, caps: [.Fs, .Net, .Random, .Scheduler] }
         Dep { name: "elmo.core", caps: [.Fs, .Net, .Scheduler] }
         Dep { name: "elmo.db", caps: [.Clock, .Fs, .Net, .Random, .Scheduler, .Stdio] }
         Dep { name: "elmo.artifacts", caps: [.Clock, .Env, .Fs, .Net, .Random, .Scheduler] }
@@ -19,7 +19,7 @@ Package {
         Dep { name: "elmo.tail", caps: [] }
         Dep { name: "elmo.email", caps: [] }
         Dep { name: "elmo.builder", caps: [] }
-        Dep { name: "oidc", source: .Git { url: "https://github.com/ryuzcorp/blade.git", tag: "v0.1.0-beta.15", path: "pkg/oidc" }, caps: [.Clock, .Fs, .Random] }
-        Dep { name: "worker", source: .Git { url: "https://github.com/ryuzcorp/blade.git", tag: "v0.1.0-beta.15", path: "pkg/worker" }, caps: [.Clock, .Fs, .Net, .Random, .Scheduler, .Stdio], allow_ffi: true }
+        Dep { name: "oidc", source: .Git { url: "https://github.com/ryuzcorp/blade.git", tag: "v0.1.0-beta.16", path: "pkg/oidc" }, caps: [.Clock, .Fs, .Random] }
+        Dep { name: "worker", source: .Git { url: "https://github.com/ryuzcorp/blade.git", tag: "v0.1.0-beta.16", path: "pkg/worker" }, caps: [.Clock, .Fs, .Net, .Random, .Scheduler, .Stdio], allow_ffi: true }
     ]
 }

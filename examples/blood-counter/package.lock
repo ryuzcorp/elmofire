@@ -4,9 +4,9 @@ Lock {
       name: "worker"
       url: "https://github.com/ryuzcorp/blade.git"
       version: "0.1.0-beta.15"
-      ref: "refs/tags/v0.1.0-beta.15"
-      commit: "cd249c10dc6d89d0160ba86bdfbff870482debc7"
-      hash: "blake3:e34acbeefd14645a9de0a79f68bd78925d5ab01be5735cb4fc10968baa7619ca"
+      ref: "refs/tags/v0.1.0-beta.16"
+      commit: "e0d7d793d3231df14a0dd877338a118976eb5efb"
+      hash: "blake3:7be0b304ec85a30fe6422b22a3cc28baf4a29f8404a8d7b10cd231174e56aa51"
       path: "pkg/worker"
       caps: [.Fs, .Net, .Scheduler]
       allow_ffi: true
