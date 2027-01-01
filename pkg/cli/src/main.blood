@@ -971,6 +971,7 @@ pub fn main() needs { bxum.server.Peers, std.sys.Clock } fails { bxum.server.Ser
         // each migration against `<data_dir>/<physical_id>.sqlite`
         // transactionally (SPEC §7.5).
         let build_data_dir = data_dir.clone()
+        let build_db_path = db_path.clone()
         provide { elmo.db.PersistSqlite(db_path), elmo.db.ProjectDbSqlite(data_dir), elmo.artifacts.FsBlobStore(artifacts_dir), elmo.api.NoBuildTrigger } {
             std.sys.Stdio.write_out("Elmofire v${elmo.core.PLATFORM_VERSION} listening on http://127.0.0.1:$port (VOID_API_URL=${platform.api_url})\n")?
             if use_cf_email {
@@ -1003,7 +1004,7 @@ pub fn main() needs { bxum.server.Peers, std.sys.Clock } fails { bxum.server.Ser
                                 bxum.Router.respond(mut r, bxum.MethodFilter.GET, "/ws", { (req: bxum.Request, mut out: bxum.Wire) -> () => relay_websocket_to_blade(req, mut out) })
                                 elmo.api.routes(mut r, platform, inertia_cfg, store, artifact_idx, auth_cfg, aux, authn)
                                 native_verify_domain_routes(mut r, platform.clone(), store, authn, aux)
-                                native_build_routes(mut r, build_data_dir.clone(), platform.app_domain.clone(), store, artifact_idx, authn, aux)
+                                native_build_routes(mut r, build_data_dir.clone(), build_db_path.clone(), platform.app_domain.clone(), store, artifact_idx, authn, aux)
                                 elmo.api.container_routes(mut r, ct_runtime_dir.clone(), ct_status.clone(), store, authn, aux)
                             }
                         }
@@ -1039,7 +1040,7 @@ pub fn main() needs { bxum.server.Peers, std.sys.Clock } fails { bxum.server.Ser
                                 bxum.Router.respond(mut r, bxum.MethodFilter.GET, "/ws", { (req: bxum.Request, mut out: bxum.Wire) -> () => relay_websocket_to_blade(req, mut out) })
                                 elmo.api.routes(mut r, platform, inertia_cfg, store, artifact_idx, auth_cfg, aux, authn)
                                 native_verify_domain_routes(mut r, platform.clone(), store, authn, aux)
-                                native_build_routes(mut r, build_data_dir.clone(), platform.app_domain.clone(), store, artifact_idx, authn, aux)
+                                native_build_routes(mut r, build_data_dir.clone(), build_db_path.clone(), platform.app_domain.clone(), store, artifact_idx, authn, aux)
                                 elmo.api.container_routes(mut r, ct_runtime_dir.clone(), ct_status.clone(), store, authn, aux)
                             }
                         }

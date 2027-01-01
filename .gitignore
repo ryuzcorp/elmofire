@@ -21,3 +21,6 @@ ui/dist/
 .env
 .env.*
 .dev.vars
+
+# Local announcement video assets & renders
+video/
