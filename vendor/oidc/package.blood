@@ -1,7 +1,0 @@
-/// Vendored from `github:ryuzcorp/blade@v0.1.0-beta.9` (`pkg/oidc`) with `.Env` added to `caps`
-/// so external workspace consumers pass `blood check` on `oidc.deploy_issuer` / `oidc.issuer_for`.
-/// Switch back to `source: .Git` once `blade` adds `.Env` to `pkg/oidc/package.blood`.
-Package {
-    name: "oidc"
-    caps: [.Clock, .Env, .Fs, .Random]
-}

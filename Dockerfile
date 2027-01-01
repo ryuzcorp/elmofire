@@ -31,14 +31,13 @@ RUN cd ui && nub install && nub run build
 COPY workspace.blood package.lock ./
 COPY migrations ./migrations
 COPY scripts/build.sh ./scripts/build.sh
-COPY vendor ./vendor
 COPY pkg ./pkg
 RUN ./scripts/build.sh
 
 FROM ubuntu:24.04 AS runtime
 
 ARG TARGETARCH
-ARG BLADE_VERSION=0.1.0-beta.14
+ARG BLADE_VERSION=0.1.0-beta.15
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
@@ -47,8 +46,8 @@ RUN apt-get update \
         curl \
     && rm -rf /var/lib/apt/lists/* \
     && case "${TARGETARCH}" in \
-        amd64) sha256="d52e8b708ee75849b2ac5823a3861990cb74d4ee484c495152dc91f18245ef45" ;; \
-        arm64) sha256="fdd4ce4a004892d64d4ac1773031421c36b0c5aa56fb3d27129ed8837bbe1593" ;; \
+        amd64) sha256="27c23882e509ab16287667c937494de925c60e426c5fc803f0121de4b71ef856" ;; \
+        arm64) sha256="77bde6f8bf6544501ee63901601d8c29a09dee11ccf2faf7b9b95d964e54e18c" ;; \
         *) echo "unsupported TARGETARCH: ${TARGETARCH}" >&2; exit 1 ;; \
     esac \
     && tmp="$(mktemp -d)" \
