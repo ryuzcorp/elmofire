@@ -46,8 +46,8 @@ RUN apt-get update \
         curl \
     && rm -rf /var/lib/apt/lists/* \
     && case "${TARGETARCH}" in \
-        amd64) sha256="5f7c7828debfad96818201be51daa49d02ce60ef9a87e863f3210abc3916217e" ;; \
-        arm64) sha256="2c7399af0f5037ca1dbd177c001346ff7ed7645837d1499f160466339f5da2ce" ;; \
+        amd64) sha256="7de732bc8c440c574cf5164c3507cf7b00d481b49dd6b2a2f6a8b3531c80f649" ;; \
+        arm64) sha256="1145c39307d5db4fcabc9d77ca57cd27ff613f4d9a5e625d2435b7d748d1cf41" ;; \
         *) echo "unsupported TARGETARCH: ${TARGETARCH}" >&2; exit 1 ;; \
     esac \
     && tmp="$(mktemp -d)" \
