@@ -170,9 +170,6 @@ export default function Home(props: BludPageProps) {
                 <a class="ef-btn ef-btn-primary" href={startHref}>
                   Get started →
                 </a>
-                <a class="ef-btn ef-btn-ghost" href="#film">
-                  Watch 0.1 film
-                </a>
                 <a class="ef-btn ef-btn-ghost" href={refHref}>
                   API Reference
                 </a>
@@ -211,41 +208,13 @@ export default function Home(props: BludPageProps) {
           </div>
         </section>
 
-        {/* ANNOUNCEMENT FILM */}
-        <section id="film" class="ef-band ef-section-pad">
-          <Ticks />
-          <p class="ef-eyebrow">
-            <span class="ef-spark" aria-hidden="true" />
-            <span>01 // Announcement Film</span>
-          </p>
-          <h2 class="ef-h2">Elmofire 0.1 in 36 seconds.</h2>
-          <p class="ef-lead">
-            Workers, Firecracker Containers, Blood native runtime, stock Void CLI, and fail-closed security — rendered with Bloodshot.
-          </p>
-          <div class="ef-film-shell">
-            <div class="ef-film-bar">
-              <span>ELMOFIRE-0.1-ANNOUNCEMENT.MP4</span>
-              <span class="ef-cyan">1080P · 60 FPS · 0:36</span>
-            </div>
-            <video
-              class="ef-film-video"
-              controls
-              playsinline
-              preload="metadata"
-              poster={`${props.root}media/film-poster.jpg`}
-            >
-              <source src={`${props.root}media/elmofire-0.1-announcement.mp4`} type="video/mp4" />
-            </video>
-          </div>
-        </section>
-
         {/* CLOUDFLARE WORKER APIS */}
         <section id="worker-apis" class="ef-band">
           <Ticks />
           <div class="ef-section-pad">
             <p class="ef-eyebrow">
               <span class="ef-spark" aria-hidden="true" />
-              <span>02 // Cloudflare Worker APIs</span>
+              <span>01 // Cloudflare Worker APIs</span>
             </p>
             <h2 class="ef-h2">Standard edge primitives. Local native speed.</h2>
             <p class="ef-lead">
@@ -269,7 +238,7 @@ export default function Home(props: BludPageProps) {
           <Ticks />
           <p class="ef-eyebrow">
             <span class="ef-spark" aria-hidden="true" />
-            <span>03 // Cloudflare Containers on Firecracker</span>
+            <span>02 // Cloudflare Containers on Firecracker</span>
           </p>
           <h2 class="ef-h2">
             Real Linux microVMs. <span class="ef-cyan">Zero Docker daemon.</span>
@@ -323,7 +292,7 @@ export default function Home(props: BludPageProps) {
           <Ticks />
           <p class="ef-eyebrow">
             <span class="ef-spark" aria-hidden="true" />
-            <span>04 // Written in Blood · Self-Hosting</span>
+            <span>03 // Written in Blood · Self-Hosting</span>
           </p>
           <h2 class="ef-h2">One native stack. Run it anywhere.</h2>
           <p class="ef-lead">
@@ -360,7 +329,7 @@ export default function Home(props: BludPageProps) {
           <Ticks />
           <p class="ef-eyebrow">
             <span class="ef-spark" aria-hidden="true" />
-            <span>05 // Void CLI · Teams · Git</span>
+            <span>04 // Void CLI · Teams · Git</span>
           </p>
           <h2 class="ef-h2">Stock Void CLI. Teams and Git built in.</h2>
           <p class="ef-lead">
@@ -411,7 +380,7 @@ export default function Home(props: BludPageProps) {
           <div class="ef-section-pad">
             <p class="ef-eyebrow">
               <span class="ef-spark" aria-hidden="true" />
-              <span>06 // Fail-Closed Security Model</span>
+              <span>05 // Fail-Closed Security Model</span>
             </p>
             <h2 class="ef-h2">No passwords. No silent fallbacks.</h2>
             <p class="ef-lead">
@@ -439,7 +408,7 @@ export default function Home(props: BludPageProps) {
           <div class="ef-section-pad">
             <p class="ef-eyebrow">
               <span class="ef-spark" aria-hidden="true" />
-              <span>07 // Built For</span>
+              <span>06 // Built For</span>
             </p>
             <h2 class="ef-h2">One engine. Four ways to run it.</h2>
             <p class="ef-lead">

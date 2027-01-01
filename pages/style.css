@@ -539,34 +539,6 @@ body {
   color: var(--ef-fg-muted);
 }
 
-/* Announcement Film Section */
-.ef-film-shell {
-  margin-top: 2.25rem;
-  border: 1px solid var(--ef-line-strong);
-  background: #040508;
-}
-
-.ef-film-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 0.65rem 1rem;
-  border-bottom: 1px solid var(--ef-line);
-  background: var(--ef-surface);
-  font-family: var(--font-mono);
-  font-size: 0.72rem;
-  letter-spacing: 0.08em;
-  color: var(--ef-fg-muted);
-  text-transform: uppercase;
-}
-
-.ef-film-video {
-  display: block;
-  width: 100%;
-  aspect-ratio: 16 / 9;
-  background: #06070a;
-}
-
 /* Architectural Cell Grids (3x2, 2x2) */
 .ef-grid-3 {
   display: grid;
