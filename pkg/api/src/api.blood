@@ -296,6 +296,67 @@ pub struct AuthConfig {
     /// Optional operator credential (`X-Elmo-Operator` header) accepted on the
     /// operator/usage endpoints in addition to owner/admin sessions (B5).
     pub operatorSecret: str = "",
+    /// When true, new account registration and Email OTP issuance are restricted
+    /// to existing accounts, emails in `allowedEmails`, or emails with a pending
+    /// unexpired project invitation (`ELMO_INVITE_ONLY`).
+    pub inviteOnly: bool = false,
+    /// Optional comma-separated allowlist of emails permitted to register when
+    /// `inviteOnly` is enabled (`ELMO_ALLOWED_EMAILS`).
+    pub allowedEmails: str = "",
+}
+
+/// Parses a boolean environment flag (`1`, `true`, `yes`, `on`, case-insensitive).
+pub fn parse_env_bool(raw: str) -> bool {
+    let v = std.text.lower(raw.trim())
+    v == "1" || v == "true" || v == "yes" || v == "on"
+}
+
+/// Whether `email` matches an entry in a comma-separated allowlist.
+pub fn is_allowlisted_email(allowlist: str, email: str) -> bool {
+    let wanted = std.text.lower(email.trim())
+    if wanted.is_empty() || allowlist.trim().is_empty() { return false }
+    for entry in allowlist.split(",") {
+        let norm = std.text.lower(entry.trim())
+        if !norm.is_empty() && norm == wanted {
+            return true
+        }
+    }
+    false
+}
+
+/// Enforces invite-only signup policy for new account registration and Email OTP
+/// issuance. Existing accounts are always allowed so passkey recovery and adding
+/// a new passkey keep working. When `cfg.inviteOnly` is true, unknown emails
+/// must match `cfg.allowedEmails` or hold a pending, unexpired invitation.
+pub fn check_signup_allowed(
+    authn: view std.sync.Mutex<elmo.auth.AuthStore>,
+    aux: view std.sync.Mutex<ControlAux>,
+    cfg: AuthConfig,
+    email: str,
+    now_ms: u64,
+) -> Result<(), elmo.core.ApiError> {
+    if !cfg.inviteOnly {
+        return .Ok(())
+    }
+    let trimmed = email.trim()
+    let lowered = std.text.lower(trimmed.clone())
+    let existing = authn.with { mut a =>
+        match a.lookup_user_by_email(trimmed.clone()) {
+            .Some(u) => Option.Some(u),
+            .None => a.lookup_user_by_email(lowered.clone()),
+        }
+    }
+    if existing is .Some(_) {
+        return .Ok(())
+    }
+    if is_allowlisted_email(cfg.allowedEmails.clone(), trimmed.clone()) {
+        return .Ok(())
+    }
+    let invited = aux.with { mut x => x.members.has_active_invitation(trimmed.clone(), now_ms) }
+    if invited {
+        return .Ok(())
+    }
+    .Err(elmo.core.ApiError.new(.Forbidden, "Signups on this Elmofire instance are invite-only. Ask an owner for an invitation."))
 }
 
 /// Whether `provided` satisfies the bootstrap secret. Fail-closed: when no
@@ -1768,6 +1829,20 @@ pub fn MemberRegistry.invitations_for_email(registry: MemberRegistry, email: str
         }
     }
     out
+}
+
+/// Whether `email` currently holds at least one pending, unexpired project invitation.
+pub fn MemberRegistry.has_active_invitation(registry: MemberRegistry, email: str, now_ms: u64) -> bool {
+    let wanted = std.text.lower(email.trim())
+    if wanted.is_empty() { return false }
+    for id in registry.invitations.keys_view() {
+        if registry.invitations.lookup(id) is .Some(invitation) {
+            if invitation.status == "pending" && now_ms <= invitation.expiresAt && std.text.lower(invitation.email.trim()) == wanted {
+                return true
+            }
+        }
+    }
+    false
 }
 
 /// GitHub connection for managed builds: one link per project, secret minted
@@ -3389,6 +3464,9 @@ pub fn routes(
             return .Err(elmo.core.ApiError.new(.InvalidRequest, "A valid email address is required for passkey options."))
         }
         let kind = if body.value.kind == "registration" { "registration" } else { "authentication" }
+        if kind == "registration" {
+            check_signup_allowed(authn, aux, auth_cfg.clone(), email.clone(), now)?
+        }
         let origin = if body.value.origin.len() != 0 { body.value.origin.clone() } else { platform.api_url.clone() }
         if !is_allowed_webauthn_origin(origin.clone(), platform.api_url.clone()) {
             return .Err(elmo.core.ApiError.new(.InvalidRequest, "This WebAuthn origin is not allowed for this platform."))
@@ -3433,6 +3511,7 @@ pub fn routes(
         }
         let kind = body.value.kind.clone()
         let user = if kind == "registration" {
+            check_signup_allowed(authn, aux, auth_cfg.clone(), email.clone(), now)?
             // First key enrolls directly: an account with zero enrolled keys
             // needs no enrollment grant. Accounts that already hold keys
             // must present an OTP-issued grant here (logged-out rotation);
@@ -3501,6 +3580,7 @@ pub fn routes(
             return .Err(elmo.core.ApiError.new(.InvalidRequest, "A valid email address is required for Email OTP."))
         }
         let now = now_ms()
+        check_signup_allowed(authn, aux, auth_cfg.clone(), email.clone(), now)?
         let ip = peer_ip(req)
         let allowed = authn.with { mut a => a.otp_allowed(email.clone(), ip.clone(), now) }
         match allowed {
@@ -3525,6 +3605,7 @@ pub fn routes(
     r.post("/auth/otp/verify", { (body: bxum.Json<OtpVerifyInput>) -> Result<bxum.Json<OtpVerifyOutput>, elmo.core.ApiError> =>
         let email = body.value.email.trim()
         let now = now_ms()
+        check_signup_allowed(authn, aux, auth_cfg.clone(), email.clone(), now)?
         let verified = authn.with { mut a => a.verify_otp(email.clone(), body.value.code.trim(), now) }
         flush_auth_otps(authn, now)?
         verified?
@@ -5900,7 +5981,8 @@ pub fn routes(
     } })
 
     // 5. Minimal Inertia Browser Auth & CLI Approval UI
-    elmo.ui.routes(mut r, inertia_cfg, platform)
+    let ui_platform = elmo.core.PlatformConfig { invite_only: auth_cfg.inviteOnly || platform.invite_only, ..platform.clone() }
+    elmo.ui.routes(mut r, inertia_cfg, ui_platform)
 }
 
 /// HTTP DCV verification for custom domains (`POST /projects/:id/domains/:domainId/verify`).

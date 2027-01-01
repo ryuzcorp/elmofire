@@ -66,6 +66,7 @@ pub fn routes(mut r: bxum.Router, inertia_cfg: bxum.inertia.Config, platform: el
             shared.prop("platformName", platform.display_name.clone())
             shared.prop("apiUrl", platform.api_url.clone())
             shared.prop("setupPending", platform.setup_pending)
+            shared.prop("inviteOnly", platform.invite_only)
         }) { mut r =>
             r.get("/setup", { (inertia: bxum.inertia.Inertia) -> bxum.inertia.Page =>
                 let page = inertia.render("Auth/Bootstrap")
@@ -80,12 +81,14 @@ pub fn routes(mut r: bxum.Router, inertia_cfg: bxum.inertia.Config, platform: el
                 page.prop("state", q.value.state)
                 page.prop("factors", ["passkey", "email_otp"].to_vec())
                 page.prop("githubEnabled", platform.github_enabled)
+                page.prop("inviteOnly", platform.invite_only)
                 page
             })
 
             r.get("/auth/register", { (inertia: bxum.inertia.Inertia) -> bxum.inertia.Page =>
                 let page = inertia.render("Auth/Register")
                 page.prop("factors", ["email_otp", "passkey"].to_vec())
+                page.prop("inviteOnly", platform.invite_only)
                 page
             })
 

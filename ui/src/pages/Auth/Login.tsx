@@ -15,6 +15,7 @@ interface LoginProps {
   redirectUri?: string;
   state?: string;
   githubEnabled?: boolean;
+  inviteOnly?: boolean;
 }
 
 const Login = (props: LoginProps) => {
@@ -44,7 +45,12 @@ const Login = (props: LoginProps) => {
         body: JSON.stringify({ email: email(), kind: "authentication" }),
       });
       if (!optRes.ok) {
-        statusError.set("Could not start Passkey challenge. Register first if this is a new account.");
+        let message = "Could not start Passkey challenge. Register first if this is a new account.";
+        try {
+          const err = await optRes.json();
+          if (typeof err?.message === "string" && err.message) message = err.message;
+        } catch { /* keep default */ }
+        statusError.set(message);
         return;
       }
       const opts = await optRes.json();
@@ -133,7 +139,12 @@ const Login = (props: LoginProps) => {
         body: JSON.stringify({ email: email(), kind: "registration" }),
       });
       if (!optRes.ok) {
-        statusError.set("Could not start Passkey enrollment. Try again.");
+        let message = "Could not start Passkey enrollment. Try again.";
+        try {
+          const err = await optRes.json();
+          if (typeof err?.message === "string" && err.message) message = err.message;
+        } catch { /* keep default */ }
+        statusError.set(message);
         return;
       }
       const opts = await optRes.json();
@@ -241,7 +252,12 @@ const Login = (props: LoginProps) => {
         return;
       }
       if (!sendRes.ok) {
-        statusError.set("Could not send the Email OTP code.");
+        let message = "Could not send the Email OTP code.";
+        try {
+          const err = await sendRes.json();
+          if (typeof err?.message === "string" && err.message) message = err.message;
+        } catch { /* keep default */ }
+        statusError.set(message);
         return;
       }
       statusError.set("");

@@ -9,7 +9,11 @@ import { label } from "coatx/label";
 import { atom } from "ilha";
 import { createPasskey } from "../../lib/webauthn";
 
-const Register = () => {
+interface RegisterProps {
+  inviteOnly?: boolean;
+}
+
+const Register = (props: RegisterProps) => {
   const email = atom("");
   const displayName = atom("");
   const step = atom<"details" | "passkey" | "done">("details");
@@ -37,7 +41,12 @@ const Register = () => {
         body: JSON.stringify({ email: email(), kind: "registration" }),
       });
       if (!optRes.ok) {
-        statusError.set("Could not start Passkey enrollment. Try again.");
+        let message = "Could not start Passkey enrollment. Try again.";
+        try {
+          const err = await optRes.json();
+          if (typeof err?.message === "string" && err.message) message = err.message;
+        } catch { /* keep default */ }
+        statusError.set(message);
         return;
       }
       const opts = await optRes.json();
@@ -99,7 +108,11 @@ const Register = () => {
                     : "Enrolled"}
             </span>
           </div>
-          <p class={cardDescription()}>Enter your email, then register your Passkey — no codes needed.</p>
+          <p class={cardDescription()}>
+            {props.inviteOnly
+              ? "This Elmofire instance is invite-only. Enter your invited email address to enroll a Passkey."
+              : "Enter your email, then register your Passkey — no codes needed."}
+          </p>
         </div>
 
         <div class={`${cardContent()} elmo-stack`}>

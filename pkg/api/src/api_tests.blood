@@ -881,3 +881,60 @@ test "void cli iso timestamps and view encoding" {
     assert zt_prot.contains("\"desired_protected\":true")
     assert zt_prot.contains("\"state\":\"protected\"")
 }
+
+test "invite-only signup policy gates unknown emails and permits existing, allowlisted, and active invitations" {
+    assert parse_env_bool("true")
+    assert parse_env_bool("1")
+    assert parse_env_bool(" YES ")
+    assert parse_env_bool("On")
+    assert !parse_env_bool("")
+    assert !parse_env_bool("false")
+    assert !parse_env_bool("0")
+
+    assert is_allowlisted_email("alice@example.com, Bob@Example.com ", "bob@example.com")
+    assert !is_allowlisted_email("alice@example.com", "stranger@example.com")
+    assert !is_allowlisted_email("", "alice@example.com")
+
+    let authn = std.sync.Mutex.new(elmo.auth.AuthStore {})
+    let aux = std.sync.Mutex.new(ControlAux.new())
+    let now: u64 = 10_000
+
+    // Open signup mode permits unknown emails.
+    let open_cfg = AuthConfig { inviteOnly: false }
+    assert check_signup_allowed(authn, aux, open_cfg, "stranger@example.com", now) is .Ok
+
+    // Invite-only mode rejects unknown emails with Forbidden.
+    let locked_cfg = AuthConfig { inviteOnly: true, allowedEmails: "vip@example.com" }
+    let denied = check_signup_allowed(authn, aux, locked_cfg.clone(), "stranger@example.com", now)
+    assert denied is .Err(e) && e.code is .Forbidden
+
+    // Allowlisted email is permitted case-insensitively.
+    assert check_signup_allowed(authn, aux, locked_cfg.clone(), "VIP@Example.com", now) is .Ok
+
+    // Existing users are always permitted (for passkey recovery and add-key).
+    authn.with { mut a =>
+        let _ = a.find_or_create_user("owner@example.com", now)
+    }
+    assert check_signup_allowed(authn, aux, locked_cfg.clone(), "owner@example.com", now) is .Ok
+
+    // Pending, unexpired invitation permits the invited email.
+    let inv = aux.with { mut x =>
+        try x.members.invite("inv_1", "prj_1", "friend@example.com", "developer", "owner", now)
+    }
+    assert inv is .Ok
+    assert check_signup_allowed(authn, aux, locked_cfg.clone(), "Friend@Example.com", now + 1000) is .Ok
+
+    // Expired invitation is rejected.
+    let after_expiry = now + 604_800_001
+    let expired = check_signup_allowed(authn, aux, locked_cfg.clone(), "friend@example.com", after_expiry)
+    assert expired is .Err(e) && e.code is .Forbidden
+
+    // Revoked invitation is rejected even before expiry.
+    let revoked = aux.with { mut x => try x.members.revoke_invitation("inv_1", "owner") }
+    assert revoked is .Ok
+    let denied_revoked = check_signup_allowed(authn, aux, locked_cfg.clone(), "friend@example.com", now + 1000)
+    assert denied_revoked is .Err(e) && e.code is .Forbidden
+
+    let _ = std.sync.Mutex.into_inner(move aux)
+    let _ = std.sync.Mutex.into_inner(move authn)
+}

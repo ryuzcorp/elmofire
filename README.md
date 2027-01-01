@@ -100,6 +100,8 @@ docker compose up --build
 |---|---|---|
 | `ELMO_INTERNAL_SECRET` | Yes | HMAC-signs upload URLs and guards `/internal/*`; uploads fail closed when unset |
 | `ELMO_BOOTSTRAP_SECRET` | Yes | Gates initial `/auth/bootstrap` owner claim; bootstrap fails closed when unset |
+| `ELMO_INVITE_ONLY` | Recommended | Set to `true` to restrict new signups and Email OTPs to invited or allowlisted emails |
+| `ELMO_ALLOWED_EMAILS` | No | Comma-separated email allowlist permitted to register when `ELMO_INVITE_ONLY=true` |
 | `ELMO_COOKIE_SECRET` | Recommended | 64-byte hex key for browser session cookies (persisted in SQLite if unset) |
 | `ELMO_API_URL` | Production | Public control-plane origin (e.g. `https://api.elmofire.com`) |
 | `ELMO_APP_DOMAIN` | Production | Wildcard tenant domain (default: `apps.elmo.localhost`) |

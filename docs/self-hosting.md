@@ -13,6 +13,8 @@ Elmofire is built to run comfortably on a single Linux VM, homelab server, or ba
 | --- | --- | --- |
 | `ELMO_INTERNAL_SECRET` | *(required)* | HMAC-signs upload URLs and guards `/internal/*` |
 | `ELMO_BOOTSTRAP_SECRET` | *(required)* | Gates initial owner bootstrap |
+| `ELMO_INVITE_ONLY` | `false` | Set to `true` to lock new account registration to invited or allowlisted emails |
+| `ELMO_ALLOWED_EMAILS` | *(empty)* | Optional comma-separated email allowlist when `ELMO_INVITE_ONLY=true` |
 | `ELMO_API_URL` | `http://127.0.0.1:8787` | Public control-plane origin (e.g. `https://api.elmofire.com`) |
 | `ELMO_APP_DOMAIN` | `apps.elmo.localhost` | Wildcard tenant domain (e.g. `elmofire.com`) |
 | `ELMO_PORT` | `8787` | Listen port on `127.0.0.1` |

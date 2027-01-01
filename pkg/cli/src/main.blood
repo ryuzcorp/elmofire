@@ -11,6 +11,7 @@ priv fn env_platform(port: u16) -> elmo.core.PlatformConfig needs { std.sys.Env 
         installation_id: std.sys.Env.var("ELMO_INSTALLATION_ID") ?? "elmo-local-01",
         setup_pending: true,
         github_enabled: !(std.sys.Env.var("ELMO_GITHUB_CLIENT_ID") ?? "").is_empty(),
+        invite_only: elmo.api.parse_env_bool(std.sys.Env.var("ELMO_INVITE_ONLY") ?? ""),
     }
 }
 
@@ -447,6 +448,8 @@ priv fn print_usage() needs { std.sys.Stdio } fails { std.sys.IoError } {
     std.sys.Stdio.write_out("  ELMO_APP_DOMAIN         Wildcard tenant domain (default: apps.elmo.localhost)\n")?
     std.sys.Stdio.write_out("  ELMO_INTERNAL_SECRET    Required HMAC secret for signed artifact uploads & /internal/*\n")?
     std.sys.Stdio.write_out("  ELMO_BOOTSTRAP_SECRET   Required secret for initial /auth/bootstrap owner claim\n")?
+    std.sys.Stdio.write_out("  ELMO_INVITE_ONLY        Restrict new signups to invited or allowlisted emails (true/false)\n")?
+    std.sys.Stdio.write_out("  ELMO_ALLOWED_EMAILS     Optional comma-separated email allowlist when invite-only is enabled\n")?
     std.sys.Stdio.write_out("  ELMO_SECRET_KEY         Persistent 32-byte hex/passphrase key for sealing project secrets\n")?
     std.sys.Stdio.write_out("  ELMO_BLADE_BIN          Path to blade binary (default: /usr/local/bin/blade)\n")?
     std.sys.Stdio.write_out("  ELMO_FIRECRACKER_BIN    Path to firecracker binary for Containers\n")?
@@ -505,6 +508,7 @@ pub fn main() needs { bxum.server.Peers, std.sys.Clock } fails { bxum.server.Ser
             let has_bootstrap = !(std.sys.Env.var("ELMO_BOOTSTRAP_SECRET") ?? "").trim().is_empty()
             let has_seal_key = !(std.sys.Env.var("ELMO_SECRET_KEY") ?? "").trim().is_empty()
             let has_cf_mail = !(std.sys.Env.var("ELMO_CF_EMAIL_TOKEN") ?? "").is_empty()
+            let invite_only = elmo.api.parse_env_bool(std.sys.Env.var("ELMO_INVITE_ONLY") ?? "")
             std.sys.Stdio.write_out("Elmofire v${elmo.core.PLATFORM_VERSION}\n")?
             std.sys.Stdio.write_out("  migrations/0001_init.sql: $has_migrations\n")?
             std.sys.Stdio.write_out("  wrangler.json:            $has_wrangler\n")?
@@ -517,6 +521,7 @@ pub fn main() needs { bxum.server.Peers, std.sys.Clock } fails { bxum.server.Ser
             std.sys.Stdio.write_out("  container kernel:         $has_kernel\n")?
             std.sys.Stdio.write_out("  ELMO_INTERNAL_SECRET:     $has_internal\n")?
             std.sys.Stdio.write_out("  ELMO_BOOTSTRAP_SECRET:    $has_bootstrap\n")?
+            std.sys.Stdio.write_out("  ELMO_INVITE_ONLY:         $invite_only\n")?
             std.sys.Stdio.write_out("  ELMO_SECRET_KEY:          $has_seal_key\n")?
             std.sys.Stdio.write_out("  CF email sending token:   $has_cf_mail\n")?
             return
@@ -568,6 +573,11 @@ pub fn main() needs { bxum.server.Peers, std.sys.Clock } fails { bxum.server.Ser
             bootstrapSecret: std.sys.Env.var("ELMO_BOOTSTRAP_SECRET") ?? "",
             internalSecret: std.sys.Env.var("ELMO_INTERNAL_SECRET") ?? "",
             operatorSecret: std.sys.Env.var("ELMO_OPERATOR_SECRET") ?? "",
+            inviteOnly: elmo.api.parse_env_bool(std.sys.Env.var("ELMO_INVITE_ONLY") ?? ""),
+            allowedEmails: std.sys.Env.var("ELMO_ALLOWED_EMAILS") ?? "",
+        }
+        if auth_cfg.inviteOnly {
+            std.sys.Stdio.write_out("elmofire: invite-only registration enabled (ELMO_INVITE_ONLY=true)\n")?
         }
         if auth_cfg.internalSecret.is_empty() {
             std.sys.Stdio.eprintln("elmofire: WARNING: ELMO_INTERNAL_SECRET is unset; signed artifact uploads and /internal/* endpoints will fail closed")

@@ -19,6 +19,7 @@ Elmofire is designed to fail closed at every boundary. Missing secrets, unauthen
 | --- | --- | --- |
 | `ELMO_INTERNAL_SECRET` | Yes | All signed artifact uploads and `/internal/*` routes fail closed |
 | `ELMO_BOOTSTRAP_SECRET` | Yes | Initial `/auth/bootstrap` owner claim fails closed |
+| `ELMO_INVITE_ONLY` | Recommended | Set to `true` to restrict new signups and Email OTPs to pending invitations or `ELMO_ALLOWED_EMAILS` |
 | `ELMO_COOKIE_SECRET` | Recommended | 64-byte hex cookie signing key (auto-persisted in SQLite if unset) |
 
 ## Sealed project secrets

@@ -204,6 +204,7 @@ pub struct PlatformConfig {
     pub installation_id: str,
     pub setup_pending: bool = true,
     pub github_enabled: bool = false,
+    pub invite_only: bool = false,
 }
 
 pub fn PlatformConfig.local() -> PlatformConfig {

@@ -950,6 +950,8 @@ priv fn worker_auth_config() -> elmo.api.AuthConfig needs { worker.Host } {
         bootstrapSecret: (try worker.text("ELMO_BOOTSTRAP_SECRET")).ok() ?? "",
         internalSecret: (try worker.text("ELMO_INTERNAL_SECRET")).ok() ?? "",
         operatorSecret: (try worker.text("ELMO_OPERATOR_SECRET")).ok() ?? "",
+        inviteOnly: elmo.api.parse_env_bool((try worker.text("ELMO_INVITE_ONLY")).ok() ?? ""),
+        allowedEmails: (try worker.text("ELMO_ALLOWED_EMAILS")).ok() ?? "",
     }
 }
 
@@ -962,6 +964,7 @@ priv fn worker_platform_config() -> elmo.core.PlatformConfig needs { worker.Host
         app_domain: (try worker.text("ELMO_APP_DOMAIN")).ok() ?? base.app_domain,
         installation_id: (try worker.text("ELMO_INSTALLATION_ID")).ok() ?? base.installation_id,
         setup_pending: base.setup_pending,
+        invite_only: elmo.api.parse_env_bool((try worker.text("ELMO_INVITE_ONLY")).ok() ?? ""),
     }
 }
 
