@@ -31,6 +31,10 @@ struct CfEmailPayload {
     text: str,
 }
 
+priv fn curl_cfg_escape(s: str) -> str {
+    s.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "").replace("\r", "")
+}
+
 layer CloudflareEmailSender(account_id: str, token: str, from_addr: str, mail_dir: str): elmo.api.OtpSender needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } {
     fn send_otp(platform_name: str, to: str, code: str, _smtp_host: str) fails { elmo.core.ApiError } {
         let payload = std.json.encode(CfEmailPayload {
@@ -40,14 +44,19 @@ layer CloudflareEmailSender(account_id: str, token: str, from_addr: str, mail_di
             text: "Your ${platform_name} verification code is: ${code}\n\nIt expires in 10 minutes. If you did not request this code, you can ignore this email.\n",
         })
         let url = "https://api.cloudflare.com/client/v4/accounts/${account_id}/email/sending/send"
-        let cfg_text = "header = \"Authorization: Bearer ${token}\"\nheader = \"Content-Type: application/json\"\nurl = \"${url}\"\nrequest = \"POST\"\ndata = \"${payload.replace("\\", "\\\\").replace("\"", "\\\"")}\"\n"
+        let cfg_text = "header = \"Authorization: Bearer ${curl_cfg_escape(token.clone())}\"\nheader = \"Content-Type: application/json\"\nurl = \"${curl_cfg_escape(url)}\"\nrequest = \"POST\"\ndata = \"${curl_cfg_escape(payload)}\"\n"
         let cfg_path = std.path.join(mail_dir.clone(), "elmo-cf-mail-${std.sys.Process.pid()}-${std.sync.next_unique_id()}.cfg")
+        try {
+            let _ = std.sys.Process.run(std.sys.argv_command(["sh", "-c", "umask 077 && : > \"$1\" && chmod 600 \"$1\"", "_", cfg_path.clone()]))?
+        } catch {
+            _ => fail elmo.core.ApiError.new(.InternalError, "Failed to prepare outbound email request."),
+        }
         match try std.sys.Fs.write(cfg_path.clone(), std.bytes.of_str(cfg_text)) {
             .Ok(_) => (),
             .Err(_) => fail elmo.core.ApiError.new(.InternalError, "Failed to prepare outbound email request."),
         }
         defer { let _ = try std.sys.Fs.remove(cfg_path) }
-        let cmd = std.sys.argv_command(["curl", "-fsS", "--max-time", "10", "-K", cfg_path.clone()])
+        let cmd = std.sys.argv_command(["curl", "-fsS", "--proto", "=https", "--max-time", "10", "-K", cfg_path.clone()])
         cmd.timeout_ns = 15_000_000_000
         try {
             let _ = std.sys.Process.run(cmd)?
@@ -510,6 +519,12 @@ pub fn main() needs { bxum.server.Peers, std.sys.Clock } fails { bxum.server.Ser
                     bxum.server.serve(port, { mut r =>
                         r.map_request({ mut req => tenant_host_guard(mut req, platform.api_url.clone(), platform.app_domain.clone(), store, artifact_idx, blade_rt) }) { mut r =>
                             r.map_response({ mut res =>
+                                res.headers.insert("x-content-type-options", "nosniff")
+                                res.headers.insert("referrer-policy", "strict-origin-when-cross-origin")
+                                res.headers.insert("x-frame-options", "DENY")
+                                if platform.api_url.starts_with("https://") {
+                                    res.headers.insert("strict-transport-security", "max-age=31536000; includeSubDomains")
+                                }
                                 if res.headers.get("cache-control") is .None {
                                     let ct = res.headers.get("content-type") ?? ""
                                     if ct.starts_with("text/html") {
@@ -537,6 +552,12 @@ pub fn main() needs { bxum.server.Peers, std.sys.Clock } fails { bxum.server.Ser
                     bxum.server.serve(port, { mut r =>
                         r.map_request({ mut req => tenant_host_guard(mut req, platform.api_url.clone(), platform.app_domain.clone(), store, artifact_idx, blade_rt) }) { mut r =>
                             r.map_response({ mut res =>
+                                res.headers.insert("x-content-type-options", "nosniff")
+                                res.headers.insert("referrer-policy", "strict-origin-when-cross-origin")
+                                res.headers.insert("x-frame-options", "DENY")
+                                if platform.api_url.starts_with("https://") {
+                                    res.headers.insert("strict-transport-security", "max-age=31536000; includeSubDomains")
+                                }
                                 if res.headers.get("cache-control") is .None {
                                     let ct = res.headers.get("content-type") ?? ""
                                     if ct.starts_with("text/html") {

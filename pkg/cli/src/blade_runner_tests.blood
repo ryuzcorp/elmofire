@@ -64,4 +64,20 @@ test "blade_runner classifies websocket upgrades, relay paths, and static passth
     assert !is_static_passthrough_rel("index.html")
     assert blade_instance_key("prj_4", "dpl_1", 0) == "prj_4:dpl_1:s0"
     assert blade_instance_key("prj_4", "dpl_1", 2) != blade_instance_key("prj_4", "dpl_1", 1)
+    // CRLF / header / target smuggling protections
+    assert has_ctl("a\r\nb")
+    assert has_ctl("a\nb")
+    assert has_ctl("a\0b")
+    assert !has_ctl("/api/rooms/r1/socket?v=5")
+    assert !is_safe_header_pair("X-Bad", "ok\r\nInjected: 1")
+    assert !is_safe_header_pair("X Bad", "ok")
+    assert !is_safe_header_pair("X:Bad", "ok")
+    assert is_safe_header_pair("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==")
+    let bad_h = bxum.HeaderMap.new()
+    bad_h.insert("x-evil", "1\r\nHost: evil.com")
+    let sanitized = build_ws_upgrade_request("/ws", "ember.elmofire.com", bad_h.clone())
+    assert !sanitized.contains("x-evil")
+    assert !sanitized.contains("evil.com")
+    assert build_ws_upgrade_request("/ws\r\nHost: evil.com", "ember.elmofire.com", bad_h.clone()).is_empty()
+    assert build_ws_upgrade_request("/ws", "ember.elmofire.com\r\nX-Spoof: 1", bad_h).is_empty()
 }

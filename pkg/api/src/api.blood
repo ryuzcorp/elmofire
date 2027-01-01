@@ -3234,6 +3234,7 @@ pub fn routes(
             return .Err(elmo.core.ApiError.new(.Unauthorized, "Passkey challenge was issued for a different email."))
         }
         authn.with { mut a => a.consume_enroll_grant(body.value.enrollmentToken.trim(), email.clone(), now) }?
+        flush_auth_grants(authn, now)?
         let .Some(att) = oidc.b64u_decode(body.value.attestationObject.trim()) else {
             return .Err(elmo.core.ApiError.new(.InvalidRequest, "attestationObject must be base64url."))
         }
@@ -3265,6 +3266,7 @@ pub fn routes(
             return .Err(elmo.core.ApiError.new(.Unauthorized, "Passkey challenge was issued for a different email."))
         }
         authn.with { mut a => a.consume_enroll_grant(body.value.enrollmentToken.trim(), email.clone(), now) }?
+        flush_auth_grants(authn, now)?
         // Recovery never creates accounts — enroll the replacement key only
         // when the address already has one.
         let found_user = authn.with { mut a => a.lookup_user_by_email(email.clone()) }

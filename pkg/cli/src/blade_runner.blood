@@ -65,7 +65,18 @@ priv fn sync_project_secrets(
 ) needs { std.sys.Fs, std.sys.Process } {
     let .Some(env_text) = elmo.api.render_project_secrets_env(store, proj_id) else { return }
     let tmp_file = "${secrets_file}.tmp"
-    if (try std.sys.Fs.write(tmp_file.clone(), std.bytes.of_str(env_text))) is .Ok(_) {
+    // Pre-create tmp_file with mode 0600 before writing secret bytes (no 0644 TOCTOU window).
+    let pre = std.sys.argv_command(["sh", "-c", "umask 077 && : > \"$1\" && chmod 600 \"$1\"", "_", tmp_file.clone()])
+    pre.stdout = .Capture
+    pre.stderr = .Capture
+    pre.timeout_ns = 2_000_000_000
+    let pre_ok = try {
+        let _ = std.sys.Process.run(pre)?
+        true
+    } catch {
+        _ => false,
+    }
+    if pre_ok && (try std.sys.Fs.write(tmp_file.clone(), std.bytes.of_str(env_text))) is .Ok(_) {
         let cmd = std.sys.argv_command(["sh", "-c", "chmod 600 \"$1\" && mv \"$1\" \"$2\"", "_", tmp_file, secrets_file.clone()])
         cmd.stdout = .Capture
         cmd.stderr = .Capture
@@ -427,14 +438,32 @@ pub fn is_ws_relay_path(path: str) -> bool {
     path.starts_with("/api/") || path.starts_with("/_emdash/") || path == "/ws"
 }
 
+/// True when `s` contains CR, LF, or NUL (unsafe in HTTP headers, URLs, or curl config).
+pub fn has_ctl(s: str) -> bool {
+    s.contains("\r") || s.contains("\n") || s.contains("\0")
+}
+
+/// True when `name`/`value` can be safely serialized into an HTTP/1.1 header line.
+pub fn is_safe_header_pair(name: str, value: str) -> bool {
+    !name.trim().is_empty() && !has_ctl(name.clone()) && !has_ctl(value) && !name.contains(":") && !name.contains(" ")
+}
+
 /// Builds the raw HTTP/1.1 WebSocket upgrade request to send to loopback `blade`.
+/// Returns `""` when `target` or `raw_host` contains control chars or whitespace.
 pub fn build_ws_upgrade_request(target: str, raw_host: str, headers: bxum.HeaderMap) -> str {
+    if has_ctl(target.clone()) || target.contains(" ") || target.contains("\t")
+        || has_ctl(raw_host.clone()) || raw_host.contains(" ") || raw_host.contains("\t") {
+        return ""
+    }
     let out = "GET ${target} HTTP/1.1\r\nHost: ${raw_host}\r\nX-Forwarded-Proto: https\r\n"
     for f in headers.fields() {
         let k = std.text.lower(f.name.trim())
         if k == "host" || k == "content-length" || k == "transfer-encoding"
             || k.starts_with("cf-") || k.starts_with("x-forwarded-")
             || k.starts_with("x-elmo-ws-") {
+            continue
+        }
+        if !is_safe_header_pair(f.name.clone(), f.value.clone()) {
             continue
         }
         out.push("${f.name}: ${f.value}\r\n")
@@ -453,6 +482,10 @@ priv fn ws_err_response(status: bxum.StatusCode, err_code: str, msg: str) -> bxu
 /// Relays a full-duplex WebSocket connection from `out` to `127.0.0.1:<port>`
 /// (selected by `tenant_host_guard` via internal `x-elmo-ws-*` headers).
 pub fn relay_websocket_to_blade(req: bxum.Request, mut out: bxum.Wire) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    if !is_websocket_upgrade(req.headers.clone()) {
+        let _ = out.start(ws_err_response(.NotFound, "not_found", "Not found."))
+        return
+    }
     let .Some(port_str) = req.headers.get("x-elmo-ws-port") else {
         let _ = out.start(ws_err_response(.NotFound, "not_found", "Not found."))
         return
@@ -474,6 +507,11 @@ pub fn relay_websocket_to_blade(req: bxum.Request, mut out: bxum.Wire) needs { s
         return
     }
     let upgrade_req = build_ws_upgrade_request(target, raw_host, req.headers)
+    if upgrade_req.is_empty() {
+        std.sys.Net.close_quiet(move fd)
+        let _ = out.start(ws_err_response(.BadRequest, "invalid_request", "invalid websocket upgrade request"))
+        return
+    }
     if (try std.sys.Net.send(fd, upgrade_req)) is .Err(_) {
         std.sys.Net.close_quiet(move fd)
         let _ = out.start(ws_err_response(.BadGateway, "bad_gateway", "failed to send upgrade to blade"))
@@ -589,6 +627,10 @@ pub fn proxy_to_blade(
         return .Err("unsupported HTTP method")
     }
     let clean_path = if req_path.starts_with("/") { req_path } else { "/${req_path}" }
+    if has_ctl(clean_path.clone()) || clean_path.contains(" ") || clean_path.contains("\t")
+        || has_ctl(req_query.clone()) || has_ctl(raw_host.clone()) || raw_host.contains(" ") {
+        return .Err("invalid proxy target")
+    }
     let full_target = if req_query.is_empty() { clean_path } else { "${clean_path}?${req_query}" }
     let url = "http://127.0.0.1:${port}${full_target}"
     let uniq = "${std.sys.Process.pid()}-${std.sync.next_unique_id()}"
@@ -602,6 +644,7 @@ pub fn proxy_to_blade(
     }
     let args: Vec<str> = [
         "curl", "-sS", "--max-time", "30",
+        "--proto", "=http",
         "-X", method.clone(),
         "-D", hdr_file.clone(),
         "-o", body_file.clone(),
@@ -610,7 +653,7 @@ pub fn proxy_to_blade(
         "-H", "X-Forwarded-Proto: https",
     ].to_vec()
     for f in req_headers.fields() {
-        if !is_hop_by_hop_header(f.name.clone()) {
+        if !is_hop_by_hop_header(f.name.clone()) && is_safe_header_pair(f.name.clone(), f.value.clone()) {
             args.push("-H")
             args.push("${f.name}: ${f.value}")
         }
@@ -622,6 +665,7 @@ pub fn proxy_to_blade(
         args.push("--data-binary")
         args.push("@${req_body_file}")
     }
+    args.push("--")
     args.push(url)
     let cmd = std.sys.argv_command(args)
     cmd.stdout = .Capture
