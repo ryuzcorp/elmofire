@@ -31,6 +31,7 @@ RUN cd ui && nub install && nub run build
 COPY workspace.blood package.lock ./
 COPY migrations ./migrations
 COPY scripts/build.sh ./scripts/build.sh
+COPY vendor ./vendor
 COPY pkg ./pkg
 RUN ./scripts/build.sh
 
