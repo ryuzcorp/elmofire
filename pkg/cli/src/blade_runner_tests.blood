@@ -81,3 +81,26 @@ test "blade_runner classifies websocket upgrades, relay paths, and static passth
     assert build_ws_upgrade_request("/ws\r\nHost: evil.com", "ember.elmofire.com", bad_h.clone()).is_empty()
     assert build_ws_upgrade_request("/ws", "ember.elmofire.com\r\nX-Spoof: 1", bad_h).is_empty()
 }
+
+test "blade_runner configures Firecracker container flags and detects image archives" {
+    assert is_container_image_rel("containers/app.ext4")
+    assert is_container_image_rel("containers/sub/base.tar.gz")
+    assert is_container_image_rel("containers/base.tar.zst")
+    assert !is_container_image_rel("assets/app.tar.gz")
+    assert !is_container_image_rel("containers/readme.txt")
+    let off = BladeRuntime.new("/usr/local/bin/blade", "/var/lib/elmo/runtime", 5000)
+    assert !off.containers_enabled()
+    assert container_cli_args(off, "/var/lib/elmo/runtime/prj_1/container-images").is_empty()
+    let on = BladeRuntime {
+        firecracker_bin: "/usr/local/bin/firecracker",
+        container_kernel: "/var/lib/elmo/vmlinux",
+        container_init_bin: "/usr/local/bin/blade-init",
+        max_containers: 6,
+        ..BladeRuntime.new("/usr/local/bin/blade", "/var/lib/elmo/runtime", 5000)
+    }
+    assert on.containers_enabled()
+    let args = container_cli_args(on, "/var/lib/elmo/runtime/prj_1/container-images")
+    assert args.contains("--firecracker") && args.contains("--container-kernel")
+    assert args.contains("--container-images") && args.contains("--container-init")
+    assert args.contains("6")
+}

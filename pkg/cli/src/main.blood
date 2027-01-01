@@ -326,6 +326,10 @@ priv fn print_usage() needs { std.sys.Stdio } fails { std.sys.IoError } {
     std.sys.Stdio.write_out("  ELMO_INTERNAL_SECRET    Required HMAC secret for signed artifact uploads & /internal/*\n")?
     std.sys.Stdio.write_out("  ELMO_BOOTSTRAP_SECRET   Required secret for initial /auth/bootstrap owner claim\n")?
     std.sys.Stdio.write_out("  ELMO_BLADE_BIN          Path to blade binary (default: /usr/local/bin/blade)\n")?
+    std.sys.Stdio.write_out("  ELMO_FIRECRACKER_BIN    Path to firecracker binary for Containers\n")?
+    std.sys.Stdio.write_out("  ELMO_CONTAINER_KERNEL   Path to guest vmlinux kernel for Containers\n")?
+    std.sys.Stdio.write_out("  ELMO_CONTAINER_INIT     Optional path to static blade-init guest PID 1\n")?
+    std.sys.Stdio.write_out("  ELMO_MAX_CONTAINERS     Max Firecracker microVMs per project (default: 4)\n")?
 }
 
 pub fn main() needs { bxum.server.Peers, std.sys.Clock } fails { bxum.server.ServeError, bxum.inertia.ConfigError, std.sys.IoError } {
@@ -363,6 +367,11 @@ pub fn main() needs { bxum.server.Peers, std.sys.Clock } fails { bxum.server.Ser
             let blade_bin = std.sys.Env.var("ELMO_BLADE_BIN") ?? "/usr/local/bin/blade"
             let has_blade = path_exists(blade_bin.clone())
             let has_bwrap = path_exists("/usr/bin/bwrap")
+            let has_kvm = path_exists("/dev/kvm")
+            let fc_bin = std.sys.Env.var("ELMO_FIRECRACKER_BIN") ?? "/usr/local/bin/firecracker"
+            let has_fc = path_exists(fc_bin.clone())
+            let fc_kernel = std.sys.Env.var("ELMO_CONTAINER_KERNEL") ?? ""
+            let has_kernel = !fc_kernel.is_empty() && path_exists(fc_kernel.clone())
             let has_internal = !(std.sys.Env.var("ELMO_INTERNAL_SECRET") ?? "").is_empty()
             let has_bootstrap = !(std.sys.Env.var("ELMO_BOOTSTRAP_SECRET") ?? "").trim().is_empty()
             let has_cf_mail = !(std.sys.Env.var("ELMO_CF_EMAIL_TOKEN") ?? "").is_empty()
@@ -373,6 +382,9 @@ pub fn main() needs { bxum.server.Peers, std.sys.Clock } fails { bxum.server.Ser
             std.sys.Stdio.write_out("  control.sqlite:           $has_db (${db_path})\n")?
             std.sys.Stdio.write_out("  blade runtime:            $has_blade (${blade_bin})\n")?
             std.sys.Stdio.write_out("  bubblewrap (/usr/bin):    $has_bwrap\n")?
+            std.sys.Stdio.write_out("  /dev/kvm:                 $has_kvm\n")?
+            std.sys.Stdio.write_out("  firecracker:              $has_fc (${fc_bin})\n")?
+            std.sys.Stdio.write_out("  container kernel:         $has_kernel\n")?
             std.sys.Stdio.write_out("  ELMO_INTERNAL_SECRET:     $has_internal\n")?
             std.sys.Stdio.write_out("  ELMO_BOOTSTRAP_SECRET:    $has_bootstrap\n")?
             std.sys.Stdio.write_out("  CF email sending token:   $has_cf_mail\n")?
@@ -489,10 +501,30 @@ pub fn main() needs { bxum.server.Peers, std.sys.Clock } fails { bxum.server.Ser
         } catch {
             _ => std.sys.Stdio.eprintln("elmofire: WARNING: failed to create blade scratch directory"),
         }
-        let blade_rt = std.sync.Mutex.new(BladeRuntime.new(blade_bin.clone(), runtime_dir, blade_cpu_ms))
+        let fc_bin = std.sys.Env.var("ELMO_FIRECRACKER_BIN") ?? (if path_exists("/usr/local/bin/firecracker") { "/usr/local/bin/firecracker" } else { "" })
+        let fc_kernel = std.sys.Env.var("ELMO_CONTAINER_KERNEL") ?? ""
+        let fc_init = std.sys.Env.var("ELMO_CONTAINER_INIT") ?? ""
+        let max_containers: u64 = match std.sys.Env.var("ELMO_MAX_CONTAINERS") {
+            .Some(raw) => std.num.max(1, std.num.min((try std.num.parse_u64(raw)).ok() ?? 4, 64)),
+            .None => 4,
+        }
+        let rt_init = BladeRuntime {
+            firecracker_bin: fc_bin.clone(),
+            container_kernel: fc_kernel.clone(),
+            container_init_bin: fc_init,
+            max_containers,
+            ..BladeRuntime.new(blade_bin.clone(), runtime_dir, blade_cpu_ms)
+        }
+        let fc_enabled = rt_init.containers_enabled()
+        let blade_rt = std.sync.Mutex.new(rt_init)
         defer { let _ = std.sync.Mutex.into_inner(move blade_rt) }
         if !blade_bin.is_empty() {
             std.sys.Stdio.write_out("elmofire: blade runtime enabled (${blade_bin}, max-cpu-ms=${blade_cpu_ms})\n")?
+        }
+        if fc_enabled {
+            std.sys.Stdio.write_out("elmofire: Firecracker container runtime enabled (max=${max_containers})\n")?
+        } else if !fc_kernel.is_empty() && fc_bin.is_empty() {
+            std.sys.Stdio.eprintln("elmofire: WARNING: ELMO_CONTAINER_KERNEL set but Firecracker binary not found")
         }
         let cf_account = std.sys.Env.var("ELMO_CF_ACCOUNT_ID") ?? ""
         let cf_email_token = std.sys.Env.var("ELMO_CF_EMAIL_TOKEN") ?? ""
