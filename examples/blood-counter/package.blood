@@ -4,7 +4,7 @@ Package {
     src: "src"
     caps: [.Fs, .Net, .Scheduler]
     deps: [
-        Dep { name: "worker", source: .Git { url: "https://github.com/ryuzcorp/blade.git", tag: "v0.1.0-beta.23", path: "pkg/worker" }, caps: [.Fs, .Net, .Scheduler], allow_ffi: true }
+        Dep { name: "worker", source: .Git { url: "https://github.com/ryuzcorp/blade.git", tag: "v0.1.0-beta.24", path: "pkg/worker" }, caps: [.Fs, .Net, .Scheduler], allow_ffi: true }
     ]
     ffi: Ffi { symbols: ["worker"] }
 }

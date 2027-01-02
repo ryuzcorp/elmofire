@@ -6,7 +6,7 @@ Package {
     test_caps: [.Clock, .Env, .Fs, .Net, .Random, .Scheduler]
     deps: [
         Dep { name: "bxum.auth", source: .Git { url: "https://github.com/ryuzcorp/bxum.git", tag: "v0.8.3", path: "pkg/auth" }, caps: [.Clock, .Fs, .Net, .Random, .Scheduler] }
-        Dep { name: "oidc", source: .Git { url: "https://github.com/ryuzcorp/blade.git", tag: "v0.1.0-beta.23", path: "pkg/oidc" }, caps: [.Clock, .Fs, .Random] }
+        Dep { name: "oidc", source: .Git { url: "https://github.com/ryuzcorp/blade.git", tag: "v0.1.0-beta.24", path: "pkg/oidc" }, caps: [.Clock, .Fs, .Random] }
         Dep { name: "elmo.core", caps: [.Fs, .Net, .Scheduler] }
     ]
 }
