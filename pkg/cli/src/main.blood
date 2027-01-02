@@ -563,22 +563,53 @@ priv fn run_builds_cli(args: [str], api_url: str) needs { std.sys.Env, std.sys.F
     } else if sub == "logs" && args.len() >= 4 {
         let proj = args[2].clone()
         let bid = args[3].clone()
-        let cmd = std.sys.argv_command(["curl", "-sfSN", "-K", cfg_path.clone(), "-H", "Accept: text/event-stream", "--", "${base}/projects/${proj}/builds/${bid}/logs/stream"])
-        cmd.stdout = .Capture
-        cmd.stderr = .Capture
-        cmd.timeout_ns = 60_000_000_000
-        try {
-            let out = std.sys.Process.run(cmd)?
-            if out.status == (.Code { code: 0 }) {
-                std.sys.Stdio.write_out("${out.stdout}")?
-            } else {
-                std.sys.Stdio.eprintln("elmo builds logs: request failed")
+        let follow = args.len() >= 5 && (args[4] == "--follow" || args[4] == "-f")
+        let last_id = ""
+        let polls: u64 = 0
+        while polls < 300 {
+            let argv: Vec<str> = ["curl", "-sfSN", "-K", cfg_path.clone(), "-H", "Accept: text/event-stream"]
+            if !last_id.is_empty() {
+                argv.push("-H")
+                argv.push("Last-Event-ID: ${last_id}")
             }
-        } catch {
-            _ => std.sys.Stdio.eprintln("elmo builds logs: request failed"),
+            argv.push("--")
+            argv.push("${base}/projects/${proj}/builds/${bid}/logs/stream")
+            let cmd = std.sys.argv_command(argv)
+            cmd.stdout = .Capture
+            cmd.stderr = .Capture
+            cmd.timeout_ns = 60_000_000_000
+            let done = true
+            try {
+                let out = std.sys.Process.run(cmd)?
+                if out.status == (.Code { code: 0 }) {
+                    let body = out.stdout
+                    for line in body.split("\n") {
+                        let t = line.trim()
+                        if t.starts_with("id: ") {
+                            last_id = t[4..t.len()].trim()
+                        } else if t.starts_with("data: ") && !t.starts_with("data: {") {
+                            std.sys.Stdio.write_out("${t[6..t.len()].clone()}\n")?
+                        }
+                    }
+                    if follow && body.contains("event: pending") {
+                        done = false
+                    }
+                } else {
+                    std.sys.Stdio.eprintln("elmo builds logs: request failed")
+                }
+            } catch {
+                _ => std.sys.Stdio.eprintln("elmo builds logs: request failed"),
+            }
+            if done { break }
+            let nap = std.sys.argv_command(["sleep", "1"])
+            nap.stdout = .Capture
+            nap.stderr = .Capture
+            nap.timeout_ns = 3_000_000_000
+            try { let _ = std.sys.Process.run(nap)? } catch { _ => break }
+            polls += 1
         }
     } else {
-        std.sys.Stdio.eprintln("usage: elmo builds <list <project> | drain <project> | logs <project> <build-id>>")
+        std.sys.Stdio.eprintln("usage: elmo builds <list <project> | drain <project> | logs <project> <build-id> [--follow]>")
     }
 }
 
@@ -959,6 +990,10 @@ pub fn main() needs { bxum.server.Peers, std.sys.Clock } fails { bxum.server.Ser
         // Repository so a restart preserves members, tokens, invitations,
         // email state, usage counters, db_url overrides, and log rings.
         store.with { mut s => aux.with { mut a => a.restore_from_repository(s) } }
+        let hydrated_builds = hydrate_builds_from_sqlite(db_path.clone(), data_dir.clone(), aux)
+        if hydrated_builds > 0 {
+            std.sys.Stdio.write_out("elmofire: hydrated ${hydrated_builds} persisted build(s) from ${db_path}\n")?
+        }
         let authn = std.sync.Mutex.new(elmo.auth.AuthStore.new())
         defer { let _ = std.sync.Mutex.into_inner(move authn) }
         // Persist the 64-byte cookie encryption secret so browser session
@@ -1017,6 +1052,18 @@ pub fn main() needs { bxum.server.Peers, std.sys.Clock } fails { bxum.server.Ser
             .Some(raw) => std.num.max(1, std.num.min((try std.num.parse_u64(raw)).ok() ?? 4, 64)),
             .None => 4,
         }
+        let max_containers_global: u64 = match std.sys.Env.var("ELMO_GLOBAL_MAX_CONTAINERS") {
+            .Some(raw) => std.num.max(1, std.num.min((try std.num.parse_u64(raw)).ok() ?? 16, 256)),
+            .None => 16,
+        }
+        let container_mem_mib: u64 = match std.sys.Env.var("ELMO_CONTAINER_MEM_MIB") {
+            .Some(raw) => std.num.max(128, std.num.min((try std.num.parse_u64(raw)).ok() ?? 256, 16384)),
+            .None => 256,
+        }
+        let container_vcpus: u64 = match std.sys.Env.var("ELMO_CONTAINER_VCPUS") {
+            .Some(raw) => std.num.max(1, std.num.min((try std.num.parse_u64(raw)).ok() ?? 1, 16)),
+            .None => 1,
+        }
         let rt_init = BladeRuntime {
             firecracker_bin: fc_bin.clone(),
             container_kernel: fc_kernel.clone(),
@@ -1032,6 +1079,9 @@ pub fn main() needs { bxum.server.Peers, std.sys.Clock } fails { bxum.server.Ser
             firecracker: !fc_bin.is_empty() && path_exists(fc_bin.clone()),
             kernel: !fc_kernel.is_empty() && path_exists(fc_kernel.clone()),
             maxInstances: max_containers,
+            maxContainersGlobal: max_containers_global,
+            memMib: container_mem_mib,
+            vcpus: container_vcpus,
         }
         let blade_rt = std.sync.Mutex.new(rt_init)
         defer { let _ = std.sync.Mutex.into_inner(move blade_rt) }
@@ -1063,7 +1113,16 @@ pub fn main() needs { bxum.server.Peers, std.sys.Clock } fails { bxum.server.Ser
         // transactionally (SPEC §7.5).
         let build_data_dir = data_dir.clone()
         let build_db_path = db_path.clone()
-        provide { elmo.db.PersistSqlite(db_path), elmo.db.ProjectDbSqlite(data_dir), elmo.artifacts.FsBlobStore(artifacts_dir), elmo.api.NoBuildTrigger } {
+        let build_internal_secret = auth_cfg.internalSecret.clone()
+        let build_sandbox = BuildSandboxConfig {
+            mode: (std.sys.Env.var("ELMO_BUILD_SANDBOX") ?? "bwrap").trim(),
+            firecrackerBin: fc_bin.clone(),
+            kernelPath: fc_kernel.clone(),
+            rootfsPath: (std.sys.Env.var("ELMO_BUILD_ROOTFS") ?? "").trim(),
+            memMib: std.num.max(256, container_mem_mib),
+            vcpus: container_vcpus,
+        }
+        provide { elmo.db.PersistSqlite(db_path), elmo.db.ProjectDbSqlite(data_dir), elmo.artifacts.FsBlobStore(artifacts_dir), AutoBuildTrigger(port, build_internal_secret.clone()) } {
             std.sys.Stdio.write_out("Elmofire v${elmo.core.PLATFORM_VERSION} listening on http://127.0.0.1:$port (VOID_API_URL=${platform.api_url})\n")?
             if use_cf_email {
                 provide { CloudflareEmailSender(cf_account, cf_email_token, email_from, mail_dir) } {
@@ -1095,7 +1154,7 @@ pub fn main() needs { bxum.server.Peers, std.sys.Clock } fails { bxum.server.Ser
                                 bxum.Router.respond(mut r, bxum.MethodFilter.GET, "/ws", { (req: bxum.Request, mut out: bxum.Wire) -> () => relay_websocket_to_blade(req, mut out) })
                                 elmo.api.routes(mut r, platform, inertia_cfg, store, artifact_idx, auth_cfg, aux, authn)
                                 native_verify_domain_routes(mut r, platform.clone(), store, authn, aux)
-                                native_build_routes(mut r, build_data_dir.clone(), build_db_path.clone(), platform.app_domain.clone(), store, artifact_idx, authn, aux)
+                                native_build_routes(mut r, build_data_dir.clone(), build_db_path.clone(), platform.app_domain.clone(), build_internal_secret.clone(), build_sandbox.clone(), store, artifact_idx, authn, aux)
                                 elmo.api.container_routes(mut r, ct_runtime_dir.clone(), ct_status.clone(), store, authn, aux)
                             }
                         }
@@ -1131,7 +1190,7 @@ pub fn main() needs { bxum.server.Peers, std.sys.Clock } fails { bxum.server.Ser
                                 bxum.Router.respond(mut r, bxum.MethodFilter.GET, "/ws", { (req: bxum.Request, mut out: bxum.Wire) -> () => relay_websocket_to_blade(req, mut out) })
                                 elmo.api.routes(mut r, platform, inertia_cfg, store, artifact_idx, auth_cfg, aux, authn)
                                 native_verify_domain_routes(mut r, platform.clone(), store, authn, aux)
-                                native_build_routes(mut r, build_data_dir.clone(), build_db_path.clone(), platform.app_domain.clone(), store, artifact_idx, authn, aux)
+                                native_build_routes(mut r, build_data_dir.clone(), build_db_path.clone(), platform.app_domain.clone(), build_internal_secret.clone(), build_sandbox.clone(), store, artifact_idx, authn, aux)
                                 elmo.api.container_routes(mut r, ct_runtime_dir.clone(), ct_status.clone(), store, authn, aux)
                             }
                         }

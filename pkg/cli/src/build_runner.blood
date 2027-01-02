@@ -112,6 +112,240 @@ priv fn append_bounded_log(
     append_build_log_file(data_dir, build_id, stream, clipped)
 }
 
+@derive(std.Json)
+pub struct HydratedBuildRow {
+    pub id: str,
+    pub projectId: str,
+    pub status: str,
+    pub commitSha: str,
+    pub branch: str,
+}
+
+pub struct BuildSandboxConfig {
+    pub mode: str = "bwrap",
+    pub firecrackerBin: str = "",
+    pub kernelPath: str = "",
+    pub rootfsPath: str = "",
+    pub memMib: u64 = 512,
+    pub vcpus: u64 = 1,
+}
+
+/// Reloads persisted `builds` rows from SQLite and their disk log files into
+/// `aux` on server startup. Any build left `running` by an unclean restart is
+/// transitioned to `failed` so the queue never deadlocks.
+pub fn hydrate_builds_from_sqlite(
+    db_path: str,
+    data_dir: str,
+    aux: std.sync.Mutex<elmo.api.ControlAux>,
+) -> u64 needs { std.sys.Fs, std.sys.Process } {
+    let script = r#"
+import json, sqlite3, sys
+con = sqlite3.connect(sys.argv[1], timeout=5.0)
+try:
+    rows = con.execute(
+        "SELECT id, project_id, status, commit_sha, branch FROM builds ORDER BY created_at ASC"
+    ).fetchall()
+    out = [{"id": r[0], "projectId": r[1], "status": r[2], "commitSha": r[3], "branch": r[4]} for r in rows]
+    print(json.dumps(out))
+finally:
+    con.close()
+"#
+    let cmd = std.sys.argv_command(["python3", "-c", script, db_path.clone()])
+    cmd.stdout = .Capture
+    cmd.stderr = .Capture
+    cmd.timeout_ns = 5_000_000_000
+    let raw = try {
+        let out = std.sys.Process.run(cmd)?
+        if out.status == (.Code { code: 0 }) { out.stdout } else { "" }
+    } catch {
+        _ => return 0,
+    }
+    if raw.is_empty() { return 0 }
+    let rows: Vec<HydratedBuildRow> = match try std.json.decode<Vec<HydratedBuildRow>>(raw.trim()) {
+        .Ok(v) => v,
+        .Err(_) => return 0,
+    }
+    let count: u64 = 0
+    for item in rows {
+        let id = item.id.clone()
+        let pid = item.projectId.clone()
+        if id.is_empty() || pid.is_empty() { continue }
+        let final_status = if item.status == elmo.builder.STATUS_RUNNING { elmo.builder.STATUS_FAILED.clone() } else { item.status.clone() }
+        let job = elmo.builder.BuildJob {
+            id: id.clone(),
+            projectId: pid,
+            repoFullName: "",
+            branch: item.branch.clone(),
+            commitSha: item.commitSha.clone(),
+            buildCommand: elmo.builder.BUILD_CMD_DEFAULT.clone(),
+            status: final_status,
+        }
+        aux.with { mut a => a.restore_build_job(job.clone()) }
+        let log_path = std.path.join(std.path.join(data_dir.clone(), "builds-logs"), "${id}.log")
+        let log_opt: Option<str> = (try std.sys.Fs.read_text(log_path)).ok()
+        if log_opt is .Some(text) {
+            for line in text.split("\n") {
+                let t = line.trim()
+                if !t.is_empty() {
+                    let _ = aux.with { mut a => a.append_build_log_line(id.clone(), "stdout", t) }
+                }
+            }
+        }
+        count += 1
+    }
+    count
+}
+
+/// Runs a build command inside an ephemeral Firecracker microVM using
+/// `sandbox.rootfsPath`, `sandbox.firecrackerBin`, and `sandbox.kernelPath`.
+/// Copies `repo_dir` into a writable ext4 scratch disk, executes the build
+/// command via `blade-init`'s `op:exec`, captures stdout/stderr, and extracts
+/// the built worker bundle (`dist/worker.js`, `worker.js`, or `src/index.js`).
+priv fn run_build_in_firecracker(
+    sandbox: BuildSandboxConfig,
+    job: elmo.builder.BuildJob,
+    repo_dir: str,
+    work_dir: str,
+    aux: view std.sync.Mutex<elmo.api.ControlAux>,
+    data_dir: str,
+    build_id: str,
+) -> Result<bool, str> needs { std.sys.Fs, std.sys.Process } {
+    let fc_bin = sandbox.firecrackerBin.trim()
+    let fc_kernel = sandbox.kernelPath.trim()
+    let build_rootfs = sandbox.rootfsPath.trim()
+    let mem_mib = "${std.num.max(256, sandbox.memMib)}"
+    let vcpus = "${std.num.max(1, sandbox.vcpus)}"
+    if fc_bin.is_empty() || fc_kernel.is_empty() || build_rootfs.is_empty() {
+        return .Err("ELMO_BUILD_SANDBOX=firecracker requires ELMO_FIRECRACKER_BIN, ELMO_CONTAINER_KERNEL, and ELMO_BUILD_ROOTFS")
+    }
+    if !((try std.sys.Fs.exists(fc_bin.clone())).ok() ?? false)
+        || !((try std.sys.Fs.exists(fc_kernel.clone())).ok() ?? false)
+        || !((try std.sys.Fs.exists(build_rootfs.clone())).ok() ?? false) {
+        return .Err("Firecracker CI sandbox binary, kernel, or rootfs file not found")
+    }
+    let script = r#"
+import json, os, shutil, socket, subprocess, sys, time
+fc_bin, kernel, rootfs, repo_dir, work_dir, build_cmd, mem_mib, vcpus = sys.argv[1:9]
+scratch = os.path.join(work_dir, "ci-scratch.ext4")
+api_sock = os.path.join(work_dir, "fc-build.sock")
+uds_sock = os.path.join(work_dir, "fc-vsock.sock")
+subprocess.run(["truncate", "-s", "256M", scratch], check=True)
+subprocess.run(["mkfs.ext4", "-q", "-F", "-d", repo_dir, scratch], check=True)
+def put(path, body):
+    for i in range(50):
+        try:
+            s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); s.settimeout(5.0); s.connect(api_sock); break
+        except OSError:
+            s.close()
+            if i == 49: raise
+            time.sleep(0.002)
+    d = json.dumps(body).encode()
+    s.sendall(f"PUT {path} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {len(d)}\r\nConnection: close\r\n\r\n".encode() + d)
+    buf = b""
+    while b"\r\n\r\n" not in buf:
+        c = s.recv(4096)
+        if not c: break
+        buf += c
+    s.close()
+p = subprocess.Popen([fc_bin, "--api-sock", api_sock], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+try:
+    t0 = time.perf_counter()
+    while not os.path.exists(api_sock) and time.perf_counter() < t0 + 5.0:
+        time.sleep(0.002)
+    put("/boot-source", {"kernel_image_path": kernel, "boot_args": "console=ttyS0 reboot=k panic=1 pci=off quiet init=/sbin/blade-init"})
+    put("/machine-config", {"vcpu_count": max(1, int(vcpus)), "mem_size_mib": max(256, int(mem_mib)), "smt": False})
+    put("/drives/rootfs", {"drive_id": "rootfs", "path_on_host": rootfs, "is_root_device": True, "is_read_only": True})
+    put("/drives/scratch", {"drive_id": "scratch", "path_on_host": scratch, "is_root_device": False, "is_read_only": False})
+    put("/vsock", {"guest_cid": 201, "uds_path": uds_sock})
+    put("/actions", {"action_type": "InstanceStart"})
+    shell = f"mkdir -p /workspace && mount /dev/vdb /workspace 2>/dev/null || true; cd /workspace && ({build_cmd}) && echo __ELMO_BUILD_OK__; rc=$?; for f in dist/worker.js worker.js src/index.js; do if [ -f \"$f\" ]; then echo \"__ELMO_ART__:$f\"; base64 -w0 \"$f\"; echo; break; fi; done; exit $rc"
+    payload = (json.dumps({"op": "exec", "cmd": ["/bin/sh", "-c", shell], "cwd": "/tmp", "timeoutMs": 170000}, separators=(",", ":")) + "\n").encode()
+    res = None
+    while time.perf_counter() < t0 + 15.0:
+        if os.path.exists(uds_sock):
+            try:
+                s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); s.settimeout(180.0); s.connect(uds_sock)
+                s.sendall(b"CONNECT 1024\n")
+                if s.recv(128).startswith(b"OK "):
+                    s.sendall(payload)
+                    chunks = []
+                    while (ch := s.recv(65536)): chunks.append(ch)
+                    s.close()
+                    res = json.loads(b"".join(chunks).decode())
+                    break
+                s.close()
+            except OSError:
+                pass
+        time.sleep(0.01)
+    if res is None:
+        print("firecracker build exec timed out", file=sys.stderr); sys.exit(1)
+    import base64
+    out_lines = []
+    art_name = None
+    for line in (res.get("stdout") or "").splitlines():
+        if line.startswith("__ELMO_ART__:"):
+            art_name = line.split(":", 1)[1].strip()
+        elif art_name is not None:
+            dest = os.path.join(repo_dir, art_name)
+            os.makedirs(os.path.dirname(dest), exist_ok=True)
+            with open(dest, "wb") as f:
+                f.write(base64.b64decode(line.strip()))
+            art_name = None
+        elif line != "__ELMO_BUILD_OK__":
+            out_lines.append(line)
+    print("\n".join(out_lines))
+    if res.get("stderr"):
+        print(res["stderr"], file=sys.stderr)
+    sys.exit(0 if res.get("ok") and res.get("exitCode") == 0 else 1)
+finally:
+    p.kill(); p.wait(timeout=5)
+    for f in (api_sock, uds_sock, scratch):
+        try: os.unlink(f)
+        except OSError: pass
+"#
+    let cmd = std.sys.argv_command([
+        "python3", "-c", script,
+        fc_bin, fc_kernel, build_rootfs, repo_dir.clone(), work_dir.clone(),
+        job.buildCommand.clone(), mem_mib, vcpus,
+    ])
+    cmd.stdout = .Capture
+    cmd.stderr = .Capture
+    cmd.timeout_ns = 190_000_000_000
+    try {
+        let out = std.sys.Process.run(cmd)?
+        append_bounded_log(aux, data_dir.clone(), build_id.clone(), "stdout", out.stdout)
+        append_bounded_log(aux, data_dir, build_id, "stderr", out.stderr)
+        .Ok(out.status == (.Code { code: 0 }))
+    } catch {
+        _ => .Err("Firecracker build runner failed to execute"),
+    }
+}
+
+/// Real `elmo.api.BuildTrigger` layer that asynchronously notifies this
+/// instance's HMAC-authenticated `/internal/builds/drain` endpoint so
+/// `POST /webhooks/github` returns `202` immediately while builds drain.
+pub layer AutoBuildTrigger(port: u16, internal_secret: str): elmo.api.BuildTrigger needs { std.sys.Fs, std.sys.Process } {
+    fn on_queued(job: elmo.builder.BuildJob) {
+        if internal_secret.is_empty() { return }
+        let cfg_path = "/tmp/elmo-drain-${job.id}.cfg"
+        let escaped = curl_cfg_escape(internal_secret.clone())
+        let pre = std.sys.argv_command(["sh", "-c", "umask 077 && : > \"$1\" && chmod 600 \"$1\"", "_", cfg_path.clone()])
+        pre.stdout = .Capture
+        pre.stderr = .Capture
+        pre.timeout_ns = 2_000_000_000
+        try { let _ = std.sys.Process.run(pre)? } catch { _ => return }
+        if (try std.sys.Fs.write(cfg_path.clone(), std.bytes.of_str("header = \"x-elmo-internal: ${escaped}\"\n"))) is .Err(_) {
+            return
+        }
+        let sh = "(sleep 0.1; curl -fsS -m 180 -X POST -K \"$1\" \"http://127.0.0.1:$2/internal/builds/drain\" >/dev/null 2>&1; rm -f \"$1\") >/dev/null 2>&1 &"
+        let kick = std.sys.argv_command(["sh", "-c", sh, "_", cfg_path, "${port}"])
+        kick.stdout = .Capture
+        kick.stderr = .Capture
+        kick.timeout_ns = 2_000_000_000
+        try { let _ = std.sys.Process.run(kick)? } catch { _ => () }
+    }
+}
+
 priv fn find_first_existing(candidates: [str]) -> Option<str> needs { std.sys.Fs } {
     for c in candidates {
         if (try std.sys.Fs.exists(c.clone())).ok() ?? false {
@@ -132,6 +366,7 @@ pub fn execute_github_build(
     data_dir: str,
     db_path: str,
     app_domain: str,
+    sandbox: BuildSandboxConfig,
     store: std.sync.Mutex<elmo.db.Repository>,
     artifact_idx: std.sync.Mutex<elmo.artifacts.ArtifactIndex>,
     aux: std.sync.Mutex<elmo.api.ControlAux>,
@@ -202,18 +437,30 @@ pub fn execute_github_build(
         return .Err(msg)
     }
 
-    let argv = elmo.builder.sandbox_argv(job.clone(), repo_dir.clone(), work_tmp)
-    let run_cmd = std.sys.argv_command(argv)
-    run_cmd.stdout = .Capture
-    run_cmd.stderr = .Capture
-    run_cmd.timeout_ns = 180_000_000_000
-    let built = try {
-        let out = std.sys.Process.run(run_cmd)?
-        append_bounded_log(aux, data_dir.clone(), bid.clone(), "stdout", out.stdout)
-        append_bounded_log(aux, data_dir.clone(), bid.clone(), "stderr", out.stderr)
-        out.status == (.Code { code: 0 })
-    } catch {
-        _ => false,
+    let sandbox_mode = std.text.lower(sandbox.mode.trim())
+    let built = if sandbox_mode == "firecracker" {
+        append_bounded_log(aux, data_dir.clone(), bid.clone(), "stdout", "running build inside Firecracker microVM sandbox")
+        match run_build_in_firecracker(sandbox.clone(), job.clone(), repo_dir.clone(), work_dir.clone(), aux, data_dir.clone(), bid.clone()) {
+            .Ok(ok) => ok,
+            .Err(err) => {
+                append_bounded_log(aux, data_dir.clone(), bid.clone(), "stderr", err)
+                false
+            },
+        }
+    } else {
+        let argv = elmo.builder.sandbox_argv(job.clone(), repo_dir.clone(), work_tmp)
+        let run_cmd = std.sys.argv_command(argv)
+        run_cmd.stdout = .Capture
+        run_cmd.stderr = .Capture
+        run_cmd.timeout_ns = 180_000_000_000
+        try {
+            let out = std.sys.Process.run(run_cmd)?
+            append_bounded_log(aux, data_dir.clone(), bid.clone(), "stdout", out.stdout)
+            append_bounded_log(aux, data_dir.clone(), bid.clone(), "stderr", out.stderr)
+            out.status == (.Code { code: 0 })
+        } catch {
+            _ => false,
+        }
     }
     if !built {
         let msg = "sandboxed build command failed"
@@ -349,11 +596,31 @@ pub fn native_build_routes(
     data_dir: str,
     db_path: str,
     app_domain: str,
+    internal_secret: str,
+    sandbox: BuildSandboxConfig,
     store: std.sync.Mutex<elmo.db.Repository>,
     artifact_idx: std.sync.Mutex<elmo.artifacts.ArtifactIndex>,
     authn: view std.sync.Mutex<elmo.auth.AuthStore>,
     aux: std.sync.Mutex<elmo.api.ControlAux>,
 ) needs { elmo.artifacts.BlobStore, elmo.db.Persister, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    r.post("/internal/builds/drain", { (req: bxum.Request) -> Result<bxum.Json<DrainBuildResponse>, elmo.core.ApiError> =>
+        if internal_secret.is_empty() {
+            return .Err(elmo.core.ApiError.new(.Forbidden, "Internal build trigger secret is not configured."))
+        }
+        let presented = (req.headers.get("x-elmo-internal") ?? "").trim()
+        if presented.is_empty() || !elmo.auth.constant_time_eq(presented, internal_secret.clone()) {
+            return .Err(elmo.core.ApiError.new(.Unauthorized, "Invalid internal secret."))
+        }
+        let queued = aux.with { mut a => a.next_queued_build() }
+        let .Some(job) = queued else {
+            return .Ok(bxum.Json { value: DrainBuildResponse { ran: false, status: "idle" } })
+        }
+        match execute_github_build(job.clone(), data_dir.clone(), db_path.clone(), app_domain.clone(), sandbox.clone(), store, artifact_idx, aux) {
+            .Ok(dep_id) => .Ok(bxum.Json { value: DrainBuildResponse { ran: true, status: "succeeded", buildId: job.id.clone(), deploymentId: dep_id } }),
+            .Err(_) => .Ok(bxum.Json { value: DrainBuildResponse { ran: true, status: "failed", buildId: job.id.clone() } }),
+        }
+    })
+
     r.post2("/projects/{id}/builds/drain", { (id: bxum.Path<str>, req: bxum.Request) -> Result<bxum.Json<DrainBuildResponse>, elmo.core.ApiError> =>
         let (proj, _) = elmo.api.require_project_access(req.headers.clone(), authn, aux, store, id.value.clone(), "developer", now_epoch_ms())?
         let queued = aux.with { mut a => a.next_queued_build() }
@@ -363,7 +630,7 @@ pub fn native_build_routes(
         if job.projectId != proj.id {
             return .Ok(bxum.Json { value: DrainBuildResponse { ran: false, status: "other_project_queued" } })
         }
-        match execute_github_build(job.clone(), data_dir.clone(), db_path.clone(), app_domain.clone(), store, artifact_idx, aux) {
+        match execute_github_build(job.clone(), data_dir.clone(), db_path.clone(), app_domain.clone(), sandbox.clone(), store, artifact_idx, aux) {
             .Ok(dep_id) => .Ok(bxum.Json { value: DrainBuildResponse { ran: true, status: "succeeded", buildId: job.id.clone(), deploymentId: dep_id } }),
             .Err(_) => .Ok(bxum.Json { value: DrainBuildResponse { ran: true, status: "failed", buildId: job.id.clone() } }),
         }

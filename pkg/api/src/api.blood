@@ -2012,6 +2012,26 @@ pub fn BuildLedger.next_queued(ledger: BuildLedger) -> Option<elmo.builder.Build
     .None
 }
 
+/// Restores a persisted build row from SQLite on server startup and advances
+/// `nextBuild` past any existing `bld_<n>` identifier so new builds never collide.
+pub fn BuildLedger.restore_job(mut ledger: BuildLedger, job: elmo.builder.BuildJob) {
+    if ledger.builds.lookup(job.id.clone()) is .Some(_) {
+        return
+    }
+    if job.id.starts_with("bld_") {
+        let suffix = job.id[4..job.id.len()].clone()
+        let parsed_n: Option<u64> = (try std.num.parse_u64(suffix)).ok()
+        if parsed_n is .Some(n) {
+            if n >= ledger.nextBuild {
+                ledger.nextBuild = n + 1
+            }
+        }
+    }
+    ledger.builds.insert(job.id.clone(), job.clone())
+    ledger.logs.insert(job.id.clone(), elmo.builder.BuildLog.new())
+    ledger.order.push(job.id.clone())
+}
+
 /// Daily per-project build meter backing `UsageCounter` plan enforcement on
 /// the webhook path (pure check; the DO owns the durable counters).
 @derive(std.Json, Eq, Show)
@@ -2471,6 +2491,10 @@ pub fn ControlAux.build_status(aux: ControlAux, build_id: str) -> str {
         .Some(j) => j.status.clone(),
         .None => "",
     }
+}
+
+pub fn ControlAux.restore_build_job(mut aux: ControlAux, job: elmo.builder.BuildJob) {
+    aux.builds.restore_job(job)
 }
 
 pub fn ControlAux.dcv_attempt_ok(mut aux: ControlAux, domain_id: str, now_ms: u64) -> bool {
@@ -6215,6 +6239,21 @@ pub struct ContainerRuntimeStatus {
     pub firecracker: bool,
     pub kernel: bool,
     pub maxInstances: u64,
+    pub maxContainersGlobal: u64 = 16,
+    pub memMib: u64 = 256,
+    pub vcpus: u64 = 1,
+}
+
+@derive(std.Json)
+pub struct ContainerMetricsResponse {
+    pub activeVms: u64,
+    pub maxContainersGlobal: u64,
+    pub memMibPerVm: u64,
+    pub vcpusPerVm: u64,
+    pub hostMemTotalMib: u64,
+    pub hostMemAvailableMib: u64,
+    pub totalRssMib: u64,
+    pub loadAvg1m: str,
 }
 
 @derive(std.Json)
@@ -6309,6 +6348,65 @@ pub fn container_routes(
 ) needs { std.sys.Clock, std.sys.Fs } {
     r.get0("/containers/status", { =>
         bxum.Json { value: status.clone() }
+    })
+
+    r.get("/containers/metrics", { (req: bxum.Request) -> Result<bxum.Json<ContainerMetricsResponse>, elmo.core.ApiError> =>
+        let _ = enforce_authed(req.headers.clone(), authn, now_ms())?
+        let mem_raw = (try std.sys.Fs.read_text("/proc/meminfo")).ok() ?? ""
+        let mem_total_kb: u64 = 0
+        let mem_avail_kb: u64 = 0
+        for line in mem_raw.split("\n") {
+            let trimmed = line.trim()
+            if trimmed.starts_with("MemTotal:") || trimmed.starts_with("MemAvailable:") {
+                let parts = trimmed.split(" ")
+                for p in parts {
+                    let tok = p.trim()
+                    if !tok.is_empty() && tok.byte(0) >= '0' && tok.byte(0) <= '9' {
+                        let kb = (try std.num.parse_u64(tok)).ok() ?? 0
+                        if trimmed.starts_with("MemTotal:") { mem_total_kb = kb } else { mem_avail_kb = kb }
+                        break
+                    }
+                }
+            }
+        }
+        let load_raw = ((try std.sys.Fs.read_text("/proc/loadavg")).ok() ?? "").trim()
+        let load_parts = load_raw.split(" ")
+        let load_1m = if load_parts.len() > 0 && !load_parts[0].is_empty() { load_parts[0].clone() } else { "0.00" }
+        let active_vms: u64 = 0
+        let rss_kb: u64 = 0
+        if (try std.sys.Fs.list("/proc")) is .Ok(entries) {
+            for ent in entries {
+                if ent.name.is_empty() || ent.name.byte(0) < '0' || ent.name.byte(0) > '9' { continue }
+                let comm = ((try std.sys.Fs.read_text("/proc/${ent.name}/comm")).ok() ?? "").trim()
+                if comm == "firecracker" {
+                    active_vms += 1
+                    let st = (try std.sys.Fs.read_text("/proc/${ent.name}/status")).ok() ?? ""
+                    for sl in st.split("\n") {
+                        if sl.starts_with("VmRSS:") {
+                            for p in sl.split(" ") {
+                                let tok = p.trim()
+                                if !tok.is_empty() && tok.byte(0) >= '0' && tok.byte(0) <= '9' {
+                                    rss_kb += (try std.num.parse_u64(tok)).ok() ?? 0
+                                    break
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .Ok(bxum.Json {
+            value: ContainerMetricsResponse {
+                activeVms: active_vms,
+                maxContainersGlobal: status.maxContainersGlobal,
+                memMibPerVm: status.memMib,
+                vcpusPerVm: status.vcpus,
+                hostMemTotalMib: mem_total_kb / 1024,
+                hostMemAvailableMib: mem_avail_kb / 1024,
+                totalRssMib: rss_kb / 1024,
+                loadAvg1m: load_1m,
+            },
+        })
     })
 
     r.get2("/projects/{id}/containers", { (id: bxum.Path<str>, req: bxum.Request) -> Result<bxum.Json<ProjectContainersResponse>, elmo.core.ApiError> => try {
