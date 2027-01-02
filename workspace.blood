@@ -1,5 +1,10 @@
 Workspace {
     members: ["pkg/*"]
     toolchain: "0.0.30"
-    grants: []
+    grants: [
+        Grant { via: ["mcp.http", "http"], source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Grant { via: ["mcp.http", "http", "schedule"], source: .Blood, caps: [.Clock] }
+        Grant { via: ["mcp.http", "http", "tls"], source: .Blood, caps: [.Fs] }
+        Grant { via: ["mcp.http", "http", "tls.io"], source: .Blood, caps: [.Fs, .Net] }
+    ]
 }

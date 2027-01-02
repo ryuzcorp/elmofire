@@ -122,6 +122,7 @@ pub struct TokenResponse {
     pub token: str = "",
     pub token_type: str = "Bearer",
     pub expires_in: u64 = 2_592_000,
+    pub scope: str = "",
 }
 
 /// Bearer response for CLI-facing token endpoints (`POST /auth/cli/token`,
@@ -190,9 +191,34 @@ pub struct ApproveOutput {
 @derive(std.Json)
 pub struct TokenInput {
     pub grantType: str = "authorization_code",
-    pub code: str,
+    pub grant_type: str = "",
+    pub code: str = "",
     pub redirectUri: str = "",
+    pub redirect_uri: str = "",
     pub verifier: str = "",
+    pub code_verifier: str = "",
+    pub client_id: str = "",
+    pub resource: str = "",
+}
+
+@derive(std.Json)
+pub struct OAuthRegisterInput {
+    pub client_name: str = "",
+    pub redirect_uris: Vec<str> = [],
+    pub grant_types: Vec<str> = [],
+    pub response_types: Vec<str> = [],
+    pub token_endpoint_auth_method: str = "none",
+}
+
+@derive(std.Json)
+pub struct OAuthRegisterOutput {
+    pub client_id: str,
+    pub client_name: str = "",
+    pub redirect_uris: Vec<str>,
+    pub grant_types: Vec<str>,
+    pub response_types: Vec<str>,
+    pub token_endpoint_auth_method: str = "none",
+    pub client_id_issued_at: u64 = 0,
 }
 
 @derive(std.Json)
@@ -610,7 +636,40 @@ pub fn auth_exchange_from_records(snap: elmo.db.AuthExchangeSnapshot) -> elmo.au
     for rec in challenges {
         out.challenges.push(elmo.auth.WebauthnChallenge { challenge: rec.challenge.clone(), email: rec.email.clone(), kind: rec.kind.clone(), rpId: rec.rpId.clone(), origin: rec.origin.clone(), expiresAtMs: rec.expiresAtMs, used: rec.used })
     }
+    let clients = snap.oauthClients.clone()
+    for c in clients {
+        let uris: Vec<str> = (try std.json.decode<Vec<str>>(c.redirectUrisJson.clone())).ok() ?? []
+        if !uris.is_empty() {
+            out.oauthClients.push(elmo.auth.RegisteredOAuthClient {
+                client_id: c.clientId.clone(),
+                client_name: c.clientName.clone(),
+                redirect_uris: uris,
+                grant_types: ["authorization_code"].to_vec(),
+                response_types: ["code"].to_vec(),
+                token_endpoint_auth_method: "none",
+                created_at_ms: c.createdAtMs,
+            })
+        }
+    }
     out
+}
+
+priv fn oauth_client_records(clients: [elmo.auth.RegisteredOAuthClient]) -> Vec<elmo.db.OAuthClientRecord> {
+    let out: Vec<elmo.db.OAuthClientRecord> = []
+    for c in clients {
+        out.push(elmo.db.OAuthClientRecord {
+            clientId: c.client_id.clone(),
+            clientName: c.client_name.clone(),
+            redirectUrisJson: std.json.encode(c.redirect_uris.clone()),
+            createdAtMs: c.created_at_ms,
+        })
+    }
+    out
+}
+
+priv fn flush_oauth_clients(authn: view std.sync.Mutex<elmo.auth.AuthStore>) -> Result<(), elmo.core.ApiError> needs { elmo.db.Persister } {
+    let clients = authn.with { mut a => a.snapshot_oauth_clients() }
+    try { elmo.db.Persister.persist_oauth_clients(oauth_client_records(clients))? }
 }
 
 /// Write-through flushes for the single-use auth exchange scopes. Each mint
@@ -3991,6 +4050,35 @@ pub fn routes(
 
     // NOTE: `GET /oauth/authorize` is the `elmo.ui` Inertia approval page
     // (mounted below); API clients go straight to `POST /oauth/approve`.
+    r.post("/oauth/register", { (body: bxum.Json<OAuthRegisterInput>) -> Result<(bxum.StatusCode, bxum.Json<OAuthRegisterOutput>), elmo.core.ApiError> =>
+        let auth_method = body.value.token_endpoint_auth_method.trim()
+        if !auth_method.is_empty() && auth_method != "none" {
+            return .Err(elmo.core.ApiError.new(.InvalidRequest, "Only public PKCE clients (token_endpoint_auth_method=none) are supported."))
+        }
+        if body.value.redirect_uris.is_empty() || body.value.redirect_uris.len() > 8 {
+            return .Err(elmo.core.ApiError.new(.InvalidRequest, "Provide between 1 and 8 redirect_uris."))
+        }
+        for uri in body.value.redirect_uris {
+            if uri.is_empty() || !is_allowed_redirect_uri(uri.clone(), platform.api_url.clone()) {
+                return .Err(elmo.core.ApiError.new(.InvalidRequest, "redirect_uri must be a loopback URL or same-origin with this platform."))
+            }
+        }
+        let now = now_ms()
+        let client = authn.with { mut a => try a.register_oauth_client(body.value.client_name.trim(), body.value.redirect_uris.clone(), now) }?
+        flush_oauth_clients(authn)?
+        .Ok((bxum.StatusCode.Created, bxum.Json {
+            value: OAuthRegisterOutput {
+                client_id: client.client_id,
+                client_name: client.client_name,
+                redirect_uris: client.redirect_uris,
+                grant_types: client.grant_types,
+                response_types: client.response_types,
+                token_endpoint_auth_method: client.token_endpoint_auth_method,
+                client_id_issued_at: now / 1000,
+            },
+        }))
+    })
+
     r.post2("/oauth/approve", { (body: bxum.Json<ApproveInput>, req: bxum.Request) -> Result<bxum.Json<ApproveOutput>, elmo.core.ApiError> =>
         let user = enforce_authed(req.headers, authn, now_ms())?
         if !body.value.approved {
@@ -3999,7 +4087,20 @@ pub fn routes(
         if body.value.redirectUri.is_empty() {
             return .Err(elmo.core.ApiError.new(.InvalidRequest, "redirectUri is required to approve."))
         }
-        if !is_allowed_redirect_uri(body.value.redirectUri.clone(), platform.api_url.clone()) {
+        let cid = body.value.clientId.trim()
+        if cid.starts_with("ef_cid_") {
+            let registered = authn.with { mut a => a.lookup_oauth_client(cid.clone()) }
+            let .Some(client) = registered else {
+                return .Err(elmo.core.ApiError.new(.InvalidRequest, "Unknown OAuth client_id."))
+            }
+            let matched = false
+            for u in client.redirect_uris {
+                if u == body.value.redirectUri { matched = true }
+            }
+            if !matched {
+                return .Err(elmo.core.ApiError.new(.InvalidRequest, "redirectUri does not match registered client."))
+            }
+        } else if !is_allowed_redirect_uri(body.value.redirectUri.clone(), platform.api_url.clone()) {
             return .Err(elmo.core.ApiError.new(.InvalidRequest, "This redirectUri is not allowed for OAuth approval."))
         }
         if body.value.codeChallenge.trim().is_empty() || !is_valid_code_challenge_method(body.value.codeChallengeMethod.trim()) {
@@ -4011,24 +4112,74 @@ pub fn routes(
         .Ok(bxum.Json { value: ApproveOutput { code, redirectUri: body.value.redirectUri.clone(), state: body.value.state.clone() } })
     })
 
-    r.post("/oauth/token", { (body: bxum.Json<TokenInput>) -> Result<bxum.Json<TokenResponse>, elmo.core.ApiError> =>
-        if body.value.grantType != "authorization_code" {
-            return .Err(elmo.core.ApiError.new(.InvalidRequest, "Only the authorization_code grant is supported."))
+    r.handle(bxum.MethodFilter.POST, "/oauth/token", { (mut req: bxum.Request) -> bxum.Response =>
+        let res: Result<TokenResponse, elmo.core.ApiError> = try {
+            let ct = (req.headers.get("content-type") ?? "").to_owned()
+            let raw_bytes = match try req.take_body() {
+                .Ok(b) => b,
+                .Err(_) => fail elmo.core.ApiError.new(.InvalidRequest, "Could not read token request body."),
+            }
+            let raw_text = std.text.from_utf8_lossy(raw_bytes.view_of())
+            let grant_type: str = ""
+            let code: str = ""
+            let redirect_uri: str = ""
+            let verifier: str = ""
+            let resource: str = ""
+            if std.text.ascii_lower_str(ct).contains("application/x-www-form-urlencoded") {
+                for (k, v) in elmo.auth.parse_form_fields(raw_text) {
+                    if k == "grant_type" { grant_type = v.clone() }
+                    else if k == "code" { code = v.clone() }
+                    else if k == "redirect_uri" { redirect_uri = v.clone() }
+                    else if k == "code_verifier" { verifier = v.clone() }
+                    else if k == "verifier" && verifier.is_empty() { verifier = v.clone() }
+                    else if k == "resource" { resource = v.clone() }
+                }
+            } else {
+                let parsed = match try std.json.decode<TokenInput>(raw_text) {
+                    .Ok(v) => v,
+                    .Err(_) => fail elmo.core.ApiError.new(.InvalidRequest, "Invalid OAuth token request body."),
+                }
+                grant_type = if !parsed.grant_type.is_empty() { parsed.grant_type.clone() } else { parsed.grantType.clone() }
+                code = parsed.code.clone()
+                redirect_uri = if !parsed.redirect_uri.is_empty() { parsed.redirect_uri.clone() } else { parsed.redirectUri.clone() }
+                verifier = if !parsed.code_verifier.is_empty() { parsed.code_verifier.clone() } else { parsed.verifier.clone() }
+                resource = parsed.resource.clone()
+            }
+            if grant_type != "authorization_code" {
+                fail elmo.core.ApiError.new(.InvalidRequest, "Only the authorization_code grant is supported.")
+            }
+            let norm_res = elmo.auth.normalize_resource_uri(resource)
+            let norm_api = elmo.auth.normalize_resource_uri(platform.api_url.clone())
+            if !norm_res.is_empty() && norm_res != norm_api && norm_res != "${norm_api}/mcp" {
+                fail elmo.core.ApiError.new(.InvalidRequest, "Unsupported OAuth resource indicator.")
+            }
+            let now = now_ms()
+            let (user_id, granted_scope) = authn.with { mut a => a.exchange_code(code.trim(), redirect_uri, verifier, now) }?
+            flush_auth_codes(authn, now)?
+            let user = authn.with { mut a => a.lookup_user(user_id) }
+            let .Some(u) = user else {
+                fail elmo.core.ApiError.new(.Unauthorized, "Authorization code user no longer exists.")
+            }
+            let token = elmo.auth.mint_token()?
+            let is_mcp = elmo.auth.is_mcp_grant(granted_scope.clone(), norm_res.clone())
+            let ttl_ms = if is_mcp { elmo.auth.MCP_TOKEN_TTL_MS } else { elmo.auth.CLI_TOKEN_TTL_MS }
+            let session_meta = if !granted_scope.trim().is_empty() || !norm_res.is_empty() {
+                elmo.auth.format_oauth_session_meta(granted_scope.clone(), norm_res)
+            } else {
+                "oauth"
+            }
+            authn.with { mut a => a.create_session(u, token.clone(), true, "", session_meta, now, ttl_ms) }
+            flush_auth_state(authn, now)?
+            TokenResponse {
+                access_token: token,
+                expires_in: ttl_ms / 1000,
+                scope: granted_scope,
+            }
         }
-        let now = now_ms()
-        let (user_id, _scope) = authn.with { mut a => a.exchange_code(body.value.code.trim(), body.value.redirectUri, body.value.verifier, now) }?
-        flush_auth_codes(authn, now)?
-        let user = authn.with { mut a => a.lookup_user(user_id) }
-        let .Some(u) = user else {
-            return .Err(elmo.core.ApiError.new(.Unauthorized, "Authorization code user no longer exists."))
+        match res {
+            .Ok(tok) => bxum.Json { value: tok }.into_response(),
+            .Err(err) => err.into_response(),
         }
-        let token = match try { elmo.auth.mint_token()? } {
-            .Ok(t) => t,
-            .Err(e) => return .Err(e),
-        }
-        authn.with { mut a => a.create_session(u, token.clone(), true, "", "oauth", now, elmo.auth.CLI_TOKEN_TTL_MS) }
-        flush_auth_state(authn, now)?
-        .Ok(bxum.Json { value: TokenResponse { access_token: token, expires_in: 2_592_000 } })
     })
 
     r.get("/oauth/userinfo", { (req: bxum.Request) -> Result<bxum.Json<UserinfoResponse>, elmo.core.ApiError> =>
@@ -4043,12 +4194,24 @@ pub fn routes(
         })
     })
 
-    r.post("/oauth/revoke", { (body: bxum.Json<RevokeInput>) -> bxum.Json<LinkConfirmOutput> =>
-        if !body.value.token.is_empty() {
-            authn.with { mut a => a.revoke_session(body.value.token.trim()) }
+    r.handle(bxum.MethodFilter.POST, "/oauth/revoke", { (mut req: bxum.Request) -> bxum.Response =>
+        let ct = (req.headers.get("content-type") ?? "").to_owned()
+        let token: str = ""
+        if (try req.take_body()) is .Ok(raw_bytes) {
+            let raw_text = std.text.from_utf8_lossy(raw_bytes.view_of())
+            if std.text.ascii_lower_str(ct).contains("application/x-www-form-urlencoded") {
+                for (k, v) in elmo.auth.parse_form_fields(raw_text) {
+                    if k == "token" { token = v.clone() }
+                }
+            } else if (try std.json.decode<RevokeInput>(raw_text)) is .Ok(parsed) {
+                token = parsed.token.clone()
+            }
+        }
+        if !token.is_empty() {
+            authn.with { mut a => a.revoke_session(token.trim()) }
             let _ = flush_auth_state(authn, now_ms())
         }
-        bxum.Json { value: LinkConfirmOutput { confirmed: true } }
+        bxum.Json { value: LinkConfirmOutput { confirmed: true } }.into_response()
     })
 
     // `POST /auth/github-oidc`: exchanges a GitHub Actions OIDC JWT for a

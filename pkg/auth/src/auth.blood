@@ -12,11 +12,14 @@ pub struct OAuthServerMetadata {
     pub issuer: str,
     pub authorization_endpoint: str,
     pub token_endpoint: str,
+    pub registration_endpoint: str,
     pub userinfo_endpoint: str,
     pub revocation_endpoint: str,
     pub response_types_supported: Vec<str>,
     pub grant_types_supported: Vec<str>,
     pub code_challenge_methods_supported: Vec<str>,
+    pub token_endpoint_auth_methods_supported: Vec<str>,
+    pub scopes_supported: Vec<str>,
 }
 
 pub fn OAuthServerMetadata.for_origin(origin: str) -> OAuthServerMetadata {
@@ -24,11 +27,14 @@ pub fn OAuthServerMetadata.for_origin(origin: str) -> OAuthServerMetadata {
         issuer: origin.clone(),
         authorization_endpoint: "${origin}/oauth/authorize",
         token_endpoint: "${origin}/oauth/token",
+        registration_endpoint: "${origin}/oauth/register",
         userinfo_endpoint: "${origin}/oauth/userinfo",
         revocation_endpoint: "${origin}/oauth/revoke",
         response_types_supported: ["code"].to_vec(),
-        grant_types_supported: ["authorization_code", "refresh_token"].to_vec(),
+        grant_types_supported: ["authorization_code"].to_vec(),
         code_challenge_methods_supported: ["S256"].to_vec(),
+        token_endpoint_auth_methods_supported: ["none"].to_vec(),
+        scopes_supported: [MCP_SCOPE_READ, MCP_SCOPE_DEPLOY].to_vec(),
     }
 }
 
@@ -138,6 +144,10 @@ pub fn workload_identity_json(account_id: str, issuer_origin: str, project_slug:
 /// Session, token, challenge, and code lifetimes.
 pub const SESSION_TTL_MS: u64 = 86_400_000
 pub const CLI_TOKEN_TTL_MS: u64 = 2_592_000_000
+/// Short-lived MCP OAuth access tokens (1 hour).
+pub const MCP_TOKEN_TTL_MS: u64 = 3_600_000
+pub const MCP_SCOPE_READ: str = "mcp:read"
+pub const MCP_SCOPE_DEPLOY: str = "mcp:deploy"
 pub const OTP_MAX_SENDS_PER_WINDOW: u64 = 5
 pub const OTP_SEND_WINDOW_MS: u64 = 600_000
 pub const OTP_MAX_SENDS_PER_WINDOW_IP: u64 = 20
@@ -734,6 +744,129 @@ pub struct AuthExchangeSnapshot {
     pub otps: Vec<StoredOtp> = [],
     pub grants: Vec<StoredEnrollGrant> = [],
     pub challenges: Vec<WebauthnChallenge> = [],
+    pub oauthClients: Vec<RegisteredOAuthClient> = [],
+}
+
+/// Public OAuth 2.1 client registered via RFC 7591 (`POST /oauth/register`).
+@derive(std.Json, Eq, Show)
+pub struct RegisteredOAuthClient {
+    pub client_id: str,
+    pub client_name: str = "",
+    pub redirect_uris: Vec<str>,
+    pub grant_types: Vec<str>,
+    pub response_types: Vec<str>,
+    pub token_endpoint_auth_method: str = "none",
+    pub created_at_ms: u64 = 0,
+}
+
+/// Encodes granted OAuth scope and RFC 8707 `resource` into `SessionRecord.userAgent`
+/// so they persist in SQLite `sessions.user_agent` without a schema migration.
+pub fn format_oauth_session_meta(scope: str, resource: str) -> str {
+    let clean_scope = scope.trim().replace("|", " ")
+    let clean_res = resource.trim().replace("|", "")
+    "oauth|scope=${clean_scope}|res=${clean_res}"
+}
+
+/// Extracts the `scope` parameter from an encoded OAuth `userAgent` string.
+pub fn session_scope(user_agent: str) -> str {
+    if !user_agent.starts_with("oauth|") { return "" }
+    for part in user_agent.split("|") {
+        if part.starts_with("scope=") { return part[6..].clone() }
+    }
+    ""
+}
+
+/// Extracts the RFC 8707 `resource` parameter from an encoded OAuth `userAgent` string.
+pub fn session_resource(user_agent: str) -> str {
+    if !user_agent.starts_with("oauth|") { return "" }
+    for part in user_agent.split("|") {
+        if part.starts_with("res=") { return part[4..].clone() }
+    }
+    ""
+}
+
+/// True when the space-separated `scopes` string contains `required`.
+pub fn scope_contains(scopes: str, required: str) -> bool {
+    let want = required.trim()
+    if want.is_empty() { return true }
+    for item in scopes.split(" ") {
+        if item.trim() == want { return true }
+    }
+    false
+}
+
+/// Normalizes an RFC 8707 resource URI by trimming whitespace and a single trailing slash.
+pub fn normalize_resource_uri(raw: str) -> str {
+    let s = raw.trim()
+    if s.len() > 1 && s.ends_with("/") { return s[0..s.len() - 1].clone() }
+    s.clone()
+}
+
+/// True when an OAuth grant targets MCP (either by scope prefix or `/mcp` resource URI).
+pub fn is_mcp_grant(scope: str, resource: str) -> bool {
+    let res = normalize_resource_uri(resource)
+    if res.ends_with("/mcp") { return true }
+    for item in scope.split(" ") {
+        let s = item.trim()
+        if s == MCP_SCOPE_READ || s == MCP_SCOPE_DEPLOY || s.starts_with("mcp:") {
+            return true
+        }
+    }
+    false
+}
+
+priv fn hex_val(b: u8) -> Option<u8> {
+    if b >= 0x30 && b <= 0x39 { return .Some(b - 0x30) }
+    if b >= 0x41 && b <= 0x46 { return .Some(b - 0x41 + 10) }
+    if b >= 0x61 && b <= 0x66 { return .Some(b - 0x61 + 10) }
+    .None
+}
+
+/// Decodes an `application/x-www-form-urlencoded` component (`+` → space, `%XX`).
+pub fn url_decode_form(raw: str) -> str {
+    let src = std.bytes.of_str(raw)
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < src.len() {
+        let b = src[i]
+        if b == 0x2b {
+            out.push(0x20)
+            i += 1
+        } else if b == 0x25 && i + 2 < src.len() {
+            match (hex_val(src[i + 1]), hex_val(src[i + 2])) {
+                (.Some(hi), .Some(lo)) => {
+                    out.push(hi * 16 + lo)
+                    i += 3
+                },
+                _ => {
+                    out.push(b)
+                    i += 1
+                },
+            }
+        } else {
+            out.push(b)
+            i += 1
+        }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// Parses `key=value&...` from an `application/x-www-form-urlencoded` body.
+pub fn parse_form_fields(body: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for pair in body.split("&") {
+        let trimmed = pair.trim()
+        if trimmed.is_empty() { continue }
+        match try std.text.find(trimmed, "=") {
+            .Ok(idx) => {
+                let k = url_decode_form(trimmed[0..idx].clone())
+                let v = url_decode_form(trimmed[idx + 1..].clone())
+                out.push((k, v))
+            },
+            .Err(_) => out.push((url_decode_form(trimmed), "")),
+        }
+    }
+    out
 }
 
 /// In-process PaaS auth state. Sessions, OTPs, challenges, and codes are
@@ -749,8 +882,50 @@ pub struct AuthStore {
     pub enrollGrants: Map<str, EnrollGrant> = Map.new<str, EnrollGrant>(),
     pub webauthn: Map<str, WebauthnChallenge> = Map.new<str, WebauthnChallenge>(),
     pub codes: Map<str, CliAuthCode> = Map.new<str, CliAuthCode>(),
+    pub oauthClients: Map<str, RegisteredOAuthClient> = Map.new<str, RegisteredOAuthClient>(),
     pub cookieSecret: Vec<u8> = [],
     pub nextUser: u64 = 1,
+}
+
+/// Registers a public PKCE OAuth client (RFC 7591).
+pub fn AuthStore.register_oauth_client(
+    mut auth: AuthStore,
+    client_name: str,
+    move redirect_uris: Vec<str>,
+    now_ms: u64,
+) -> RegisteredOAuthClient needs { std.sys.Random } fails { elmo.core.ApiError } {
+    let raw = match try std.sys.Random.bytes(16) {
+        .Ok(b) => b,
+        .Err(_) => fail elmo.core.ApiError.new(.InternalError, "Unable to generate OAuth client ID."),
+    }
+    let client_id = "ef_cid_${oidc.hex_of(raw.view_of())}"
+    let client = RegisteredOAuthClient {
+        client_id: client_id.clone(),
+        client_name: client_name.clone(),
+        redirect_uris,
+        grant_types: ["authorization_code"].to_vec(),
+        response_types: ["code"].to_vec(),
+        token_endpoint_auth_method: "none",
+        created_at_ms: now_ms,
+    }
+    auth.oauthClients.insert(client_id, client.clone())
+    client
+}
+
+/// Looks up a previously registered OAuth client by `client_id`.
+pub fn AuthStore.lookup_oauth_client(auth: AuthStore, client_id: str) -> Option<RegisteredOAuthClient> {
+    auth.oauthClients.lookup(client_id)
+}
+
+/// Snapshots every registered OAuth client for write-through persistence.
+pub fn AuthStore.snapshot_oauth_clients(auth: AuthStore) -> Vec<RegisteredOAuthClient> {
+    let out: Vec<RegisteredOAuthClient> = []
+    for cid in auth.oauthClients.keys_view() {
+        if auth.oauthClients.lookup(cid.clone()) is .Some(c) {
+            out.push(c)
+        }
+    }
+    out
 }
 
 pub fn AuthStore.new() -> AuthStore needs { std.sys.Random } {
@@ -1269,6 +1444,12 @@ pub fn AuthStore.restore_exchange_snapshot(mut auth: AuthStore, snap: AuthExchan
             auth.webauthn.insert(rec.challenge.clone(), rec)
         }
         m += 1
+    }
+    let k: u64 = 0
+    while k < snap.oauthClients.len() {
+        let c = snap.oauthClients[k].clone()
+        auth.oauthClients.insert(c.client_id.clone(), c)
+        k += 1
     }
 }
 

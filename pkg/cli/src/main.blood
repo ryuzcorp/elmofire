@@ -1415,11 +1415,18 @@ pub fn main() needs { bxum.server.Peers, std.sys.Clock } fails { bxum.server.Ser
             cacheDiskPath: (std.sys.Env.var("ELMO_BUILD_CACHE_DISK") ?? "").trim(),
             prefetch: elmo.api.parse_env_bool(std.sys.Env.var("ELMO_BUILD_PREFETCH") ?? ""),
         }
-        provide { elmo.db.PersistSqlite(db_path.clone()), elmo.db.ProjectDbSqlite(data_dir), elmo.artifacts.FsBlobStore(artifacts_dir), AutoBuildTrigger(port, build_internal_secret.clone()), GithubLinkStoreSqlite(db_path.clone()) } {
-            std.sys.Stdio.write_out("Elmofire v${elmo.core.PLATFORM_VERSION} listening on http://127.0.0.1:$port (VOID_API_URL=${platform.api_url})\n")?
+        let mcp_server = match try elmo.api.new_mcp_server(platform.api_url.clone()) {
+            .Ok(s) => s,
+            .Err(e) => {
+                std.sys.Stdio.eprintln("elmo: failed to initialize MCP server: ${e.message}")
+                return
+            },
+        }
+        let serve_res = provide { elmo.db.PersistSqlite(db_path.clone()), elmo.db.ProjectDbSqlite(data_dir), elmo.artifacts.FsBlobStore(artifacts_dir), AutoBuildTrigger(port, build_internal_secret.clone()), GithubLinkStoreSqlite(db_path.clone()) } {
+            let _ = try std.sys.Stdio.write_out("Elmofire v${elmo.core.PLATFORM_VERSION} listening on http://127.0.0.1:$port (VOID_API_URL=${platform.api_url})\n")
             if use_cf_email {
                 provide { CloudflareEmailSender(cf_account, cf_email_token, email_from, mail_dir) } {
-                    bxum.server.serve(port, { mut r =>
+                    try bxum.server.serve(port, { mut r =>
                         r.map_request({ mut req => tenant_host_guard(mut req, platform.api_url.clone(), platform.app_domain.clone(), store, artifact_idx, blade_rt, aux, authn) }) { mut r =>
                             r.map_response({ mut res =>
                                 res.headers.insert("x-content-type-options", "nosniff")
@@ -1450,13 +1457,14 @@ pub fn main() needs { bxum.server.Peers, std.sys.Clock } fails { bxum.server.Ser
                                 native_verify_domain_routes(mut r, platform.clone(), store, authn, aux)
                                 native_build_routes(mut r, build_data_dir.clone(), build_db_path.clone(), platform.app_domain.clone(), build_internal_secret.clone(), build_sandbox.clone(), store, artifact_idx, authn, aux)
                                 elmo.api.container_routes(mut r, ct_runtime_dir.clone(), ct_status.clone(), store, authn, aux)
+                                elmo.api.mcp_routes(mut r, platform.api_url.clone(), mcp_server, ct_runtime_dir.clone(), ct_status.clone(), store, authn, aux)
                             }
                         }
-                    })?
+                    })
                 }
             } else {
                 provide { elmo.api.LogOtpSender } {
-                    bxum.server.serve(port, { mut r =>
+                    try bxum.server.serve(port, { mut r =>
                         r.map_request({ mut req => tenant_host_guard(mut req, platform.api_url.clone(), platform.app_domain.clone(), store, artifact_idx, blade_rt, aux, authn) }) { mut r =>
                             r.map_response({ mut res =>
                                 res.headers.insert("x-content-type-options", "nosniff")
@@ -1487,11 +1495,14 @@ pub fn main() needs { bxum.server.Peers, std.sys.Clock } fails { bxum.server.Ser
                                 native_verify_domain_routes(mut r, platform.clone(), store, authn, aux)
                                 native_build_routes(mut r, build_data_dir.clone(), build_db_path.clone(), platform.app_domain.clone(), build_internal_secret.clone(), build_sandbox.clone(), store, artifact_idx, authn, aux)
                                 elmo.api.container_routes(mut r, ct_runtime_dir.clone(), ct_status.clone(), store, authn, aux)
+                                elmo.api.mcp_routes(mut r, platform.api_url.clone(), mcp_server, ct_runtime_dir.clone(), ct_status.clone(), store, authn, aux)
                             }
                         }
-                    })?
+                    })
                 }
             }
         }
+        mcp_server.close()
+        serve_res?
     }
 }

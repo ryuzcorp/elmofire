@@ -22,20 +22,20 @@ Lock {
     LockedDep {
       name: "bxum"
       url: "https://github.com/ryuzcorp/bxum.git"
-      version: "0.8.3"
-      ref: "refs/tags/v0.8.3"
-      commit: "7c28446659806e3354be0ac747532f79551792fe"
-      hash: "blake3:13ffeac463d4436923f721c22dc5b8aebfe0dea3d8dde1bc56c8af43c1a185e4"
+      version: "0.9.0"
+      ref: "refs/tags/v0.9.0"
+      commit: "a23e8c79188dc6050b3785830e34372ff2002580"
+      hash: "blake3:8cef808521d6be558dd55c9a70c7f1f5d62bde06956dd640f76d65d6bd12de5a"
       path: "pkg/bxum"
       caps: [.Fs, .Net, .Scheduler]
     }
     LockedDep {
       name: "bxum.auth"
       url: "https://github.com/ryuzcorp/bxum.git"
-      version: "0.8.3"
-      ref: "refs/tags/v0.8.3"
-      commit: "7c28446659806e3354be0ac747532f79551792fe"
-      hash: "blake3:9f519161675a4134103356a95b9706fae1a9107d0151b80a960153a09d3f1dc7"
+      version: "0.9.0"
+      ref: "refs/tags/v0.9.0"
+      commit: "a23e8c79188dc6050b3785830e34372ff2002580"
+      hash: "blake3:7edbf866247944e417ec1e33f67e60b7b006b84d26f2fe24f8b6320883a906f6"
       path: "pkg/auth"
       deps: ["bxum", "bxum.extra"]
       caps: [.Clock, .Fs, .Net, .Random, .Scheduler]
@@ -43,10 +43,10 @@ Lock {
     LockedDep {
       name: "bxum.extra"
       url: "https://github.com/ryuzcorp/bxum.git"
-      version: "0.8.3"
-      ref: "refs/tags/v0.8.3"
-      commit: "7c28446659806e3354be0ac747532f79551792fe"
-      hash: "blake3:40a7e4c8c8af32eba51aecc321a49774dce3ebe6f5b92d1de2cd7c437d688eaa"
+      version: "0.9.0"
+      ref: "refs/tags/v0.9.0"
+      commit: "a23e8c79188dc6050b3785830e34372ff2002580"
+      hash: "blake3:fcdcf8c340081c7d958ecd36c139e0939080549bafb212eb2d530c50a55ff68c"
       path: "pkg/extra"
       deps: ["bxum"]
       caps: [.Fs, .Net, .Random, .Scheduler]
@@ -54,10 +54,10 @@ Lock {
     LockedDep {
       name: "bxum.inertia"
       url: "https://github.com/ryuzcorp/bxum.git"
-      version: "0.8.3"
-      ref: "refs/tags/v0.8.3"
-      commit: "7c28446659806e3354be0ac747532f79551792fe"
-      hash: "blake3:ea080a65405db2cde1364d95b789057e1f35ebe1feda4940d04ccf35918a44b0"
+      version: "0.9.0"
+      ref: "refs/tags/v0.9.0"
+      commit: "a23e8c79188dc6050b3785830e34372ff2002580"
+      hash: "blake3:ed8f6a421d22c804f6dc0859178b14dfc7612f828958b5c2fcf49350a2db8522"
       path: "pkg/inertia"
       deps: ["bxum", "bxum.extra"]
       caps: [.Clock, .Fs, .Net, .Random, .Scheduler, .Stdio]
@@ -65,25 +65,102 @@ Lock {
     LockedDep {
       name: "bxum.layers"
       url: "https://github.com/ryuzcorp/bxum.git"
-      version: "0.8.3"
-      ref: "refs/tags/v0.8.3"
-      commit: "7c28446659806e3354be0ac747532f79551792fe"
-      hash: "blake3:d544594046b0a3e2a3f270cb9a86ca715a450401cd94f1df7b072afb20b530bf"
+      version: "0.9.0"
+      ref: "refs/tags/v0.9.0"
+      commit: "a23e8c79188dc6050b3785830e34372ff2002580"
+      hash: "blake3:084a9b123da608eac6d2e9de934c652902b51bcb16b3bc7fb8841dcba3d3573c"
       path: "pkg/layers"
       deps: ["bxum", "bxum.extra"]
       caps: [.Clock, .Fs, .Net, .Random, .Scheduler]
     }
     LockedDep {
+      name: "bxum.mcp"
+      url: "https://github.com/ryuzcorp/bxum.git"
+      version: "0.9.0"
+      ref: "refs/tags/v0.9.0"
+      commit: "a23e8c79188dc6050b3785830e34372ff2002580"
+      hash: "blake3:f7f45f55606602bbf5dd1d545b606dc15bf9a5e87221955d8c9ab7a56e78312c"
+      path: "pkg/mcp"
+      deps: ["bxum", "jsonrpc", "mcp", "mcp.http", "mcp.oauth"]
+      caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
+    }
+    LockedDep {
       name: "bxum.server"
       url: "https://github.com/ryuzcorp/bxum.git"
-      version: "0.8.3"
-      ref: "refs/tags/v0.8.3"
-      commit: "7c28446659806e3354be0ac747532f79551792fe"
-      hash: "blake3:27a5a0d20c91da783c38e7b6500f9784f33055d36c4fe4db68933cc6a7dfb6bf"
+      version: "0.9.0"
+      ref: "refs/tags/v0.9.0"
+      commit: "a23e8c79188dc6050b3785830e34372ff2002580"
+      hash: "blake3:8bf7b5a3a6e6cb47585bf46293edb6bf7c40ab4acb1651c504bf18c71aa6cc8c"
       path: "pkg/server"
       deps: ["bxum"]
       caps: [.Clock, .Env, .Fs, .Net, .Process, .Scheduler, .Stdio]
       allow_ffi: true
+    }
+    LockedDep {
+      name: "html"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      commit: "c28f09053cb2fdabfd3bd6ee6aa8222ad3614309"
+      hash: "blake3:c923c8d8fe4500e20c7ab678733633a1784e84b34169d542c1b66d4313fafcbf"
+      path: "pkg/html"
+    }
+    LockedDep {
+      name: "http"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      commit: "c28f09053cb2fdabfd3bd6ee6aa8222ad3614309"
+      hash: "blake3:5b107830bbc0b97d96ddcebf7ebe692a9e31ed70d28d3b88a320bdb50f7ab366"
+      path: "pkg/http"
+      deps: ["html", "schedule", "tls", "tls.io"]
+      caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
+    }
+    LockedDep {
+      name: "jsonrpc"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      ref: "refs/tags/v0.0.30"
+      commit: "c28f09053cb2fdabfd3bd6ee6aa8222ad3614309"
+      hash: "blake3:245700435de6d6a1007a35778e382963ac56afad661491534338b2658ca22230"
+      path: "pkg/jsonrpc"
+    }
+    LockedDep {
+      name: "mcp"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      ref: "refs/tags/v0.0.30"
+      commit: "c28f09053cb2fdabfd3bd6ee6aa8222ad3614309"
+      hash: "blake3:8c4e894021eb561499cf65c1eea1940252637fd6d082d6ea37338be80ce6444e"
+      path: "pkg/mcp"
+      deps: ["jsonrpc"]
+    }
+    LockedDep {
+      name: "mcp.client"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      commit: "c28f09053cb2fdabfd3bd6ee6aa8222ad3614309"
+      hash: "blake3:596b1fe04db2b4b49fab41d186afd65e46f7ade77e09a75aa63e3a544ab097e0"
+      path: "pkg/mcp/client"
+      deps: ["jsonrpc", "mcp"]
+    }
+    LockedDep {
+      name: "mcp.http"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      ref: "refs/tags/v0.0.30"
+      commit: "c28f09053cb2fdabfd3bd6ee6aa8222ad3614309"
+      hash: "blake3:517c453c7636babc1227b857e35d9168cf3dabb5b8bd8639c5dbb414157c98bf"
+      path: "pkg/mcp/http"
+      deps: ["http", "jsonrpc", "mcp", "mcp.client"]
+      caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
+    }
+    LockedDep {
+      name: "mcp.oauth"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      ref: "refs/tags/v0.0.30"
+      commit: "c28f09053cb2fdabfd3bd6ee6aa8222ad3614309"
+      hash: "blake3:5a244e268e627c9e11d684a21e7b5b6178c0d58eea11ac8a0864bba0793e6adb"
+      path: "pkg/mcp/oauth"
     }
     LockedDep {
       name: "oidc"
@@ -94,6 +171,34 @@ Lock {
       hash: "blake3:8192cee6560fb266eb475755d170092d03b730b97b9fef4ffe2db62edfd1e84f"
       path: "pkg/oidc"
       caps: [.Clock, .Fs, .Random]
+    }
+    LockedDep {
+      name: "schedule"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      commit: "c28f09053cb2fdabfd3bd6ee6aa8222ad3614309"
+      hash: "blake3:31fc3f5d5375206b5f348e54aa52891b1c5b9d6995e16429f0b773590a720351"
+      path: "pkg/schedule"
+      caps: [.Clock]
+    }
+    LockedDep {
+      name: "tls"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      commit: "c28f09053cb2fdabfd3bd6ee6aa8222ad3614309"
+      hash: "blake3:c13f4fcedee3fb697a130c0b7a02a5f3550895fb3d218006c265e3d5d39fece2"
+      path: "pkg/tls"
+      caps: [.Fs]
+    }
+    LockedDep {
+      name: "tls.io"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      commit: "c28f09053cb2fdabfd3bd6ee6aa8222ad3614309"
+      hash: "blake3:17013d8e5ee9376895bd42ffa3ba16ac0db2ae929e3d25e241ecf2b9fae6ba5e"
+      path: "pkg/tls/io"
+      deps: ["tls"]
+      caps: [.Fs, .Net]
     }
     LockedDep {
       name: "worker"

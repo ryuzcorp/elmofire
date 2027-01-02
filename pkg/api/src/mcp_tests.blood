@@ -1,0 +1,341 @@
+namespace elmo.api
+
+priv fn mcp_test_status() -> ContainerRuntimeStatus {
+    ContainerRuntimeStatus {
+        enabled: true,
+        kvm: true,
+        firecracker: true,
+        kernel: true,
+        maxInstances: 4,
+        maxContainersGlobal: 16,
+        memMib: 256,
+        vcpus: 1,
+    }
+}
+
+priv fn mcp_post(body: str, token: Option<str> = .None, session_id: Option<str> = .None, host: str = "127.0.0.1:8787") -> bxum.Request {
+    let req = bxum.Request.new(.Post, "/mcp")
+        .with_header("host", host)
+        .with_header("content-type", "application/json")
+        .with_header("accept", "application/json, text/event-stream")
+    if token is .Some(t) {
+        req = req.with_header("authorization", "Bearer ${t}")
+    }
+    if session_id is .Some(s) {
+        req = req.with_header("mcp-session-id", s)
+    }
+    req.body = .Ready { bytes: std.text.into_bytes(body.clone()).into_vec() }
+    req
+}
+
+test "oauth metadata and form/scope/redaction helpers" {
+    let meta = elmo.auth.OAuthServerMetadata.for_origin("https://api.elmofire.com")
+    assert meta.registration_endpoint == "https://api.elmofire.com/oauth/register"
+    assert meta.grant_types_supported.len() == 1
+    assert meta.grant_types_supported[0] == "authorization_code"
+    assert meta.token_endpoint_auth_methods_supported[0] == "none"
+
+    let fields = elmo.auth.parse_form_fields("grant_type=authorization_code&redirect_uri=http%3A%2F%2F127.0.0.1%3A9999%2Fcb&code_verifier=abc+123")
+    assert fields.len() == 3
+    assert fields[0].0 == "grant_type" && fields[0].1 == "authorization_code"
+    assert fields[1].0 == "redirect_uri" && fields[1].1 == "http://127.0.0.1:9999/cb"
+    assert fields[2].0 == "code_verifier" && fields[2].1 == "abc 123"
+
+    let encoded_meta = elmo.auth.format_oauth_session_meta("mcp:read", "https://api.elmofire.com/mcp")
+    assert elmo.auth.scope_contains(elmo.auth.session_scope(encoded_meta.clone()), "mcp:read")
+    assert !elmo.auth.scope_contains(elmo.auth.session_scope(encoded_meta.clone()), "mcp:deploy")
+    assert elmo.auth.session_resource(encoded_meta) == "https://api.elmofire.com/mcp"
+    assert elmo.auth.is_mcp_grant("mcp:read", "")
+    assert elmo.auth.is_mcp_grant("", "https://api.elmofire.com/mcp/")
+    assert !elmo.auth.is_mcp_grant("openid profile", "https://api.elmofire.com")
+
+    let dirty = "ok\x07\x1bline\nef_secret_TOKEN_123 and ghp_abc123 and sk-proj_999 and Bearer my_raw_jwt\nend"
+    let (clean, trunc) = sanitize_mcp_logs(dirty, 1024)
+    assert !trunc
+    assert !clean.contains("ef_secret_TOKEN_123")
+    assert !clean.contains("ghp_abc123")
+    assert !clean.contains("sk-proj_999")
+    assert !clean.contains("my_raw_jwt")
+    assert clean.contains("ef_[REDACTED]")
+    assert clean.contains("ghp_[REDACTED]")
+    assert clean.contains("sk-[REDACTED]")
+    assert clean.contains("Bearer [REDACTED]")
+
+    let (capped, was_trunc) = sanitize_mcp_logs("0123456789abcdef", 8)
+    assert was_trunc
+    assert capped.len() == 8
+}
+
+test "mcp auth gates, scope, resource, origin, and tenant isolation" {
+    provide { std.sys.Host, elmo.db.PersistNone } {
+        provide { std.sys.MemFs } {
+        let now = now_ms()
+        let api_url = "http://127.0.0.1:8787"
+        let authn = std.sync.Mutex.new(elmo.auth.AuthStore.new())
+        let aux = std.sync.Mutex.new(ControlAux.new())
+        let store = std.sync.Mutex.new(elmo.db.Repository.new())
+
+        let alice = authn.with { mut a => a.find_or_create_user("alice@example.com", now) }
+        let tok_read = "ef_mcp_read_test_token"
+        let tok_noscope = "ef_cli_no_scope_token"
+        let tok_wrong_res = "ef_mcp_wrong_res_token"
+        authn.with { mut a =>
+            a.create_session(alice.clone(), tok_read.clone(), true, "", elmo.auth.format_oauth_session_meta("mcp:read", "http://127.0.0.1:8787/mcp"), now, elmo.auth.MCP_TOKEN_TTL_MS)
+            a.create_session(alice.clone(), tok_noscope.clone(), true, "", "cli", now, elmo.auth.CLI_TOKEN_TTL_MS)
+            a.create_session(alice.clone(), tok_wrong_res.clone(), true, "", elmo.auth.format_oauth_session_meta("mcp:read", "https://other.example/mcp"), now, elmo.auth.MCP_TOKEN_TTL_MS)
+        }
+
+        let mcp_srv = match try new_mcp_server(api_url) {
+            .Ok(s) => s,
+            .Err(_) => {
+                let _ = std.sync.Mutex.into_inner(move store)
+                let _ = std.sync.Mutex.into_inner(move aux)
+                let _ = std.sync.Mutex.into_inner(move authn)
+                assert false
+                return
+            },
+        }
+        let res: Option<()> = try {
+            let proj_a = store.with { mut s => try s.create_project("org_1", "alpha", "Alpha", alice.id.clone(), now) }?
+            let proj_b = store.with { mut s => try s.create_project("org_1", "beta", "Beta", "usr_other", now) }?
+            let proj_c = store.with { mut s => try s.create_project("org_1", "orphan", "Orphan", "usr_other", now) }?
+            store.with { mut s =>
+                s.secrets.insert(proj_a.id.clone(), [elmo.db.SecretMeta { name: "API_KEY", updatedAt: now }].to_vec())
+            }
+            aux.with { mut a =>
+                let _ = try a.members.add_member(proj_a.id.clone(), alice.id.clone(), "viewer", .None, now)
+                let _ = try a.members.add_member(proj_b.id.clone(), "usr_other", "owner", .None, now)
+            }
+            let _ = proj_c
+
+            // 1. RFC 9728 metadata
+            let prm = bxum.oneshot(bxum.Request.new(.Get, "/.well-known/oauth-protected-resource/mcp"), { mut r =>
+                mcp_routes(mut r, api_url, mcp_srv, "/tmp/elmo-nonexistent", mcp_test_status(), store, authn, aux)
+            })?
+            assert prm.status == .Ok
+            assert prm.text().contains("http://127.0.0.1:8787/mcp")
+
+            // 2. Unauthenticated -> 401 with WWW-Authenticate resource_metadata
+            let unauth = bxum.oneshot(
+                mcp_post(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}"#),
+                { mut r => mcp_routes(mut r, api_url, mcp_srv, "/tmp/elmo-nonexistent", mcp_test_status(), store, authn, aux) },
+            )?
+            assert unauth.status == .Unauthorized
+            let .Some(chal) = unauth.headers.get("www-authenticate") else { assert false; return }
+            assert chal.contains("oauth-protected-resource/mcp")
+
+            // 3. Missing mcp:read scope -> 403 insufficient_scope
+            let noscope = bxum.oneshot(
+                mcp_post(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}"#, .Some(tok_noscope.clone())),
+                { mut r => mcp_routes(mut r, api_url, mcp_srv, "/tmp/elmo-nonexistent", mcp_test_status(), store, authn, aux) },
+            )?
+            assert noscope.status == .Forbidden
+            assert noscope.text().contains("insufficient_scope")
+
+            // 4. Wrong RFC 8707 resource -> 403
+            let badres = bxum.oneshot(
+                mcp_post(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}"#, .Some(tok_wrong_res.clone())),
+                { mut r => mcp_routes(mut r, api_url, mcp_srv, "/tmp/elmo-nonexistent", mcp_test_status(), store, authn, aux) },
+            )?
+            assert badres.status == .Forbidden
+
+            // 5. Bad Origin -> 403
+            let bad_origin = mcp_post(
+                r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}"#,
+                .Some(tok_read.clone()),
+            ).with_header("origin", "https://evil.example")
+            let bad_origin_resp = bxum.oneshot(move bad_origin, { mut r =>
+                mcp_routes(mut r, api_url, mcp_srv, "/tmp/elmo-nonexistent", mcp_test_status(), store, authn, aux)
+            })?
+            assert bad_origin_resp.status == .Forbidden
+
+            // 6. Initialize -> initialized -> tools/list -> tools/call
+            let init_resp = bxum.oneshot(
+                mcp_post(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}"#, .Some(tok_read.clone())),
+                { mut r => mcp_routes(mut r, api_url, mcp_srv, "/tmp/elmo-nonexistent", mcp_test_status(), store, authn, aux) },
+            )?
+            assert init_resp.status == .Ok
+            let .Some(sid) = init_resp.headers.get("mcp-session-id") else { assert false; return }
+
+            let init_note = mcp_post(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#, .Some(tok_read.clone()), .Some(sid.to_owned()))
+                .with_header("mcp-protocol-version", "2025-11-25")
+            let note_resp = bxum.oneshot(move init_note, { mut r =>
+                mcp_routes(mut r, api_url, mcp_srv, "/tmp/elmo-nonexistent", mcp_test_status(), store, authn, aux)
+            })?
+            assert note_resp.status == .Accepted
+
+            let list_req = mcp_post(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}"#, .Some(tok_read.clone()), .Some(sid.to_owned()))
+                .with_header("mcp-protocol-version", "2025-11-25")
+            let list_resp = bxum.oneshot(move list_req, { mut r =>
+                mcp_routes(mut r, api_url, mcp_srv, "/tmp/elmo-nonexistent", mcp_test_status(), store, authn, aux)
+            })?
+            assert list_resp.status == .Ok
+            let list_txt = list_resp.text()
+            assert list_txt.contains("\"list_projects\"")
+            assert list_txt.contains("\"list_secret_names\"")
+            assert list_txt.contains("\"readOnlyHint\":true")
+
+            // list_projects shows only alpha (not beta, not memberless orphan!)
+            let lp_req = mcp_post(r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"list_projects","arguments":{}}}"#, .Some(tok_read.clone()), .Some(sid.to_owned()))
+                .with_header("mcp-protocol-version", "2025-11-25")
+            let lp_resp = bxum.oneshot(move lp_req, { mut r =>
+                mcp_routes(mut r, api_url, mcp_srv, "/tmp/elmo-nonexistent", mcp_test_status(), store, authn, aux)
+            })?
+            assert lp_resp.status == .Ok
+            let lp_txt = lp_resp.text()
+            assert lp_txt.contains("alpha")
+            assert !lp_txt.contains("beta")
+            assert !lp_txt.contains("orphan")
+
+            // get_project on memberless orphan project is denied (never auto-claims ownership)
+            let gp_req = mcp_post(r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"get_project","arguments":{"project":"orphan"}}}"#, .Some(tok_read.clone()), .Some(sid.to_owned()))
+                .with_header("mcp-protocol-version", "2025-11-25")
+            let gp_resp = bxum.oneshot(move gp_req, { mut r =>
+                mcp_routes(mut r, api_url, mcp_srv, "/tmp/elmo-nonexistent", mcp_test_status(), store, authn, aux)
+            })?
+            assert gp_resp.status == .Ok
+            assert gp_resp.text().contains("\"isError\":true")
+
+            // list_secret_names returns key metadata only
+            let sn_req = mcp_post(r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"list_secret_names","arguments":{"project":"alpha"}}}"#, .Some(tok_read.clone()), .Some(sid.to_owned()))
+                .with_header("mcp-protocol-version", "2025-11-25")
+            let sn_resp = bxum.oneshot(move sn_req, { mut r =>
+                mcp_routes(mut r, api_url, mcp_srv, "/tmp/elmo-nonexistent", mcp_test_status(), store, authn, aux)
+            })?
+            assert sn_resp.status == .Ok
+            assert sn_resp.text().contains("API_KEY")
+        }
+        mcp_srv.close()
+        let _ = std.sync.Mutex.into_inner(move store)
+        let _ = std.sync.Mutex.into_inner(move aux)
+        let _ = std.sync.Mutex.into_inner(move authn)
+        assert res is .Some
+        }
+    }
+}
+
+test "oauth dcr sqlite roundtrip and form token/revoke flow" {
+    provide { std.sys.Host } {
+        provide { std.sys.MemFs } {
+            let now = now_ms()
+            let _ = elmo.db.migrate_sqlite("oauth_mcp.sqlite", now)?
+            provide { elmo.db.PersistSqlite("oauth_mcp.sqlite"), elmo.db.ProjectDbRecordOnly, elmo.artifacts.NoBlobStore, NoBuildTrigger, NoGithubLinkStore, LogOtpSender } {
+                let authn = std.sync.Mutex.new(elmo.auth.AuthStore.new())
+                let aux = std.sync.Mutex.new(ControlAux.new())
+                let store = std.sync.Mutex.new(elmo.db.Repository.new())
+                let artifacts = std.sync.Mutex.new(elmo.artifacts.ArtifactIndex.new())
+                let inertia_cfg = bxum.inertia.Config.new(bxum.inertia.Assets.vite_dev("http://127.0.0.1:5173", "src/main.tsx"))
+                let platform = elmo.core.PlatformConfig {
+                    display_name: "elmofire",
+                    api_url: "http://127.0.0.1:8787",
+                    proxy_url: "http://127.0.0.1:8787",
+                    app_domain: "apps.example.com",
+                    installation_id: "elmo-test-01",
+                    setup_pending: false,
+                }
+                let auth_cfg = AuthConfig {}
+
+                let alice = authn.with { mut a => a.find_or_create_user("alice@example.com", now) }
+                let seed_tok = "ef_seed_login_tok"
+                authn.with { mut a =>
+                    a.create_session(alice.clone(), seed_tok.clone(), true, "", "web", now, elmo.auth.SESSION_TTL_MS)
+                }
+
+                let ok: Option<()> = try {
+                    // 1. Metadata exposes registration_endpoint and omits refresh_token
+                    let meta_resp = bxum.oneshot(
+                        bxum.Request.new(.Get, "/.well-known/oauth-authorization-server"),
+                        { mut r => routes(mut r, platform.clone(), inertia_cfg.clone(), store, artifacts, auth_cfg.clone(), aux, authn) },
+                    )?
+                    assert meta_resp.status == .Ok
+                    assert meta_resp.text().contains("/oauth/register")
+                    assert !meta_resp.text().contains("refresh_token")
+
+                    // 2. Reject confidential auth method & non-loopback redirect_uri
+                    let bad_method = bxum.Request.new(.Post, "/oauth/register")
+                        .with_header("content-type", "application/json")
+                    bad_method.body = .Ready { bytes: std.text.into_bytes(r#"{"client_name":"bad","redirect_uris":["http://127.0.0.1:9999/cb"],"token_endpoint_auth_method":"client_secret_post"}"#).into_vec() }
+                    let bm_resp = bxum.oneshot(move bad_method, { mut r => routes(mut r, platform.clone(), inertia_cfg.clone(), store, artifacts, auth_cfg.clone(), aux, authn) })?
+                    assert bm_resp.status == .BadRequest
+
+                    let bad_redir = bxum.Request.new(.Post, "/oauth/register")
+                        .with_header("content-type", "application/json")
+                    bad_redir.body = .Ready { bytes: std.text.into_bytes(r#"{"client_name":"evil","redirect_uris":["https://evil.example/cb"]}"#).into_vec() }
+                    let br_resp = bxum.oneshot(move bad_redir, { mut r => routes(mut r, platform.clone(), inertia_cfg.clone(), store, artifacts, auth_cfg.clone(), aux, authn) })?
+                    assert br_resp.status == .BadRequest
+
+                    // 3. Valid public PKCE client registration persists to SQLite
+                    let reg_req = bxum.Request.new(.Post, "/oauth/register")
+                        .with_header("content-type", "application/json")
+                    reg_req.body = .Ready { bytes: std.text.into_bytes(r#"{"client_name":"claude-code","redirect_uris":["http://127.0.0.1:9999/cb"]}"#).into_vec() }
+                    let reg_resp = bxum.oneshot(move reg_req, { mut r => routes(mut r, platform.clone(), inertia_cfg.clone(), store, artifacts, auth_cfg.clone(), aux, authn) })?
+                    assert reg_resp.status == .Created
+                    let reg_out = std.json.decode<OAuthRegisterOutput>(reg_resp.text())?
+                    assert reg_out.client_id.starts_with("ef_cid_")
+
+                    // Reload into a brand-new AuthStore from SQLite and verify client survived!
+                    let loaded_db = elmo.db.load_auth_exchange_sqlite("oauth_mcp.sqlite")?
+                    let fresh = elmo.auth.AuthStore.new()
+                    fresh.restore_exchange_snapshot(auth_exchange_from_records(loaded_db), now)
+                    assert fresh.lookup_oauth_client(reg_out.client_id.clone()) is .Some
+
+                    // 4. Approve rejects mismatched redirect_uri for registered client
+                    let verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
+                    let challenge = elmo.auth.pkce_challenge(verifier)
+                    let bad_approve = bxum.Request.new(.Post, "/oauth/approve")
+                        .with_header("content-type", "application/json")
+                        .with_header("authorization", "Bearer ${seed_tok}")
+                    bad_approve.body = .Ready { bytes: std.text.into_bytes(std.json.encode(ApproveInput {
+                        clientId: reg_out.client_id.clone(),
+                        redirectUri: "http://127.0.0.1:8888/wrong",
+                        scope: "mcp:read",
+                        codeChallenge: challenge.clone(),
+                        codeChallengeMethod: "S256",
+                        approved: true,
+                    })).into_vec() }
+                    let ba_resp = bxum.oneshot(move bad_approve, { mut r => routes(mut r, platform.clone(), inertia_cfg.clone(), store, artifacts, auth_cfg.clone(), aux, authn) })?
+                    assert ba_resp.status == .BadRequest
+
+                    // 5. Approve succeeds with registered redirect_uri
+                    let ok_approve = bxum.Request.new(.Post, "/oauth/approve")
+                        .with_header("content-type", "application/json")
+                        .with_header("authorization", "Bearer ${seed_tok}")
+                    ok_approve.body = .Ready { bytes: std.text.into_bytes(std.json.encode(ApproveInput {
+                        clientId: reg_out.client_id.clone(),
+                        redirectUri: "http://127.0.0.1:9999/cb",
+                        scope: "mcp:read",
+                        codeChallenge: challenge,
+                        codeChallengeMethod: "S256",
+                        approved: true,
+                    })).into_vec() }
+                    let oa_resp = bxum.oneshot(move ok_approve, { mut r => routes(mut r, platform.clone(), inertia_cfg.clone(), store, artifacts, auth_cfg.clone(), aux, authn) })?
+                    assert oa_resp.status == .Ok
+                    let approved = std.json.decode<ApproveOutput>(oa_resp.text())?
+
+                    // 6. Form-encoded POST /oauth/token mints 1h mcp:read token bound to /mcp
+                    let tok_req = bxum.Request.new(.Post, "/oauth/token")
+                        .with_header("content-type", "application/x-www-form-urlencoded")
+                    tok_req.body = .Ready { bytes: std.text.into_bytes("grant_type=authorization_code&code=${approved.code}&redirect_uri=http%3A%2F%2F127.0.0.1%3A9999%2Fcb&code_verifier=${verifier}&resource=http%3A%2F%2F127.0.0.1%3A8787%2Fmcp").into_vec() }
+                    let tok_resp = bxum.oneshot(move tok_req, { mut r => routes(mut r, platform.clone(), inertia_cfg.clone(), store, artifacts, auth_cfg.clone(), aux, authn) })?
+                    assert tok_resp.status == .Ok
+                    let tok = std.json.decode<TokenResponse>(tok_resp.text())?
+                    assert tok.expires_in == 3600
+                    assert tok.scope == "mcp:read"
+
+                    // 7. Form-encoded POST /oauth/revoke invalidates the token
+                    let rev_req = bxum.Request.new(.Post, "/oauth/revoke")
+                        .with_header("content-type", "application/x-www-form-urlencoded")
+                    rev_req.body = .Ready { bytes: std.text.into_bytes("token=${tok.access_token}").into_vec() }
+                    let rev_resp = bxum.oneshot(move rev_req, { mut r => routes(mut r, platform.clone(), inertia_cfg.clone(), store, artifacts, auth_cfg.clone(), aux, authn) })?
+                    assert rev_resp.status == .Ok
+                    assert authn.with { mut a => a.valid_session(tok.access_token, now) } is .None
+                }
+                let _ = std.sync.Mutex.into_inner(move artifacts)
+                let _ = std.sync.Mutex.into_inner(move store)
+                let _ = std.sync.Mutex.into_inner(move aux)
+                let _ = std.sync.Mutex.into_inner(move authn)
+                assert ok is .Some
+            }
+        }
+    }
+}

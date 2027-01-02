@@ -148,6 +148,12 @@ pub layer PersistD1(move db: worker.D1): elmo.db.Persister needs { worker.Host }
             .Err(e) => fail persist_failed(e.message),
         }
     }
+    fn persist_oauth_clients(clients: [elmo.db.OAuthClientRecord]) fails { elmo.core.ApiError } {
+        match try persist_oauth_clients_d1(db, clients) {
+            .Ok(_) => (),
+            .Err(e) => fail persist_failed(e.message),
+        }
+    }
     fn persist_auth_state(users: [bxum.auth.User], passkeys: [bxum.auth.Passkey], sessions: [bxum.auth.Session], now_ms: u64) fails { elmo.core.ApiError } {
         let _ = users
         let _ = passkeys
@@ -381,6 +387,14 @@ priv fn persist_auth_webauthn_d1(db: worker.D1, challenges: [elmo.db.AuthWebauth
     let _ = db.run(elmo.db.AUTH_WEBAUTHN_DELETE_SQL, d1_no_params())?;
     for rec in challenges {
         let _ = db.run(elmo.db.AUTH_WEBAUTHN_INSERT_SQL, [worker.Value.text(rec.challenge), worker.Value.text(rec.email), worker.Value.text(rec.kind), worker.Value.text(rec.rpId), worker.Value.text(rec.origin), d1_int(rec.expiresAtMs), d1_used(rec.used)])?;
+    }
+}
+
+priv fn persist_oauth_clients_d1(db: worker.D1, clients: [elmo.db.OAuthClientRecord]) needs { worker.Host } fails { worker.Error } {
+    let _ = db.run(elmo.db.OAUTH_CLIENT_CREATE_SQL, d1_no_params())?;
+    let _ = db.run(elmo.db.OAUTH_CLIENT_DELETE_SQL, d1_no_params())?;
+    for c in clients {
+        let _ = db.run(elmo.db.OAUTH_CLIENT_INSERT_SQL, [worker.Value.text(c.clientId), worker.Value.text(c.clientName), worker.Value.text(c.redirectUrisJson), d1_int(c.createdAtMs)])?;
     }
 }
 

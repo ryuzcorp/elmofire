@@ -1,7 +1,7 @@
 /// Domain primitives, Void Platform error codes, discovery document, and slug/ID validators.
 namespace elmo.core
 
-pub const PLATFORM_VERSION: str = "0.1.19"
+pub const PLATFORM_VERSION: str = "0.1.20"
 /// Void Platform API compatibility version reported in `/.well-known/void-platform`.
 /// Stock `void` CLI enforces `platformVersion >= 1.22.0`.
 pub const VOID_PLATFORM_VERSION: str = "1.22.0"

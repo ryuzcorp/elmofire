@@ -35,7 +35,7 @@ test "migration runner creates all tables and is a no-op on second boot" {
         defer bsqlite.Database.close(move db)
         let tables = db.query("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")?
         assert tables.len() > 20
-        for want in ["platform_settings", "plans", "users", "orgs", "projects", "deployments", "project_domains", "sessions", "control_invitations", "project_flags", "usage_rollups", "runtime_logs", "request_logs", "auth_codes", "auth_otps", "auth_enroll_grants", "auth_webauthn", "auth_accounts", "auth_verifications"] {
+        for want in ["platform_settings", "plans", "users", "orgs", "projects", "deployments", "project_domains", "sessions", "control_invitations", "project_flags", "usage_rollups", "runtime_logs", "request_logs", "oauth_clients", "auth_codes", "auth_otps", "auth_enroll_grants", "auth_webauthn", "auth_accounts", "auth_verifications"] {
             let found = db.query_params("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?", [bsqlite.OwnedVal.text(want)])?
             assert !found.is_empty()
         }

@@ -224,6 +224,15 @@ pub struct AuthWebauthnRecord {
     pub used: bool = false,
 }
 
+/// Persisted RFC 7591 public OAuth client record (`oauth_clients`).
+@derive(std.Json, Eq, Show)
+pub struct OAuthClientRecord {
+    pub clientId: str,
+    pub clientName: str = "",
+    pub redirectUrisJson: str = "[]",
+    pub createdAtMs: u64 = 0,
+}
+
 /// Whole-table snapshot of every single-use auth exchange scope, written on
 /// each mint/consume and reloaded at boot into a fresh `elmo.auth.AuthStore`
 /// (converted by `elmo.api`).
@@ -233,6 +242,7 @@ pub struct AuthExchangeSnapshot {
     pub otps: Vec<AuthOtpRecord> = [],
     pub grants: Vec<AuthGrantRecord> = [],
     pub challenges: Vec<AuthWebauthnRecord> = [],
+    pub oauthClients: Vec<OAuthClientRecord> = [],
 }
 
 /// Persisted mirror of one `elmo.api` usage day: quota-relevant counters per
@@ -361,6 +371,8 @@ pub shareable service Persister default PersistNone {
     fn persist_auth_grants(grants: [AuthGrantRecord]) fails { elmo.core.ApiError }
     /// Replaces every outstanding WebAuthn ceremony challenge, atomically.
     fn persist_auth_webauthn(challenges: [AuthWebauthnRecord]) fails { elmo.core.ApiError }
+    /// Replaces every registered RFC 7591 public OAuth client, atomically.
+    fn persist_oauth_clients(clients: [OAuthClientRecord]) fails { elmo.core.ApiError }
     /// Persists `bxum.auth` users, passkeys, and active sessions atomically,
     /// pruning expired or revoked sessions.
     fn persist_auth_state(users: [bxum.auth.User], passkeys: [bxum.auth.Passkey], sessions: [bxum.auth.Session], now_ms: u64) fails { elmo.core.ApiError }
@@ -463,6 +475,9 @@ pub layer PersistNone: Persister {
     }
     fn persist_auth_webauthn(challenges: [AuthWebauthnRecord]) fails { elmo.core.ApiError } {
         let _ = challenges
+    }
+    fn persist_oauth_clients(clients: [OAuthClientRecord]) fails { elmo.core.ApiError } {
+        let _ = clients
     }
     fn persist_auth_state(users: [bxum.auth.User], passkeys: [bxum.auth.Passkey], sessions: [bxum.auth.Session], now_ms: u64) fails { elmo.core.ApiError } {
         let _ = users
@@ -632,6 +647,12 @@ pub layer PersistSqlite(move path: str): Persister needs { std.sys.Fs } {
     }
     fn persist_auth_grants(grants: [AuthGrantRecord]) fails { elmo.core.ApiError } {
         match try persist_auth_grants_sqlite(path.clone(), grants) {
+            .Ok(_) => (),
+            .Err(e) => fail store_failed(e),
+        }
+    }
+    fn persist_oauth_clients(clients: [OAuthClientRecord]) fails { elmo.core.ApiError } {
+        match try persist_oauth_clients_sqlite(path.clone(), clients) {
             .Ok(_) => (),
             .Err(e) => fail store_failed(e),
         }
@@ -1683,6 +1704,10 @@ pub const AUTH_GRANT_SELECT_SQL: str = "SELECT key, email, expires_at, used FROM
 pub const AUTH_WEBAUTHN_DELETE_SQL: str = "DELETE FROM auth_webauthn"
 pub const AUTH_WEBAUTHN_INSERT_SQL: str = "INSERT INTO auth_webauthn(challenge, email, kind, rp_id, origin, expires_at, used) VALUES(?, ?, ?, ?, ?, ?, ?)"
 pub const AUTH_WEBAUTHN_SELECT_SQL: str = "SELECT challenge, email, kind, rp_id, origin, expires_at, used FROM auth_webauthn"
+pub const OAUTH_CLIENT_CREATE_SQL: str = "CREATE TABLE IF NOT EXISTS oauth_clients (id TEXT PRIMARY KEY, name TEXT NOT NULL, redirect_uris_json TEXT NOT NULL, scopes_json TEXT NOT NULL DEFAULT '[\"mcp:read\",\"mcp:deploy\"]', created_at INTEGER NOT NULL)"
+pub const OAUTH_CLIENT_DELETE_SQL: str = "DELETE FROM oauth_clients"
+pub const OAUTH_CLIENT_INSERT_SQL: str = "INSERT INTO oauth_clients(id, name, redirect_uris_json, scopes_json, created_at) VALUES(?, ?, ?, '[\"mcp:read\",\"mcp:deploy\"]', ?)"
+pub const OAUTH_CLIENT_SELECT_SQL: str = "SELECT id, name, redirect_uris_json, created_at FROM oauth_clients"
 pub const DEPLOYMENT_DELETE_SQL: str = "DELETE FROM deployments WHERE project_id = ?"
 pub const PROJECT_DELETE_SQL: str = "DELETE FROM projects WHERE id = ?"
 
@@ -2173,6 +2198,18 @@ pub fn persist_auth_grants_sqlite(path: str, grants: [AuthGrantRecord]) needs { 
     })?
 }
 
+pub fn persist_oauth_clients_sqlite(path: str, clients: [OAuthClientRecord]) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = open_rw_wal(path)?
+    defer bsqlite.Database.close(move db)
+    db.transaction(|mut d: bsqlite.Database| {
+        let _ = d.exec(OAUTH_CLIENT_CREATE_SQL)?
+        let _ = d.exec(OAUTH_CLIENT_DELETE_SQL)?
+        for c in clients {
+            let _ = d.exec_params(OAUTH_CLIENT_INSERT_SQL, [bsqlite.OwnedVal.text(c.clientId), bsqlite.OwnedVal.text(c.clientName), bsqlite.OwnedVal.text(c.redirectUrisJson), bsqlite.OwnedVal.Int(c.createdAtMs.to_i64())])?
+        }
+    })?
+}
+
 pub fn persist_auth_webauthn_sqlite(path: str, challenges: [AuthWebauthnRecord]) needs { std.sys.Fs } fails { bsqlite.Error } {
     let db = open_rw_wal(path)?
     defer bsqlite.Database.close(move db)
@@ -2367,6 +2404,17 @@ pub fn load_auth_exchange_sqlite(path: str) -> AuthExchangeSnapshot needs { std.
                 kind: cell_text(rows, i, 6)?,
                 expiresAtMs: cell_u64(rows, i, 7)?,
                 used: cell_bool(rows, i, 8)?,
+            })
+        }
+    }
+    if has_table(mut db, "oauth_clients")? {
+        let rows = db.query(OAUTH_CLIENT_SELECT_SQL)?
+        for i in 0..rows.len() {
+            snap.oauthClients.push(OAuthClientRecord {
+                clientId: cell_text(rows, i, 0)?,
+                clientName: cell_text(rows, i, 1)?,
+                redirectUrisJson: cell_text(rows, i, 2)?,
+                createdAtMs: cell_u64(rows, i, 3)?,
             })
         }
     }
