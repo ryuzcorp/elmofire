@@ -1,8 +1,9 @@
 ---
 title: Self-Hosting
+label: Self-Hosting
 description: Deploy Elmofire on a Linux VM, bare metal, or Docker with wildcard routing, verified kernel releases, and backups.
-group: Operations
-order: 8
+group: CI & Operations
+order: 90
 ---
 
 Run Elmofire on a single Linux VM, homelab box, or bare-metal server. You need one wildcard DNS record (`*.yourdomain.com`) and optionally `/dev/kvm` if you run Firecracker containers or microVM CI builds.
@@ -65,7 +66,7 @@ It validates `blade`, `bubblewrap`, `/dev/kvm`, `firecracker`, the guest kernel,
 ## Day-2 operations
 
 - **Zero-config VPS bootstrap:** On a fresh Linux KVM server, run `curl -fsSL https://elmofire.com/install.sh | sudo bash -s -- --domain apps.example.com --caddy` (source: `scripts/setup-vps.sh`).
-- **Deploy releases fast:** Run `./scripts/deploy-prod.sh v0.1.19 --with-kernel --with-blade v0.1.0-beta.28` to download the release archive, `vmlinux-6.6.75-x86_64`, `blade`, and `blade-init`, verify SHA-256 checksums, atomically swap `bin/elmo` and `ui/dist/client`, restart `elmo`, and probe health. Pass `--local` to build on your workstation instead.
+- **Deploy releases fast:** Run `./scripts/deploy-prod.sh v0.1.25 --with-kernel --with-blade v0.1.0-beta.29` to download the release archive, `vmlinux-6.6.75-x86_64`, `blade`, and `blade-init`, verify SHA-256 checksums, atomically swap `bin/elmo` and `ui/dist/client`, restart `elmo`, and probe health. Pass `--local` to build on your workstation instead.
 - **CI build management & live logs:** Run `elmo builds list <project>`, `elmo builds drain <project>`, `elmo builds cancel <project> <build-id>`, and `elmo builds logs <project> <build-id> --follow` (resumes via `Last-Event-ID`). GitHub pushes auto-drain via `/internal/builds/drain` when `ELMO_INTERNAL_SECRET` is configured.
 - **Reclaim disk space:** Run `elmo gc --dry-run` to preview unreferenced artifact blobs and stale build directories, then `elmo gc` to remove them.
 - **Watch container headroom:** Poll authenticated `GET /containers/metrics` for active VM count, RSS usage, available host RAM, and load average.

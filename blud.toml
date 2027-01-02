@@ -35,7 +35,7 @@ training = true
 [footer]
 text = "Elmofire · Apache-2.0"
 links = [
-  { text = "Getting Started", href = "docs/getting-started.md" },
+  { text = "Quickstart", href = "docs/getting-started.md" },
   { text = "Security", href = "docs/security.md" },
   { text = "License", href = "LICENSE" },
 ]

@@ -1,3 +1,11 @@
+---
+title: Benchmarks
+label: Benchmarks
+description: Measured Firecracker snapshot restore, cold-start percentiles, control-plane footprint, and loopback Worker latency on Linux KVM.
+group: CI & Operations
+order: 110
+---
+
 # Benchmarks
 
 All numbers below are **real, measured outputs** captured directly on KVM-enabled Linux x86-64 hosts running Elmofire. Reproduce the snapshot and control-plane metrics on your own host with:
@@ -44,3 +52,9 @@ Measured directly on `elmo-vm-tunnel` loopback (`http://127.0.0.1:8787`, `n = 50
 Replacing the per-request `curl` + `python3` TCP probe subprocesses with direct `std.sys.Net` loopback sockets reduced JS Worker p50 from **33.33 ms → 1.17 ms** (**28.5× faster**) and Blood WASM Worker p50 from **34.36 ms → 1.83 ms** (**18.8× faster**).
 
 See [Containers on Firecracker](containers.md) for tuning notes and static guest binary requirements (`-march=x86-64`).
+
+## Next steps
+
+- Configure Firecracker sandboxes using [`void/sandbox`](sandboxes.md).
+- Tune VM memory, vCPUs, and live RSS in [Containers on Firecracker](containers.md).
+- Compare self-hosted Firecracker microVMs against Docker PaaS tools in [vs Coolify, Dokku & Kamal](elmofire-vs-docker-paas.md).

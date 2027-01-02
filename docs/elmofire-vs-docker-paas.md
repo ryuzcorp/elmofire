@@ -1,8 +1,9 @@
 ---
 title: Elmofire vs Coolify, Dokku & Kamal
-description: Compare Elmofire's Cloudflare Workers + Firecracker microVM architecture against Docker-based self-hosted PaaS tools like Coolify, Dokku, and Kamal.
-group: Guides
-order: 8
+label: vs Coolify, Dokku & Kamal
+description: Compare Elmofire's Cloudflare Workers and Firecracker microVM architecture against Docker-based self-hosted PaaS tools like Coolify, Dokku, and Kamal.
+group: Guides & Comparisons
+order: 140
 ---
 
 Coolify, Dokku, and Kamal are great tools for running Docker containers on your own servers. Elmofire solves a different problem: **self-hosting Cloudflare Worker APIs, stateful Durable Objects, and hardware-isolated Firecracker microVMs without running a Docker daemon.**
@@ -34,6 +35,6 @@ Coolify, Dokku, and Kamal are great tools for running Docker containers on your 
 
 ## Next steps
 
-- Install Elmofire in under a minute with [Getting Started](getting-started.md).
+- Install Elmofire in under five minutes with the [Quickstart](getting-started.md).
 - Explore hardware-isolated [Containers on Firecracker](containers.md).
 - See real apps running unmodified in [Deploy cloudflare-os on Elmofire](deploy-cloudflare-os.md).

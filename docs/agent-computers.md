@@ -1,15 +1,16 @@
 ---
 title: Agent Computers
+label: Agent Computers
 description: Run @cloudflare/computer tiers in Firecracker microVMs with real /dev/fuse, op:exec, interceptOutboundHttp, and host-scoped egress secret injection.
-group: Platform
-order: 4
+group: Sandboxes & Runtime
+order: 60
 ---
 
 Use Elmofire as a self-hosted runtime for AI agent sandboxes compatible with [`@cloudflare/computer`](https://github.com/cloudflare/computer). Every agent pairs Durable Object SQLite state with hardware-isolated execution and strict outbound egress control.
 
 ## Execution tiers
 
-Elmofire and Blade (`v0.1.0-beta.28`) support all three `@cloudflare/computer` execution tiers:
+Elmofire and Blade (`v0.1.0-beta.29`) support all three `@cloudflare/computer` execution tiers:
 
 | Tier | Workload | How Elmofire runs it | Verified |
 | --- | --- | --- | :---: |
@@ -39,7 +40,8 @@ Boot the image on `vmlinux-6.6.75-x86_64` with `init=/sbin/blade-init`. Because 
 
 On a 2 vCPU nested-KVM host (`elmo-vm-tunnel`), the Firecracker microVM reaches `blade-init` in `316 ms`, exposes `/dev/fuse` + `fusermount3 3.17.2`, and serves `GET /health` (`200 OK`) + `GET /__computerd/info` (`"backend":{"kind":"fuse"}`) in `858 ms`.
 
-> **FUSE passthrough note:** The shipped `6.6.75` kernel supports full FUSE 2/3 mounts on `/dev/fuse`. Local-only FUSE passthrough requires Linux `6.9+`.
+> [!NOTE]
+> The shipped `6.6.75` kernel supports full FUSE 2/3 mounts on `/dev/fuse`. Local-only FUSE passthrough requires Linux `6.9+`.
 
 ## Intercept outbound HTTP and keep secrets out of the VM
 

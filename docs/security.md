@@ -1,8 +1,9 @@
 ---
 title: Security Model
+label: Security Model
 description: Passkeys-only authentication, fail-closed secrets, AES-256-GCM sealing, Zero Trust enforcement, and VM isolation.
-group: Operations
-order: 7
+group: CI & Operations
+order: 100
 ---
 
 Elmofire fails closed at every boundary. When a secret is missing, a token is invalid, or a sandbox binary is unavailable, Elmofire rejects the request instead of degrading security.
@@ -42,5 +43,6 @@ When you upload a secret via `void secret put` or `PUT /projects/:id/secrets/:na
 ## Next steps
 
 - Deploy safely with the [Self-Hosting](self-hosting.md) checklist.
+- Configure OAuth 2.1 scopes and audit logging for the [MCP Server](mcp.md).
 - Configure egress interception in [Agent Computers](agent-computers.md).
 - Isolate remote Git jobs in [CI Builds & Logs](ci-builds.md).

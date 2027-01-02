@@ -1,3 +1,11 @@
+---
+title: Sandboxes
+label: Sandboxes
+description: Run isolated Firecracker microVM sandboxes using the standard void/sandbox SDK and Blade's ctx.container runtime.
+group: Sandboxes & Runtime
+order: 40
+---
+
 # Sandboxes (`void/sandbox` on Firecracker)
 
 Elmofire relies on the standard [`void/sandbox`](https://void.cloud/guide/sandboxes) SDK and **Blade's native Firecracker container runtime** (`ctx.container`)—with zero custom SDK or duplicate microVM daemon inside `elmo`.
@@ -56,6 +64,12 @@ Inside a Durable Object configured with `containers` in `wrangler.json`, Blade e
 - `container.snapshotContainer({ name })` (full Firecracker VM + memory snapshot)
 - `container.setInactivityTimeout(ms)` / `container.destroy()`
 
-## Measured Performance
+## Measured performance
 
 On `elmo-vm-tunnel` (`1 vCPU / 256 MiB`, `vmlinux-6.6.75-x86_64`), Firecracker restores a full snapshot in **6.11 ms median** (`54.83 ms` to first guest `exec` over `virtio-vsock`) vs **243.4 ms p50** cold boot. See [Benchmarks](benchmarks.md) for the full dataset.
+
+## Next steps
+
+- Configure kernels, limits, and live metrics in [Containers on Firecracker](containers.md).
+- Run full `@cloudflare/computer` workspaces with `/dev/fuse` in [Agent Computers](agent-computers.md).
+- Compare cold starts and loopback latency in [Benchmarks](benchmarks.md).

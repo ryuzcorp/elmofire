@@ -1,8 +1,9 @@
 ---
 title: Self-Hosted Firecracker Agent Sandboxes
+label: E2B / Daytona Alternative
 description: Run fast, hardware-isolated AI agent computers and CI sandboxes on your own KVM servers using Elmofire, Firecracker, and @cloudflare/computer — a self-hosted alternative to E2B and Daytona.
-group: Guides
-order: 9
+group: Guides & Comparisons
+order: 130
 ---
 
 AI coding agents execute arbitrary shell commands, untrusted packages, and generated code. Running them in Docker shares your host kernel; paying per-minute for hosted sandboxes locks you into vendor pricing and egress rules.

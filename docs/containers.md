@@ -1,8 +1,9 @@
 ---
 title: Containers on Firecracker
+label: Containers
 description: Run Cloudflare Containers in hardware-isolated Firecracker microVMs over Linux KVM with zero Docker daemon.
-group: Platform
-order: 3
+group: Sandboxes & Runtime
+order: 50
 ---
 
 Elmofire implements the [Cloudflare Containers](https://developers.cloudflare.com/containers/) model (`ctx.container`) directly on **Firecracker microVMs** over Linux KVM. You get hardware isolation and sub-300 ms cold starts with no Docker or containerd daemon.
@@ -55,7 +56,7 @@ Each Elmofire release publishes `vmlinux-6.6.75-x86_64` — a stripped ~17 MiB k
 Install it automatically (SHA-256 verified) during deploy:
 
 ```sh
-./scripts/deploy-prod.sh v0.1.17 --with-kernel
+./scripts/deploy-prod.sh v0.1.25 --with-kernel
 ```
 
 `deploy-prod.sh` preserves any existing kernel as `vmlinux.stock` before installing the new image. To build the kernel yourself from source, run:
@@ -64,6 +65,7 @@ Install it automatically (SHA-256 verified) during deploy:
 ./scripts/build-fc-kernel.sh
 ```
 
+> [!WARNING]
 > **Static guest binaries:** Compile guest C binaries such as `blade-init` with `-march=x86-64` (or build directly on the target host). Host-tuned AVX-512 instructions can fault with `SIGILL` inside older Xeon VM CPUs.
 
 ## Cold-start performance

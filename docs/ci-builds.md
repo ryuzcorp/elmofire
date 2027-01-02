@@ -1,8 +1,9 @@
 ---
 title: CI Builds & Logs
+label: CI Builds & Logs
 description: Trigger remote Git builds from GitHub webhooks, isolate execution with bwrap or Firecracker, report commit statuses, and tail live SSE logs.
-group: Workflows
-order: 5
+group: CI & Operations
+order: 80
 ---
 
 Elmofire builds and deploys linked GitHub repositories automatically. Every build job persists to SQLite, streams logs incrementally to disk and Server-Sent Events (SSE), and runs inside a strict sandbox — never unsandboxed on your host.
@@ -16,7 +17,8 @@ Elmofire builds and deploys linked GitHub repositories automatically. Every buil
 5. On completion, Elmofire stores the built worker bundle as a content-addressed blob, updates the deployment record, and marks the build `succeeded` or `failed` in SQLite.
 6. On server restart, Elmofire reloads persisted `builds` rows and disk logs, and marks any interrupted `running` builds as `failed` so the queue never deadlocks.
 
-> **Fail-closed requirement:** Set `ELMO_INTERNAL_SECRET` to enable automatic webhook draining. When unset, `/internal/builds/drain` rejects requests and builds remain queued until triggered manually.
+> [!IMPORTANT]
+> Set `ELMO_INTERNAL_SECRET` to enable automatic webhook draining. When unset, `/internal/builds/drain` rejects requests and builds remain queued until triggered manually.
 
 ## Choose a build sandbox
 
@@ -47,6 +49,7 @@ export ELMO_BUILD_CACHE_DISK=/var/lib/elmo/containers/ci-cache.ext4 # optional: 
 
 Each Firecracker CI build gets a unique guest CID (`200..899`), enforces `ELMO_GLOBAL_MAX_CONTAINERS` before booting, runs with `HOME=/tmp` on a read-only rootfs, and extracts `dist/worker.js`, `worker.js`, or `src/index.js` back to the host. When `ELMO_BUILD_CACHE_DISK` is set, Elmofire attaches the ext4 image at `/dev/vdc` (mounted at `/tmp/npm-cache` as `npm_config_cache`) under a non-blocking `flock` lock and unmounts it cleanly on exit; concurrent builds skip the disk safely instead of risking corruption. If any required binary, kernel, or rootfs file is missing, the build fails closed.
 
+> [!NOTE]
 > **Air-gapped guest VM:** Both `bwrap` and Firecracker CI sandboxes run without outbound network access. Pass a custom `buildCommand` when linking a repo via `POST /projects/{id}/github` (for example, `npm run build` with pre-populated `ci-cache.ext4` or `npm ci --offline && npm run build`) so builds never stall retrying `registry.npmjs.org`.
 
 ## Manage builds and tail live logs
@@ -82,6 +85,6 @@ The stream emits sequential `id: <seq>` and `data: "<line>"` events, sends `even
 
 ## Next steps
 
-- Manage deployments, secrets, and teams with the [Void CLI](void-cli.md).
+- Manage deployments, secrets, and teams with [CLI & Teams](void-cli.md).
 - Configure Firecracker resource limits in [Containers on Firecracker](containers.md).
 - Review isolation guarantees in the [Security Model](security.md).

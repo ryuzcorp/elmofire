@@ -1,8 +1,9 @@
 ---
-title: Cloudflare Worker APIs
+title: Worker APIs
+label: Worker APIs
 description: Run Workers, Durable Objects, SQLite/D1, KV, R2, Queues, Cron, and Static Assets natively on Blade.
-group: Platform
-order: 2
+group: Sandboxes & Runtime
+order: 70
 ---
 
 Elmofire executes every deployed project on [Blade](https://github.com/ryuzcorp/blade). You write standard Cloudflare Workers (or pure Blood Workers) and run them on your own hardware without cloud lock-in.
@@ -42,4 +43,4 @@ You can deploy full-stack Workers applications without rewriting their platform 
 
 - Add hardware-isolated [Containers on Firecracker](containers.md) to a Durable Object.
 - Build sandboxed [Agent Computers](agent-computers.md) with egress secret injection.
-- Deploy and manage projects with the [Void CLI](void-cli.md).
+- Deploy and manage projects with [CLI & Teams](void-cli.md).

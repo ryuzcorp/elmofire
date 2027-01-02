@@ -1,14 +1,19 @@
+---
+title: MCP Server
+label: MCP Server
+description: Connect AI coding agents to Elmofire over Streamable HTTP with OAuth 2.1, PKCE, and 28 scoped tools.
+group: Get started
+order: 30
+---
+
 # MCP Server
 
 Connect AI coding agents directly to Elmofire over **Streamable HTTP** (`POST /mcp`) with **OAuth 2.1 + PKCE (`S256`)** and RFC 9728 discovery.
 
-MCP is **opt-in (disabled by default)**. Enable it on your server with:
+> [!IMPORTANT]
+> MCP is **opt-in and disabled by default**. Set `ELMO_MCP_ENABLED=true` on your server to enable it.
 
-```bash
-ELMO_MCP_ENABLED=true
-```
-
-When disabled, `/mcp`, `/.well-known/oauth-protected-resource*`, and `POST /oauth/register` return `404`, and `/.well-known/oauth-authorization-server` omits `registration_endpoint` and MCP scopes.
+When disabled, `/mcp`, `/.well-known/oauth-protected-resource*`, and `POST /oauth/register` return `404`. `/.well-known/oauth-authorization-server` also omits `registration_endpoint` and MCP scopes.
 
 Endpoint (when enabled):
 
@@ -39,7 +44,7 @@ Add a Streamable HTTP MCP server pointing to `https://api.elmofire.com/mcp`. You
 | Scope | What it allows |
 | --- | --- |
 | `mcp:read` | Read-only inspection, diagnostics, logs, resources, and prompts across projects you belong to. |
-| `mcp:deploy` | Everything in `mcp:read`, plus day-to-day operational mutations (`create_project`, `cancel_deployment`, `rollback_deployment`, `add_domain`). Still requires `developer` role per project. |
+| `mcp:deploy` | Everything in `mcp:read`, plus 6 operational mutations (`create_project`, `cancel_deployment`, `rollback_deployment`, `add_domain`, `verify_domain`, `trigger_build`). Still requires the `developer` role per project. |
 
 MCP tokens expire after **1 hour** and are bound to `${VOID_API_URL}/mcp` (RFC 8707). Browser cookies are never accepted on `/mcp`.
 
@@ -104,4 +109,10 @@ MCP tokens expire after **1 hour** and are bound to `${VOID_API_URL}/mcp` (RFC 8
 - **Strict membership**: MCP never auto-claims ownership of memberless projects and hides soft-deleted projects.
 - **Log hygiene**: control characters are stripped, obvious token prefixes (`ef_`, `ee_`, `ghp_`, `sk-`, `Bearer `) are redacted, and outputs are capped at 32 KiB.
 - **Audit trail**: every `tools/call` emits a structured JSON audit line on stderr (`event`, `userId`, `tool`, `project`, `scope`, `ok`).
-- **Intentionally excluded**: reading or writing secret values, minting/renewing/revoking API tokens, hard-deleting projects, and arbitrary shell execution inside Firecracker sandboxes (use `void/sandbox` for per-app agent computers).
+- **Intentionally excluded**: reading or writing secret values, minting/renewing/revoking API tokens, hard-deleting projects, and arbitrary shell execution inside Firecracker sandboxes (use [`void/sandbox`](sandboxes.md) for per-app agent computers).
+
+## Next steps
+
+- Configure `ELMO_MCP_ENABLED` and rate limits in [Self-Hosting](self-hosting.md).
+- Review passkey-only auth and fail-closed boundaries in the [Security Model](security.md).
+- Spawn isolated sandboxes for agents with [Sandboxes](sandboxes.md) and [Agent Computers](agent-computers.md).

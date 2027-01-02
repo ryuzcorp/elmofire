@@ -1,8 +1,9 @@
 ---
-title: Void CLI, Teams & Git
-description: Operate Elmofire with the unmodified void@1.22.0 CLI and the native elmo CLI.
-group: Workflows
-order: 6
+title: CLI & Teams
+label: CLI & Teams
+description: Operate Elmofire with the unmodified void@1.22.0 CLI, the native elmo CLI, and passkey-based RBAC teams.
+group: Get started
+order: 20
 ---
 
 Elmofire implements the Void Platform discovery document and HTTP API (`/.well-known/void-platform`), so you can drive it with the unmodified stock `void@1.22.0` CLI alongside the native `elmo` CLI.
@@ -78,6 +79,7 @@ Every member enrolls their own WebAuthn passkey via Email OTP verification — E
 
 ## Next steps
 
+- Connect an AI agent to your instance with the [MCP Server](mcp.md).
 - Configure automatic webhooks and sandboxed builds in [CI Builds & Logs](ci-builds.md).
 - Run [Containers on Firecracker](containers.md) from your projects.
 - Review your auth and isolation boundaries in the [Security Model](security.md).

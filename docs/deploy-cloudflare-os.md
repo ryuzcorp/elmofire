@@ -1,8 +1,9 @@
 ---
 title: Deploy cloudflare-os on Elmofire
-description: How to self-host Cloudflare's cloudflare-os workspace on Elmofire and Blade with Cap'n Web WebSocket RPC, SQLite Durable Objects, KV, R2, and password auth lock-down.
-group: Guides
-order: 7
+label: Deploy cloudflare-os
+description: Self-host Cloudflare's cloudflare-os workspace on Elmofire and Blade with Cap'n Web WebSocket RPC, SQLite Durable Objects, KV, R2, and signup lock-down.
+group: Guides & Comparisons
+order: 120
 ---
 
 Elmofire runs [`cloudflare/cloudflare-os`](https://github.com/cloudflare/cloudflare-os) (`workshop-backend` + `workshop-frontend`) live at [cloudflare-os.elmofire.com](https://cloudflare-os.elmofire.com) on a single self-hosted Blood + Blade + Firecracker VM — with zero Docker daemon.
@@ -92,7 +93,8 @@ Declare the SQLite Durable Object classes in `migrations[].new_sqlite_classes` (
 }
 ```
 
-> **Note:** Blade `0.1.0-beta.26` exports `RpcStub`, `ServiceStub`, `RpcPromise`, and `RpcProperty` from `cloudflare:workers`, and `0.1.0-beta.27` forwards `RpcStub` / dynamic proxy stub methods (such as Cap'n Web's `ready()` subscriber handshake), so the `capnweb` bundle requires no runtime patches.
+> [!NOTE]
+> Blade `0.1.0-beta.26` exports `RpcStub`, `ServiceStub`, `RpcPromise`, and `RpcProperty` from `cloudflare:workers`, and `0.1.0-beta.27` forwards `RpcStub` / dynamic proxy stub methods (such as Cap'n Web's `ready()` subscriber handshake), so the `capnweb` bundle requires no runtime patches.
 
 ## Lock down signups after creating your account
 

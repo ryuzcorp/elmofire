@@ -44,16 +44,20 @@ mise use -g github:ryuzcorp/elmofire
 
 ## Documentation
 
-- [Getting Started](guide/getting-started.md)
-- [Firecracker Sandboxes API](guide/sandboxes.md)
-- [Cloudflare Worker APIs](guide/worker-apis.md)
+- [Quickstart](guide/getting-started.md)
+- [CLI & Teams](guide/void-cli.md)
+- [MCP Server (OAuth 2.1)](guide/mcp.md)
+- [Sandboxes (void/sandbox)](guide/sandboxes.md)
 - [Containers on Firecracker](guide/containers.md)
 - [Agent Computers (@cloudflare/computer)](guide/agent-computers.md)
-- [Firecracker CI Builds & Logs](guide/ci-builds.md)
-- [Benchmarks](guide/benchmarks.md)
-- [MCP Server (OAuth 2.1)](guide/mcp.md)
-- [Security Model](guide/security.md)
+- [Worker APIs](guide/worker-apis.md)
+- [CI Builds & Logs](guide/ci-builds.md)
 - [Self-Hosting](guide/self-hosting.md)
+- [Security Model](guide/security.md)
+- [Benchmarks](guide/benchmarks.md)
+- [Deploy cloudflare-os](guide/deploy-cloudflare-os.md)
+- [E2B / Daytona Alternative](guide/firecracker-agent-sandboxes.md)
+- [vs Coolify, Dokku & Kamal](guide/elmofire-vs-docker-paas.md)
 `,
 };
 
