@@ -7,11 +7,11 @@ order: 7
 
 Elmofire runs [`cloudflare/cloudflare-os`](https://github.com/cloudflare/cloudflare-os) (`workshop-backend` + `workshop-frontend`) live at [cloudflare-os.elmofire.com](https://cloudflare-os.elmofire.com) on a single self-hosted Blood + Blade + Firecracker VM — with zero Docker daemon.
 
-This guide records the exact build configuration, the two Blade compatibility fixes required today, and what works out of the box versus what needs optional external Cloudflare bindings.
+This guide records the exact build configuration and what works out of the box versus what needs optional external Cloudflare bindings.
 
 ## What works out of the box
 
-Verified live on `elmo 0.1.11` and `blade 0.1.0-beta.25`:
+Verified live on `elmo 0.1.12` and `blade 0.1.0-beta.26`:
 
 - **Frontend SPA & static assets:** `GET /` and immutable hashed JS/CSS bundles served through `env.ASSETS` (`run_worker_first: ["/api/*", "/api", "/blueprint-screenshot/*"]`).
 - **Cap'n Web RPC over HTTP & WebSocket:** Both `POST /api` and `wss://<host>/api` (`101 Switching Protocols` through Elmofire's `/api` WebSocket relay).
@@ -57,7 +57,7 @@ Across `workshop-backend`, runtime imports only use `node:buffer`, `node:crypto`
 
 ## Required `wrangler.json` configuration
 
-Declare explicit `durable_objects.bindings` alongside `migrations[].new_sqlite_classes`:
+Declare the SQLite Durable Object classes in `migrations[].new_sqlite_classes` (Blade `0.1.0-beta.26+` resolves `ctx.exports.<Class>` directly without duplicate `durable_objects.bindings`):
 
 ```json
 {
@@ -81,17 +81,6 @@ Declare explicit `durable_objects.bindings` alongside `migrations[].new_sqlite_c
     { "binding": "FEEDBACK_IMAGES", "bucket_name": "feedback-images" }
   ],
   "worker_loaders": [{ "binding": "LOADER" }],
-  "durable_objects": {
-    "bindings": [
-      { "name": "DO_USER", "class_name": "UserDurableObject" },
-      { "name": "DO_OVERSEER", "class_name": "OverseerDurableObject" },
-      { "name": "DO_ADMIN", "class_name": "AdminSettings" },
-      { "name": "DO_PENDING", "class_name": "PendingLogin" },
-      { "name": "DO_DIR", "class_name": "UserDirectoryDurableObject" },
-      { "name": "DO_AUDIT", "class_name": "AdminAuditDurableObject" },
-      { "name": "DO_FEEDBACK", "class_name": "FeedbackReportsDurableObject" }
-    ]
-  },
   "migrations": [
     { "tag": "v0", "new_sqlite_classes": ["UserDurableObject", "OverseerDurableObject"] },
     { "tag": "v1", "new_sqlite_classes": ["AdminSettings"] },
@@ -103,7 +92,7 @@ Declare explicit `durable_objects.bindings` alongside `migrations[].new_sqlite_c
 }
 ```
 
-> **Current Blade limitation:** Blade `0.1.0-beta.25` does not yet export `RpcStub`, `ServiceStub`, `RpcPromise`, or `RpcProperty` from `cloudflare:workers`. Guard the `capnweb` `RpcStub.prototype` check before deploying; `subscribeToUnreadState` also hits that export until Blade adds it.
+> **Note:** Blade `0.1.0-beta.26` exports `RpcStub`, `ServiceStub`, `RpcPromise`, and `RpcProperty` from `cloudflare:workers`, so the `capnweb` bundle requires no runtime patches.
 
 ## Lock down signups after creating your account
 
