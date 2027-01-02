@@ -130,6 +130,7 @@ pub struct BuildSandboxConfig {
     pub vcpus: u64 = 1,
     pub globalMaxContainers: u64 = 16,
     pub githubToken: str = "",
+    pub cacheDir: str = "",
 }
 
 /// Counts currently running `firecracker` processes on the host via `/proc`.
@@ -553,18 +554,48 @@ pub fn execute_github_build(
         }
     } else {
         let argv = elmo.builder.sandbox_argv(job.clone(), repo_dir.clone(), work_tmp)
-        let run_cmd = std.sys.argv_command(argv)
+        let cache_dir = sandbox.cacheDir.trim()
+        let log_path = std.path.join(std.path.join(data_dir.clone(), "builds-logs"), "${bid}.log")
+        let py = r#"
+import os, subprocess, sys
+log_path, cache_dir = sys.argv[1], sys.argv[2]
+argv = sys.argv[3:]
+if cache_dir and len(argv) >= 2 and argv[0] == "bwrap":
+    os.makedirs(cache_dir, exist_ok=True)
+    argv = [argv[0], "--bind", cache_dir, "/tmp/npm-cache", "--setenv", "npm_config_cache", "/tmp/npm-cache"] + argv[1:]
+os.makedirs(os.path.dirname(log_path), exist_ok=True)
+p = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
+with open(log_path, "a", buffering=1) as lf:
+    for line in p.stdout:
+        t = line.rstrip("\n")
+        if t:
+            lf.write(f"[stdout] {t}\n")
+rc = p.wait(timeout=180)
+sys.exit(rc)
+"#
+        let full_argv: Vec<str> = ["python3", "-c", py, log_path.clone(), cache_dir]
+        for a in argv { full_argv.push(a.clone()) }
+        let run_cmd = std.sys.argv_command(full_argv)
         run_cmd.stdout = .Capture
         run_cmd.stderr = .Capture
-        run_cmd.timeout_ns = 180_000_000_000
-        try {
+        run_cmd.timeout_ns = 190_000_000_000
+        let ok = try {
             let out = std.sys.Process.run(run_cmd)?
-            append_bounded_log(aux, data_dir.clone(), bid.clone(), "stdout", out.stdout)
-            append_bounded_log(aux, data_dir.clone(), bid.clone(), "stderr", out.stderr)
             out.status == (.Code { code: 0 })
         } catch {
             _ => false,
         }
+        // Mirror streamed lines into the in-memory ring for fast non-SSE reads.
+        let streamed_opt: Option<str> = (try std.sys.Fs.read_text(log_path)).ok()
+        if streamed_opt is .Some(txt) {
+            for line in txt.split("\n") {
+                let t = line.trim()
+                if !t.is_empty() {
+                    let _ = aux.with { mut a => a.append_build_log_line(bid.clone(), "stdout", t) }
+                }
+            }
+        }
+        ok
     }
     if !built {
         let msg = "sandboxed build command failed"

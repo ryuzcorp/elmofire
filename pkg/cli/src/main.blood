@@ -1140,6 +1140,7 @@ pub fn main() needs { bxum.server.Peers, std.sys.Clock } fails { bxum.server.Ser
             vcpus: container_vcpus,
             globalMaxContainers: max_containers_global,
             githubToken: (std.sys.Env.var("ELMO_GITHUB_TOKEN") ?? "").trim(),
+            cacheDir: (std.sys.Env.var("ELMO_BUILD_CACHE_DIR") ?? "").trim(),
         }
         provide { elmo.db.PersistSqlite(db_path), elmo.db.ProjectDbSqlite(data_dir), elmo.artifacts.FsBlobStore(artifacts_dir), AutoBuildTrigger(port, build_internal_secret.clone()) } {
             std.sys.Stdio.write_out("Elmofire v${elmo.core.PLATFORM_VERSION} listening on http://127.0.0.1:$port (VOID_API_URL=${platform.api_url})\n")?

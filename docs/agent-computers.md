@@ -1,6 +1,6 @@
 ---
 title: Agent Computers
-description: Run @cloudflare/computer tiers in Firecracker microVMs with real /dev/fuse, op:exec, and host-scoped egress secret injection.
+description: Run @cloudflare/computer tiers in Firecracker microVMs with real /dev/fuse, op:exec, interceptOutboundHttp, and host-scoped egress secret injection.
 group: Platform
 order: 4
 ---
@@ -9,7 +9,7 @@ Use Elmofire as a self-hosted runtime for AI agent sandboxes compatible with [`@
 
 ## Execution tiers
 
-Elmofire and Blade (`v0.1.0-beta.23`) support all three `@cloudflare/computer` execution tiers:
+Elmofire and Blade (`v0.1.0-beta.24`) support all three `@cloudflare/computer` execution tiers:
 
 | Tier | Workload | How Elmofire runs it | Verified |
 | --- | --- | --- | :---: |
@@ -31,15 +31,25 @@ On a 2 vCPU nested-KVM host, `computerd 0.11.6` spawns in `337 ms`, mounts `/dev
 
 > **FUSE passthrough note:** The shipped `6.6.75` kernel supports full FUSE 2/3 mounts on `/dev/fuse`. Local-only FUSE passthrough requires Linux `6.9+`.
 
-## Keep secrets out of the VM
+## Intercept outbound HTTP and keep secrets out of the VM
 
-Never pass third-party API keys directly into untrusted agent code or container environment variables. Instead, keep `enableInternet: false` and configure host-side rules in Blade (`v0.1.0-beta.23`):
+Never pass third-party API keys into untrusted agent code or container environment variables. Keep `enableInternet: false` and register host-side rules directly on `this.ctx.container`:
 
-1. **Allow specific hosts through your Worker** with `op: "intercept"` (or `interceptOutboundHttp` / `interceptAllOutboundHttp`). Intercepted requests carry `intercepted: true` and bypass the `enableInternet: false` block so your Worker can inspect, log, or rate-limit them.
-2. **Inject credentials only on matching hosts** with `op: "egress-secret"`:
-   - `host: "api.example.com"`, `header: "Authorization"`, `value: "Bearer ..."`
-   - Requests to `api.example.com` receive the injected header in the host egress proxy.
-   - Requests to any other host (`evil.example.org`) return `403` and never see the secret.
+```ts
+// Route matching outbound HTTP requests back into your Durable Object.
+container.interceptOutboundHttp("api.example.com", async (request) => {
+  // Inspect, audit, rate-limit, or mock before forwarding.
+  const headers = new Headers(request.headers);
+  headers.set("Authorization", `Bearer ${this.env.API_KEY}`);
+  return fetch(request.url, { method: request.method, headers, body: request.body });
+});
+
+// Or inject host-scoped credentials in the Blade container daemon.
+await container.setEgressSecret("api.example.com", "Authorization", `Bearer ${this.env.API_KEY}`);
+```
+
+- Requests matching `interceptOutboundHttp` / `interceptAllOutboundHttp` bounce back through Blade's `container-intercept` frame to the owning Durable Object's callback even when `enableInternet: false`.
+- Requests matching `setEgressSecret(host, header, value)` receive the credential header only when the destination hostname matches. Requests to any other host (`evil.example.org`) return `403` and never see the secret.
 
 ## Example project
 
@@ -53,5 +63,5 @@ VOID_API_URL=https://api.elmofire.com VOID_TOKEN=<token> npx void deploy
 ## Next steps
 
 - Tune VM memory, vCPUs, and inspect live RSS in [Containers on Firecracker](containers.md).
-- Run untrusted agent pull requests inside [CI Builds](ci-builds.md).
+- Run untrusted agent pull requests inside [CI Builds & Logs](ci-builds.md).
 - Review defense-in-depth boundaries in the [Security Model](security.md).

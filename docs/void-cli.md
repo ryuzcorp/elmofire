@@ -61,6 +61,7 @@ elmo containers status                         # Inspect Firecracker runtime sta
 elmo containers push <proj> ./app.ext4 app.ext4
 elmo builds list <proj>                        # List project CI builds
 elmo builds drain <proj>                       # Drain next queued build
+elmo builds cancel <proj> <build-id>           # Cancel queued/running build
 elmo builds logs <proj> <build-id> --follow    # Stream SSE build logs
 ```
 

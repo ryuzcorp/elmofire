@@ -37,7 +37,9 @@ Run Elmofire on a single Linux VM, homelab box, or bare-metal server. You need o
 | `ELMO_CONTAINER_MEM_MIB` | `256` | Default guest RAM budget per microVM (MiB) |
 | `ELMO_CONTAINER_VCPUS` | `1` | Default guest vCPU count per microVM |
 | `ELMO_BUILD_SANDBOX` | `bwrap` | Remote CI sandbox: `bwrap` or `firecracker` |
-| `ELMO_BUILD_ROOTFS` | *(empty)* | Reusable `ext4` CI rootfs built via `scripts/build-ci-rootfs.sh` |
+| `ELMO_BUILD_ROOTFS` | *(empty)* | Reusable `1024M` `ext4` CI rootfs built via `scripts/build-ci-rootfs.sh` |
+| `ELMO_BUILD_CACHE_DIR` | *(empty)* | Optional host directory mounted as `npm_config_cache` for `bwrap` builds |
+| `ELMO_GITHUB_TOKEN` | *(empty)* | Optional fine-grained GitHub token for private repo clones & `elmofire/ci` commit statuses |
 
 ## Configure wildcard routing
 
@@ -60,7 +62,8 @@ It validates `blade`, `bubblewrap`, `/dev/kvm`, `firecracker`, the guest kernel,
 
 ## Day-2 operations
 
-- **Deploy releases fast:** Run `./scripts/deploy-prod.sh v0.1.8 --with-kernel` to download the release archive and `vmlinux-6.6.75-x86_64` kernel, verify SHA-256 checksums, atomically swap `bin/elmo` and `ui/dist/client`, restart `elmo`, and probe health. Pass `--local` to build on your workstation instead.
+- **Deploy releases fast:** Run `./scripts/deploy-prod.sh v0.1.10 --with-kernel` to download the release archive and `vmlinux-6.6.75-x86_64` kernel, verify SHA-256 checksums, atomically swap `bin/elmo` and `ui/dist/client`, restart `elmo`, and probe health. Pass `--local` to build on your workstation instead.
+- **CI build management & live logs:** Run `elmo builds list <project>`, `elmo builds drain <project>`, `elmo builds cancel <project> <build-id>`, and `elmo builds logs <project> <build-id> --follow` (resumes via `Last-Event-ID`). GitHub pushes auto-drain via `/internal/builds/drain` when `ELMO_INTERNAL_SECRET` is configured.
 - **Reclaim disk space:** Run `elmo gc --dry-run` to preview unreferenced artifact blobs and stale build directories, then `elmo gc` to remove them.
 - **Watch container headroom:** Poll authenticated `GET /containers/metrics` for active VM count, RSS usage, available host RAM, and load average.
 - **Run backups (optional):** `scripts/backup-db.sh` supports off-box sync via `ELMO_BACKUP_REMOTE` (`r2:bucket` or `s3://bucket/prefix`) and `age` encryption via `ELMO_BACKUP_AGE_RECIPIENT`.

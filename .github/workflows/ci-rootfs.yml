@@ -1,0 +1,49 @@
+# Builds a reusable ci-rootfs.ext4 (git, node, npm, ca-certificates, blade-init)
+# on demand for ELMO_BUILD_SANDBOX=firecracker.
+name: ci-rootfs
+
+on:
+  workflow_dispatch:
+    inputs:
+      blade_version:
+        description: "Blade release version providing blade-init (e.g. 0.1.0-beta.24)"
+        required: true
+        default: "0.1.0-beta.24"
+      size_mb:
+        description: "ext4 image size in MiB"
+        required: true
+        default: "1024"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Install e2fsprogs
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends e2fsprogs curl
+      - name: Compile static x86-64 blade-init
+        run: |
+          ver="${{ inputs.blade_version }}"
+          curl -fsSL "https://raw.githubusercontent.com/ryuzcorp/blade/v${ver}/pkg/container/init/blade-init.c" -o /tmp/blade-init.c
+          cc -O2 -march=x86-64 -static -Wall -Wextra -Werror -pthread /tmp/blade-init.c -o /tmp/blade-init
+          chmod 755 /tmp/blade-init
+      - name: Build ci-rootfs.ext4
+        run: |
+          mkdir -p dist
+          ./scripts/build-ci-rootfs.sh /tmp/blade-init dist/ci-rootfs.ext4 "${{ inputs.size_mb }}"
+          (cd dist && sha256sum ci-rootfs.ext4 > SHA256SUMS-ci-rootfs)
+          ls -lh dist/
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ci-rootfs-linux-amd64
+          path: dist/
+          if-no-files-found: error
+          retention-days: 14
