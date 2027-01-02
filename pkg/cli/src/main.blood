@@ -1457,7 +1457,7 @@ pub fn main() needs { bxum.server.Peers, std.sys.Clock } fails { bxum.server.Ser
                                 native_verify_domain_routes(mut r, platform.clone(), store, authn, aux)
                                 native_build_routes(mut r, build_data_dir.clone(), build_db_path.clone(), platform.app_domain.clone(), build_internal_secret.clone(), build_sandbox.clone(), store, artifact_idx, authn, aux)
                                 elmo.api.container_routes(mut r, ct_runtime_dir.clone(), ct_status.clone(), store, authn, aux)
-                                elmo.api.mcp_routes(mut r, platform.api_url.clone(), mcp_server, ct_runtime_dir.clone(), ct_status.clone(), store, authn, aux)
+                                elmo.api.mcp_routes(mut r, platform.clone(), mcp_server, ct_runtime_dir.clone(), ct_status.clone(), store, artifact_idx, authn, aux)
                             }
                         }
                     })
@@ -1495,7 +1495,7 @@ pub fn main() needs { bxum.server.Peers, std.sys.Clock } fails { bxum.server.Ser
                                 native_verify_domain_routes(mut r, platform.clone(), store, authn, aux)
                                 native_build_routes(mut r, build_data_dir.clone(), build_db_path.clone(), platform.app_domain.clone(), build_internal_secret.clone(), build_sandbox.clone(), store, artifact_idx, authn, aux)
                                 elmo.api.container_routes(mut r, ct_runtime_dir.clone(), ct_status.clone(), store, authn, aux)
-                                elmo.api.mcp_routes(mut r, platform.api_url.clone(), mcp_server, ct_runtime_dir.clone(), ct_status.clone(), store, authn, aux)
+                                elmo.api.mcp_routes(mut r, platform.clone(), mcp_server, ct_runtime_dir.clone(), ct_status.clone(), store, artifact_idx, authn, aux)
                             }
                         }
                     })
