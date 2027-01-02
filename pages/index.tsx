@@ -31,6 +31,8 @@ Run Cloudflare Workers, Durable Objects, SQLite, R2, and Firecracker microVM san
 - Firecracker restore → first guest \`exec\` (\`n=5\`): **54.83 ms median** (\`53.46–71.80 ms\`)
 - Firecracker cold boot → \`op:exec\` exit 0 (\`n=50/50\`): **243.4 ms p50** (\`257.1 ms p99\`)
 - Firecracker cold boot → HTTP \`200 OK\` (\`n=100/100\`): **252.1 ms p50** (\`281.7 ms p99\`)
+- JS Worker loopback (\`counter.elmofire.com\`, \`n=50\`): **1.17 ms p50** (\`0.92 ms min\`, \`2.53 ms p99\`)
+- Blood WASM Worker loopback (\`blood-counter.elmofire.com\`, \`n=50\`): **1.83 ms p50** (\`1.63 ms min\`, \`2.94 ms p99\`)
 - Native control plane (\`elmo v0.1.18\`): **7.8 MiB binary** (\`8,215,920 B\`), **4.7 MiB idle RSS** (\`4,856 kB\`)
 - Custom KVM + FUSE guest kernel: **17 MiB** (\`vmlinux-6.6.75-x86_64\`)
 
@@ -168,6 +170,8 @@ const DEPLOY_MODES = [
 
 // Scaled directly to the 243.4 ms op:exec p50 baseline
 const BENCH_BARS = [
+  { label: "JS Worker loopback (counter, n=50)", val: "1.17 ms", pct: "2%", accent: true },
+  { label: "Blood WASM Worker loopback (n=50)", val: "1.83 ms", pct: "2%", accent: true },
   { label: "Snapshot restore (PUT /snapshot/load, n=5)", val: "6.11 ms", pct: "2.5%", accent: true },
   { label: "Restore → first guest exec (vsock, n=5)", val: "54.8 ms", pct: "22.5%", accent: true },
   { label: "Cold boot → op:exec p50 (n=50/50)", val: "243.4 ms", pct: "100%", accent: false },

@@ -1372,6 +1372,7 @@ pub fn main() needs { bxum.server.Peers, std.sys.Clock } fails { bxum.server.Ser
             memMib: container_mem_mib,
             vcpus: container_vcpus,
         }
+        platform.sandbox_enabled = ct_status.enabled
         let blade_rt = std.sync.Mutex.new(rt_init)
         defer { let _ = std.sync.Mutex.into_inner(move blade_rt) }
         if !blade_bin.is_empty() {

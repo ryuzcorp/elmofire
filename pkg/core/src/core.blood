@@ -1,7 +1,7 @@
 /// Domain primitives, Void Platform error codes, discovery document, and slug/ID validators.
 namespace elmo.core
 
-pub const PLATFORM_VERSION: str = "0.1.23"
+pub const PLATFORM_VERSION: str = "0.1.24"
 /// Void Platform API compatibility version reported in `/.well-known/void-platform`.
 /// Stock `void` CLI enforces `platformVersion >= 1.22.0`.
 pub const VOID_PLATFORM_VERSION: str = "1.22.0"
@@ -122,7 +122,7 @@ pub fn PlatformCapabilities.defaults() -> PlatformCapabilities {
 }
 
 pub fn PlatformCapabilities.for_config(cfg: PlatformConfig) -> PlatformCapabilities {
-    PlatformCapabilities { githubOAuth: cfg.github_enabled }
+    PlatformCapabilities { githubOAuth: cfg.github_enabled, sandbox: cfg.sandbox_enabled }
 }
 
 @derive(std.Json, Eq, Show)
@@ -207,6 +207,8 @@ pub struct PlatformConfig {
     pub invite_only: bool = false,
     /// Opt-in flag controlling `/mcp`, RFC 9728 metadata, and RFC 7591 DCR (`ELMO_MCP_ENABLED`).
     pub mcp_enabled: bool = false,
+    /// Automatically enabled at runtime when KVM + Firecracker + kernel + blade-init are available.
+    pub sandbox_enabled: bool = false,
 }
 
 pub fn PlatformConfig.local() -> PlatformConfig {
