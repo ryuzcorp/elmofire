@@ -288,12 +288,8 @@ priv fn port_accepts_http(port: u16) -> bool needs { std.sys.Net } {
     true
 }
 
-priv fn wait_briefly() needs { std.sys.Process } {
-    let cmd = std.sys.argv_command(["sleep", "0.2"])
-    cmd.stdout = .Capture
-    cmd.stderr = .Capture
-    cmd.timeout_ns = 1_000_000_000
-    try { let _ = std.sys.Process.run(cmd)? } catch { _ => () }
+priv fn wait_briefly() needs { std.sys.Clock } {
+    std.sys.Clock.sleep(std.time.Duration { ns: 200_000_000 })
 }
 
 /// Cache key for a running `blade serve` instance. Incorporating `secret_epoch`
@@ -313,7 +309,7 @@ pub fn ensure_blade_running(
     proj_id: str,
     dep: elmo.db.DeploymentRecord,
     artifact_idx: view std.sync.Mutex<elmo.artifacts.ArtifactIndex>,
-) -> Result<u16, str> needs { std.sys.Fs, std.sys.Net, std.sys.Process } {
+) -> Result<u16, str> needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Process } {
     let sec_epoch = store.with { mut s => s.secret_epoch(proj_id.clone()) }
     let key = blade_instance_key(proj_id.clone(), dep.id.clone(), sec_epoch)
     let existing = runtime.with { mut rt => rt.ports.lookup(key.clone()) }

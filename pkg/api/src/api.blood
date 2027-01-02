@@ -403,6 +403,18 @@ pub layer NoBuildTrigger: BuildTrigger {
     fn on_queued(_job: elmo.builder.BuildJob) {}
 }
 
+/// Hook for verifying custom-domain DCV ownership (HTTP or DNS TXT).
+/// Default is a no-op (`elmo.worker`/tests); `elmo.cli` provides `NativeDomainVerifier`.
+pub shareable service DomainVerifier default NoDomainVerifier {
+    fn check(hostname: str, token: str) -> Result<str, str>
+}
+
+pub layer NoDomainVerifier: DomainVerifier {
+    fn check(_hostname: str, _token: str) -> Result<str, str> {
+        .Err("DCV verifier unavailable in this runtime.")
+    }
+}
+
 /// Optional persistence hook for `project_github_links` (stores only sealed
 /// webhook secrets — never plaintext). Default is a no-op (`elmo.worker`/tests);
 /// `elmo.cli` provides `GithubLinkStoreSqlite`.
@@ -5261,8 +5273,8 @@ pub fn routes(
         // 3f. Project secrets: AES-256-GCM sealed at rest, metadata-only listing,
         // epoch bump on every mutation so edge cutover picks up fresh cell env.
         r.get2("/{id}/secrets", { (id: bxum.Path<str>, req: bxum.Request) -> Result<bxum.Json<Vec<elmo.db.SecretMeta>>, elmo.core.ApiError> =>
-            let _ = require_project_access(req.headers.clone(), authn, aux, store, id.value.clone(), "viewer", now_ms())?
-            let list = store.with { mut s => s.secrets.lookup(id.value) ?? [] }
+            let (proj, _) = require_project_access(req.headers.clone(), authn, aux, store, id.value.clone(), "viewer", now_ms())?
+            let list = store.with { mut s => s.secrets.lookup(proj.id) ?? [] }
             .Ok(bxum.Json { value: list })
         })
 
@@ -5454,8 +5466,8 @@ pub fn routes(
 
         // M4: GitHub connection for managed remote builds.
         r.get2("/{id}/github", { (id: bxum.Path<str>, req: bxum.Request) -> Result<bxum.Json<GithubLinkView>, elmo.core.ApiError> =>
-            let _ = require_project_access(req.headers.clone(), authn, aux, store, id.value.clone(), "viewer", now_ms())?
-            let link = aux.with { mut a => a.github.find_by_project(id.value) }
+            let (proj, _) = require_project_access(req.headers.clone(), authn, aux, store, id.value.clone(), "viewer", now_ms())?
+            let link = aux.with { mut a => a.github.find_by_project(proj.id) }
             match link {
                 .Some(link) => .Ok(bxum.Json { value: link.view() }),
                 .None => .Err(elmo.core.ApiError.new(.NotFound, "Project '${id.value}' has no linked GitHub repository.")),
@@ -5842,30 +5854,30 @@ pub fn routes(
         })
 
         r.post2("/{id}/zero-trust/reconcile", { (id: bxum.Path<str>, req: bxum.Request) -> Result<bxum.Json<ZeroTrustReconcile>, elmo.core.ApiError> =>
-            let _ = require_project_access(req.headers.clone(), authn, aux, store, id.value.clone(), "admin", now_ms())?
-            let policy = aux.with { mut a => a.zeroTrust.lookup(id.value) } ?? ZeroTrustPolicy {}
-            .Ok(bxum.Json { value: ZeroTrustReconcile { projectId: id.value.clone(), mode: policy.mode.clone(), rulesApplied: 1 } })
+            let (proj, _) = require_project_access(req.headers.clone(), authn, aux, store, id.value.clone(), "admin", now_ms())?
+            let policy = aux.with { mut a => a.zeroTrust.lookup(proj.id.clone()) } ?? ZeroTrustPolicy {}
+            .Ok(bxum.Json { value: ZeroTrustReconcile { projectId: proj.id.clone(), mode: policy.mode.clone(), rulesApplied: 1 } })
         })
 
         // M5: Per-project metered usage.
         r.get2("/{id}/usage", { (id: bxum.Path<str>, req: bxum.Request) -> Result<bxum.Json<UsageDay>, elmo.core.ApiError> =>
-            let _ = require_project_access(req.headers.clone(), authn, aux, store, id.value.clone(), "viewer", now_ms())?
+            let (proj, _) = require_project_access(req.headers.clone(), authn, aux, store, id.value.clone(), "viewer", now_ms())?
             let day = now_ms() / 86_400_000
-            let key = usage_day_key(id.value, day)
-            let usage = aux.with { mut a => a.usage.lookup(key) } ?? UsageDay { projectId: id.value.clone(), day, builds: 0, requests: 0, aiTokens: 0 }
+            let key = usage_day_key(proj.id.clone(), day)
+            let usage = aux.with { mut a => a.usage.lookup(key) } ?? UsageDay { projectId: proj.id.clone(), day, builds: 0, requests: 0, aiTokens: 0 }
             .Ok(bxum.Json { value: usage })
         })
 
         // M4: Email gateway destinations, aliases, and domains.
         r.get2("/{id}/email/settings", { (id: bxum.Path<str>, req: bxum.Request) -> Result<bxum.Json<EmailSettings>, elmo.core.ApiError> =>
-            let _ = require_project_access(req.headers.clone(), authn, aux, store, id.value.clone(), "viewer", now_ms())?
-            let alias = aux.with { mut a => a.email.aliases.lookup(id.value) } ?? ""
+            let (proj, _) = require_project_access(req.headers.clone(), authn, aux, store, id.value.clone(), "viewer", now_ms())?
+            let alias = aux.with { mut a => a.email.aliases.lookup(proj.id.clone()) } ?? ""
             let settings = aux.with { mut a =>
                 EmailSettings {
-                    projectId: id.value.clone(),
+                    projectId: proj.id.clone(),
                     alias: alias.clone(),
-                    destinations: a.email.destinations_for_project(id.value),
-                    domains: a.email.domains_for_project(id.value),
+                    destinations: a.email.destinations_for_project(proj.id.clone()),
+                    domains: a.email.domains_for_project(proj.id.clone()),
                 }
             }
             .Ok(bxum.Json { value: settings })

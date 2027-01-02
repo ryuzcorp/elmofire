@@ -130,7 +130,7 @@ test "mcp disabled by default returns 404 on oauth register and caps dcr when en
 }
 
 test "mcp auth gates, scope tiers, resources, prompts, diagnostics, and mutations" {
-    provide { std.sys.Host, elmo.db.PersistNone, elmo.artifacts.NoBlobStore } {
+    provide { std.sys.Host, elmo.db.PersistNone, elmo.artifacts.NoBlobStore, NoBuildTrigger, NoDomainVerifier } {
         provide { std.sys.MemFs } {
             let now = now_ms()
             let api_url = "http://127.0.0.1:8787"
@@ -242,6 +242,8 @@ test "mcp auth gates, scope tiers, resources, prompts, diagnostics, and mutation
                 assert lt.contains("\"rollback_deployment\"")
                 assert lt.contains("\"create_project\"")
                 assert lt.contains("\"add_domain\"")
+                assert lt.contains("\"verify_domain\"")
+                assert lt.contains("\"trigger_build\"")
 
                 // diagnose_project returns composite overview
                 let diag_resp = bxum.oneshot(

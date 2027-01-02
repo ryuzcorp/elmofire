@@ -735,6 +735,18 @@ priv fn check_dcv_txt_native(hostname: str, token: str) -> bool needs { std.sys.
     }
 }
 
+priv layer NativeDomainVerifier: elmo.api.DomainVerifier needs { std.sys.Process } {
+    fn check(hostname: str, token: str) -> Result<str, str> {
+        let http_ok = match check_dcv_http_native(hostname.clone(), token.clone()) {
+            .Ok(matched) => matched,
+            .Err(_) => false,
+        }
+        if http_ok { return .Ok("HTTP DCV succeeded.") }
+        if check_dcv_txt_native(hostname, token) { return .Ok("DNS TXT DCV succeeded.") }
+        .Err("DCV challenge not yet found over HTTP or DNS TXT.")
+    }
+}
+
 priv fn native_verify_domain_routes(
     mut r: bxum.Router,
     platform: elmo.core.PlatformConfig,
@@ -1417,7 +1429,7 @@ pub fn main() needs { bxum.server.Peers, std.sys.Clock } fails { bxum.server.Ser
             cacheDiskPath: (std.sys.Env.var("ELMO_BUILD_CACHE_DISK") ?? "").trim(),
             prefetch: elmo.api.parse_env_bool(std.sys.Env.var("ELMO_BUILD_PREFETCH") ?? ""),
         }
-        provide { elmo.db.PersistSqlite(db_path.clone()), elmo.db.ProjectDbSqlite(data_dir), elmo.artifacts.FsBlobStore(artifacts_dir), AutoBuildTrigger(port, build_internal_secret.clone()), GithubLinkStoreSqlite(db_path.clone()) } {
+        provide { elmo.db.PersistSqlite(db_path.clone()), elmo.db.ProjectDbSqlite(data_dir), elmo.artifacts.FsBlobStore(artifacts_dir), AutoBuildTrigger(port, build_internal_secret.clone()), NativeDomainVerifier, GithubLinkStoreSqlite(db_path.clone()) } {
             let _ = try std.sys.Stdio.write_out("Elmofire v${elmo.core.PLATFORM_VERSION} listening on http://127.0.0.1:$port (VOID_API_URL=${platform.api_url})\n")
             if platform.mcp_enabled {
                 let mcp_server = match try elmo.api.new_mcp_server(platform.api_url.clone()) {

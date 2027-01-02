@@ -76,6 +76,8 @@ MCP tokens expire after **1 hour** and are bound to `${VOID_API_URL}/mcp` (RFC 8
 | `cancel_deployment` | Cancel an in-flight deployment. |
 | `rollback_deployment` | Instant rollback to a retained production deployment pack (refuses preview packs). |
 | `add_domain` | Attach a custom domain and return HTTP/TXT DCV verification instructions. |
+| `verify_domain` | Run HTTP/DNS TXT DCV verification for an attached custom domain. |
+| `trigger_build` | Enqueue a CI build for the project's linked GitHub repository. |
 
 ## Resources
 

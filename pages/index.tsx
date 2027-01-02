@@ -51,6 +51,7 @@ mise use -g github:ryuzcorp/elmofire
 - [Agent Computers (@cloudflare/computer)](guide/agent-computers.md)
 - [Firecracker CI Builds & Logs](guide/ci-builds.md)
 - [Benchmarks](guide/benchmarks.md)
+- [MCP Server (OAuth 2.1)](guide/mcp.md)
 - [Security Model](guide/security.md)
 - [Self-Hosting](guide/self-hosting.md)
 `,
@@ -542,6 +543,18 @@ const styles = stylex.create({
       "linear-gradient(135deg, rgba(3, 223, 250, 0.34), rgba(27, 30, 39, 0.92) 45%, rgba(3, 223, 250, 0.16))",
     "::before": GLOW_PSEUDO,
   },
+  mcpBanner: {
+    marginTop: "1rem",
+    display: "flex",
+    flexWrap: "wrap",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: "1rem",
+    padding: "1.1rem 1.25rem",
+  },
+  mcpBannerBody: {
+    minWidth: 0,
+  },
   miniStrip: {
     display: "grid",
     gridTemplateColumns: {
@@ -1018,6 +1031,24 @@ export default function Home(props: BludPageProps) {
                 Online WAL SQLite snapshots with AES-256 encryption and one-command restore.
               </span>
             </div>
+          </div>
+          <div data-ef-glow="" {...sx(styles.schematic, styles.mcpBanner)}>
+            <div {...sx(styles.mcpBannerBody)}>
+              <strong {...sx(styles.miniTitle)}>
+                Built-in MCP Server · <span {...sx(styles.cyan)}>28 tools · OAuth 2.1 + PKCE</span>
+              </strong>
+              <span {...sx(styles.miniDesc)}>
+                Operate Elmofire directly from Claude Code, Cursor, or VS Code — opt-in via{" "}
+                <kbd {...cxSx(kbd(), styles.inlineCode)}>ELMO_MCP_ENABLED=true</kbd> with{" "}
+                <kbd {...cxSx(kbd(), styles.inlineCode)}>diagnose_project</kbd>, resources, prompts, and scoped mutations.
+              </span>
+            </div>
+            <a
+              {...cxSx(button({ variant: "outline", size: "sm" }), styles.btnSecondary)}
+              href="guide/mcp.html"
+            >
+              MCP docs →
+            </a>
           </div>
         </section>
 
