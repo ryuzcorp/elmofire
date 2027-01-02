@@ -42,7 +42,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: ryuzcorp/blud
-          ref: v0.3.2
+          ref: v0.3.3
           path: .blud-src
           persist-credentials: false
 
@@ -64,7 +64,7 @@ jobs:
           blood build blud.main -o bin/blud
 
       - name: Install Ilha build dependencies
-        run: npm --prefix "$RUNNER_TEMP/ilha-deps" install --no-save --silent esbuild@0.28.2 ilha@0.17.4 effect@4.2.2 three@0.174.0
+        run: npm --prefix "$RUNNER_TEMP/ilha-deps" install --no-save --silent esbuild@0.28.2 ilha@0.17.4 effect@4.2.2 three@0.174.0 coatx@0.1.0-beta.3 @stylexjs/stylex@0.19.2 @stylexjs/babel-plugin@0.19.2 @babel/core@7.28.6 @babel/preset-typescript@7.28.5 @babel/plugin-syntax-jsx@7.28.6
 
       - name: Build Elmofire site
         env:

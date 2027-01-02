@@ -1,4 +1,6 @@
+import * as stylex from "@stylexjs/stylex";
 import * as THREE from "three";
+import { sx } from "./sx.ts";
 
 // Mast tip coordinates ported directly from video/elmofire_ship.blood.
 const FORE_X = 1.08;
@@ -395,7 +397,13 @@ function mountShip3D(container: HTMLElement): () => void {
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.48;
   renderer.outputColorSpace = THREE.SRGBColorSpace;
-  renderer.domElement.className = "ef-hero-3d-gl";
+  Object.assign(renderer.domElement.style, {
+    position: "absolute",
+    inset: "0",
+    width: "100%",
+    height: "100%",
+    display: "block",
+  });
   container.appendChild(renderer.domElement);
 
   const scene = new THREE.Scene();
@@ -811,6 +819,9 @@ function mountShip3D(container: HTMLElement): () => void {
     if (!started) {
       started = true;
       container.setAttribute("data-ready", "true");
+      container.style.opacity = "1";
+      const poster = container.parentElement?.querySelector<HTMLElement>("[data-ef-ship-poster]");
+      if (poster) poster.style.opacity = "0";
     }
   };
 
@@ -912,21 +923,67 @@ function scheduleMount() {
   }
 }
 
+const hero3dStyles = stylex.create({
+  wrap: {
+    position: "absolute",
+    inset: 0,
+    zIndex: 0,
+    overflow: "hidden",
+    pointerEvents: "none",
+    backgroundColor: "#06090f",
+  },
+  poster: {
+    position: "absolute",
+    inset: 0,
+    width: "100%",
+    height: "100%",
+    display: "block",
+    objectFit: "cover",
+    objectPosition: "78% 42%",
+    opacity: 0.9,
+    transitionProperty: "opacity",
+    transitionDuration: "420ms",
+    transitionTimingFunction: "ease",
+  },
+  canvas: {
+    position: "absolute",
+    inset: 0,
+    width: "100%",
+    height: "100%",
+    display: "block",
+    opacity: 0,
+    transitionProperty: "opacity",
+    transitionDuration: "480ms",
+    transitionTimingFunction: "ease",
+  },
+  scrim: {
+    position: "absolute",
+    inset: 0,
+    backgroundImage: {
+      default:
+        "linear-gradient(90deg, rgba(6, 7, 10, 0.82) 0%, rgba(6, 7, 10, 0.48) 36%, rgba(6, 7, 10, 0.04) 64%, rgba(6, 7, 10, 0.08) 100%), linear-gradient(180deg, rgba(6, 7, 10, 0.28) 0%, transparent 18%, transparent 78%, rgba(6, 7, 10, 0.88) 100%), radial-gradient(680px 420px at 74% 38%, rgba(3, 223, 250, 0.14), transparent 72%)",
+      "@media (max-width: 56rem)":
+        "linear-gradient(180deg, rgba(6, 7, 10, 0.68) 0%, rgba(6, 7, 10, 0.82) 52%, rgba(6, 7, 10, 0.94) 100%)",
+    },
+  },
+});
+
 export function HeroShip3D({ posterSrc }: { posterSrc: string }) {
   scheduleMount();
 
   return (
-    <div class="ef-hero-3d-wrap" aria-hidden="true">
+    <div {...sx(hero3dStyles.wrap)} aria-hidden="true">
       <img
-        class="ef-hero-3d-poster"
+        {...sx(hero3dStyles.poster)}
+        data-ef-ship-poster=""
         src={posterSrc}
         alt=""
         width="960"
         height="720"
         fetchpriority="high"
       />
-      <div class="ef-hero-3d-canvas" data-ef-ship-3d="" />
-      <div class="ef-hero-3d-scrim" />
+      <div {...sx(hero3dStyles.canvas)} data-ef-ship-3d="" />
+      <div {...sx(hero3dStyles.scrim)} />
     </div>
   );
 }

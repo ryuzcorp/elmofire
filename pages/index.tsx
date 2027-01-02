@@ -1,12 +1,23 @@
+import "coatx/styles.css";
+import * as stylex from "@stylexjs/stylex";
+import { badge } from "coatx/badge";
+import { button } from "coatx/button";
+import { kbd } from "coatx/kbd";
+import { progressIndicator, progressTrack } from "coatx/progress";
+import { theme } from "coatx/themes.stylex";
+import { fonts } from "coatx/tokens.stylex";
 import { CliPreview } from "./_components/CliPreview.tsx";
 import { ContainerInspector } from "./_components/ContainerInspector.tsx";
 import { HeroShip3D } from "./_components/HeroShip3D.tsx";
 import { InstallBar } from "./_components/InstallBar.tsx";
+import { cxSx, sx } from "./_components/sx.ts";
+import { ef, elmofireColors, elmofireFonts, elmofireRadii } from "./_components/theme.stylex.ts";
 import type { BludPageProps } from "./_components/types.ts";
 
 export const meta = {
   title: "Elmofire — Self-Hosted Cloudflare Workers & Firecracker MicroVMs",
-  description: "Run Cloudflare Workers, Durable Objects, SQLite, R2, and Firecracker microVM sandboxes on your own servers. 6.1 ms snapshot restore, 4.7 MiB idle RAM, zero Docker, and stock void CLI.",
+  description:
+    "Run Cloudflare Workers, Durable Objects, SQLite, R2, and Firecracker microVM sandboxes on your own servers. 6.1 ms snapshot restore, 4.7 MiB idle RAM, zero Docker, and stock void CLI.",
   layout: "full",
   footer: true,
   markdown: `# Elmofire
@@ -40,15 +51,6 @@ mise use -g github:ryuzcorp/elmofire
 - [Self-Hosting](guide/self-hosting.md)
 `,
 };
-
-const Ticks = () => (
-  <>
-    <span class="ef-tick ef-tick-tl" aria-hidden="true" />
-    <span class="ef-tick ef-tick-tr" aria-hidden="true" />
-    <span class="ef-tick ef-tick-bl" aria-hidden="true" />
-    <span class="ef-tick ef-tick-br" aria-hidden="true" />
-  </>
-);
 
 const WORKER_APIS = [
   {
@@ -163,10 +165,657 @@ const DEPLOY_MODES = [
 ];
 
 const BENCH_BARS = [
-  { label: "Snapshot restore (PUT /snapshot/load)", val: "6.1 ms", pct: 4, accent: true },
-  { label: "Restore → first guest exec (vsock)", val: "54.8 ms", pct: 23, accent: true },
-  { label: "Cold Firecracker boot → guest exec", val: "243 ms", pct: 100, accent: false },
+  { label: "Snapshot restore (PUT /snapshot/load)", val: "6.1 ms", pct: "4%", accent: true },
+  { label: "Restore → first guest exec (vsock)", val: "54.8 ms", pct: "23%", accent: true },
+  { label: "Cold Firecracker boot → guest exec", val: "243 ms", pct: "100%", accent: false },
 ];
+
+const styles = stylex.create({
+  page: {
+    position: "relative",
+    width: "100%",
+    backgroundColor: ef.bg,
+    color: ef.fg,
+    fontFamily: fonts.sans,
+    overflowX: "clip",
+  },
+  rail: {
+    position: "relative",
+    maxWidth: "72rem",
+    marginInline: "auto",
+    borderLeftWidth: 1,
+    borderLeftStyle: "solid",
+    borderLeftColor: ef.line,
+    borderRightWidth: 1,
+    borderRightStyle: "solid",
+    borderRightColor: ef.line,
+  },
+  band: {
+    position: "relative",
+    borderBottomWidth: 1,
+    borderBottomStyle: "solid",
+    borderBottomColor: ef.line,
+  },
+  tick: {
+    position: "absolute",
+    width: 11,
+    height: 11,
+    pointerEvents: "none",
+    zIndex: 2,
+    "::before": {
+      content: '""',
+      position: "absolute",
+      left: 5,
+      top: 0,
+      width: 1,
+      height: 11,
+      backgroundColor: ef.tick,
+    },
+    "::after": {
+      content: '""',
+      position: "absolute",
+      top: 5,
+      left: 0,
+      width: 11,
+      height: 1,
+      backgroundColor: ef.tick,
+    },
+  },
+  tickTL: { top: -6, left: -6 },
+  tickTR: { top: -6, right: -6 },
+  tickBL: { bottom: -6, left: -6 },
+  tickBR: { bottom: -6, right: -6 },
+  hero: {
+    position: "relative",
+    minHeight: "clamp(35rem, 72vh, 46rem)",
+    display: "flex",
+    flexDirection: "column",
+    justifyContent: "center",
+    paddingBlock: {
+      default: "5.25rem",
+      "@media (max-width: 44rem)": "3rem",
+    },
+    paddingInline: {
+      default: "2.75rem",
+      "@media (max-width: 44rem)": "1.25rem",
+    },
+    backgroundColor: "#06090f",
+    overflow: "hidden",
+  },
+  heroContent: {
+    position: "relative",
+    zIndex: 1,
+    maxWidth: "40rem",
+  },
+  heroPill: {
+    display: "inline-flex",
+    alignItems: "center",
+    gap: "0.55rem",
+    paddingBlock: "0.34rem",
+    paddingInline: "0.85rem",
+    borderColor: "rgba(255, 255, 255, 0.14)",
+    backgroundColor: "rgba(11, 13, 18, 0.78)",
+    backdropFilter: "blur(8px)",
+    WebkitBackdropFilter: "blur(8px)",
+    fontFamily: fonts.mono,
+    fontSize: "0.72rem",
+    letterSpacing: "0.08em",
+    textTransform: "uppercase",
+    color: ef.fgBody,
+    marginBottom: "1.75rem",
+  },
+  spark: {
+    display: "inline-block",
+    width: 6,
+    height: 6,
+    backgroundColor: ef.cyan,
+    transform: "rotate(45deg)",
+    boxShadow: "0 0 10px rgba(3, 223, 250, 0.75)",
+    flexShrink: 0,
+  },
+  h1: {
+    marginTop: 0,
+    marginBottom: "1.4rem",
+    fontSize: "clamp(2.55rem, 5.2vw, 4.15rem)",
+    fontWeight: 600,
+    lineHeight: 1.02,
+    letterSpacing: "-0.048em",
+    color: ef.fg,
+  },
+  cyan: {
+    color: ef.cyan,
+  },
+  heroLead: {
+    marginTop: 0,
+    marginBottom: "2.1rem",
+    maxWidth: "37.5rem",
+    fontSize: "1.08rem",
+    lineHeight: 1.65,
+    color: "#c3c9d6",
+  },
+  strongText: {
+    color: ef.fg,
+    fontWeight: 550,
+  },
+  inlineCode: {
+    display: "inline-flex",
+    verticalAlign: "baseline",
+    color: ef.fg,
+    backgroundColor: "rgba(21, 25, 35, 0.88)",
+    borderColor: ef.lineStrong,
+    height: "auto",
+    paddingBlock: "0.1rem",
+    paddingInline: "0.38rem",
+    fontSize: "0.86em",
+  },
+  ctaRow: {
+    display: "flex",
+    flexWrap: "wrap",
+    alignItems: "center",
+    gap: "0.75rem",
+    marginBottom: "2.35rem",
+  },
+  ctaRowCenter: {
+    justifyContent: "center",
+    marginBottom: 0,
+  },
+  btnPrimary: {
+    backgroundColor: {
+      default: ef.fg,
+      ":hover": ef.cyan,
+    },
+    borderColor: {
+      default: ef.fg,
+      ":hover": ef.cyan,
+    },
+    color: {
+      default: "#06070a",
+      ":hover": "#041016",
+    },
+    fontWeight: 550,
+    paddingInline: "1.3rem",
+    textDecoration: "none",
+  },
+  btnGhost: {
+    backgroundColor: "rgba(11, 13, 18, 0.84)",
+    backdropFilter: "blur(8px)",
+    WebkitBackdropFilter: "blur(8px)",
+    borderColor: {
+      default: ef.lineStrong,
+      ":hover": ef.cyanBorder,
+    },
+    color: {
+      default: ef.fg,
+      ":hover": ef.cyan,
+    },
+    paddingInline: "1.3rem",
+    textDecoration: "none",
+  },
+  heroInstall: {
+    maxWidth: "39rem",
+  },
+  metrics: {
+    display: "grid",
+    gridTemplateColumns: {
+      default: "repeat(4, minmax(0, 1fr))",
+      "@media (max-width: 64rem)": "repeat(2, minmax(0, 1fr))",
+    },
+  },
+  metric: {
+    paddingBlock: "1.5rem",
+    paddingInline: "1.75rem",
+    borderRightWidth: 1,
+    borderRightStyle: "solid",
+    borderRightColor: ef.line,
+    borderBottomWidth: {
+      default: 0,
+      "@media (max-width: 64rem)": 1,
+    },
+    borderBottomStyle: "solid",
+    borderBottomColor: ef.line,
+  },
+  metricLast: {
+    borderRightWidth: 0,
+  },
+  metricVal: {
+    fontFamily: fonts.mono,
+    fontSize: "1.1rem",
+    fontWeight: 600,
+    color: ef.fg,
+    marginBottom: "0.22rem",
+    letterSpacing: "-0.02em",
+  },
+  metricLbl: {
+    fontSize: "0.8rem",
+    color: ef.fgMuted,
+  },
+  sectionPad: {
+    paddingBlock: {
+      default: "5rem",
+      "@media (max-width: 44rem)": "3rem",
+    },
+    paddingInline: {
+      default: "2.75rem",
+      "@media (max-width: 44rem)": "1.25rem",
+    },
+  },
+  sectionTight: {
+    paddingTop: {
+      default: "3.75rem",
+      "@media (max-width: 44rem)": "2.5rem",
+    },
+    paddingBottom: {
+      default: "2.5rem",
+      "@media (max-width: 44rem)": "1.75rem",
+    },
+    paddingInline: {
+      default: "2.75rem",
+      "@media (max-width: 44rem)": "1.25rem",
+    },
+  },
+  eyebrow: {
+    display: "inline-flex",
+    alignItems: "center",
+    gap: "0.55rem",
+    fontFamily: fonts.mono,
+    fontSize: "0.72rem",
+    fontWeight: 500,
+    letterSpacing: "0.12em",
+    textTransform: "uppercase",
+    color: ef.fgMuted,
+    marginTop: 0,
+    marginBottom: "1.15rem",
+  },
+  h2: {
+    marginTop: 0,
+    marginBottom: "1rem",
+    fontSize: "clamp(1.85rem, 3.2vw, 2.75rem)",
+    fontWeight: 600,
+    lineHeight: 1.07,
+    letterSpacing: "-0.038em",
+    color: ef.fg,
+  },
+  lead: {
+    margin: 0,
+    maxWidth: "42rem",
+    fontSize: "1.03rem",
+    lineHeight: 1.65,
+    color: ef.fgBody,
+  },
+  headCenter: {
+    textAlign: "center",
+    maxWidth: "44rem",
+    marginInline: "auto",
+    marginBottom: "2.5rem",
+  },
+  leadCenter: {
+    marginInline: "auto",
+  },
+  showcaseFrame: {
+    maxWidth: "54rem",
+    marginInline: "auto",
+    padding: 1,
+    borderRadius: 7,
+    backgroundImage:
+      "linear-gradient(135deg, rgba(3, 223, 250, 0.34), rgba(27, 30, 39, 0.92) 45%, rgba(3, 223, 250, 0.16))",
+  },
+  miniStrip: {
+    display: "grid",
+    gridTemplateColumns: {
+      default: "repeat(3, minmax(0, 1fr))",
+      "@media (max-width: 64rem)": "1fr",
+    },
+    gap: "1.5rem",
+    marginTop: "2.5rem",
+    paddingTop: "2rem",
+    borderTopWidth: 1,
+    borderTopStyle: "solid",
+    borderTopColor: ef.line,
+  },
+  miniTitle: {
+    display: "block",
+    fontSize: "0.9rem",
+    fontWeight: 600,
+    color: ef.fg,
+    marginBottom: "0.3rem",
+    letterSpacing: "-0.015em",
+  },
+  miniDesc: {
+    display: "block",
+    fontSize: "0.84rem",
+    lineHeight: 1.55,
+    color: ef.fgMuted,
+  },
+  headRow: {
+    display: "flex",
+    justifyContent: "space-between",
+    alignItems: "flex-end",
+    gap: "2rem",
+    flexWrap: "wrap",
+  },
+  split: {
+    display: "grid",
+    gridTemplateColumns: {
+      default: "minmax(0, 1.12fr) minmax(0, 0.88fr)",
+      "@media (max-width: 64rem)": "1fr",
+    },
+    gap: "2rem",
+    marginTop: "2.5rem",
+    alignItems: "start",
+  },
+  schematic: {
+    borderWidth: 1,
+    borderStyle: "solid",
+    borderColor: ef.lineStrong,
+    borderRadius: 6,
+    backgroundColor: ef.surface,
+    padding: "1.6rem",
+  },
+  schTitle: {
+    fontFamily: fonts.mono,
+    fontSize: "0.7rem",
+    letterSpacing: "0.1em",
+    textTransform: "uppercase",
+    color: ef.fgMuted,
+    marginTop: 0,
+    marginBottom: "1.2rem",
+  },
+  benchList: {
+    display: "grid",
+    gap: "1.15rem",
+  },
+  benchMeta: {
+    display: "flex",
+    justifyContent: "space-between",
+    alignItems: "baseline",
+    gap: "1rem",
+    fontSize: "0.8rem",
+    marginBottom: "0.42rem",
+    color: ef.fgBody,
+  },
+  benchVal: {
+    fontFamily: fonts.mono,
+    fontSize: "0.82rem",
+    fontWeight: 600,
+    color: ef.fg,
+    whiteSpace: "nowrap",
+  },
+  benchTrack: {
+    height: 8,
+    backgroundColor: ef.surface2,
+    borderWidth: 1,
+    borderStyle: "solid",
+    borderColor: ef.line,
+  },
+  benchFillMuted: {
+    backgroundColor: "#3d4558",
+    minWidth: 10,
+  },
+  benchFillAccent: {
+    backgroundImage: "linear-gradient(90deg, #06b6d4, #03dffa)",
+    boxShadow: "0 0 12px rgba(3, 223, 250, 0.45)",
+    minWidth: 10,
+  },
+  specList: {
+    listStyle: "none",
+    marginTop: "1.4rem",
+    marginBottom: 0,
+    paddingTop: "1.1rem",
+    paddingInline: 0,
+    borderTopWidth: 1,
+    borderTopStyle: "solid",
+    borderTopColor: ef.line,
+    display: "grid",
+    gap: "0.52rem",
+    fontFamily: fonts.mono,
+    fontSize: "0.76rem",
+    color: ef.fgBody,
+  },
+  specRow: {
+    display: "flex",
+    justifyContent: "space-between",
+    gap: "1rem",
+  },
+  specKey: {
+    color: ef.fgMuted,
+  },
+  inlineLink: {
+    color: ef.cyan,
+    textDecoration: {
+      default: "none",
+      ":hover": "underline",
+    },
+  },
+  grid3: {
+    display: "grid",
+    gridTemplateColumns: {
+      default: "repeat(3, minmax(0, 1fr))",
+      "@media (max-width: 64rem)": "repeat(2, minmax(0, 1fr))",
+      "@media (max-width: 44rem)": "1fr",
+    },
+    borderTopWidth: 1,
+    borderTopStyle: "solid",
+    borderTopColor: ef.line,
+  },
+  grid2: {
+    display: "grid",
+    gridTemplateColumns: {
+      default: "repeat(2, minmax(0, 1fr))",
+      "@media (max-width: 44rem)": "1fr",
+    },
+    borderTopWidth: 1,
+    borderTopStyle: "solid",
+    borderTopColor: ef.line,
+  },
+  cell: {
+    position: "relative",
+    paddingBlock: {
+      default: "2rem",
+      "@media (max-width: 44rem)": "1.5rem",
+    },
+    paddingInline: {
+      default: "2.25rem",
+      "@media (max-width: 44rem)": "1.25rem",
+    },
+    borderRightWidth: {
+      default: 1,
+      "@media (max-width: 44rem)": 0,
+    },
+    borderRightStyle: "solid",
+    borderRightColor: ef.line,
+    borderBottomWidth: 1,
+    borderBottomStyle: "solid",
+    borderBottomColor: ef.line,
+    backgroundColor: {
+      default: "transparent",
+      ":hover": "rgba(255, 255, 255, 0.018)",
+    },
+    transitionProperty: "background-color",
+    transitionDuration: "140ms",
+    transitionTimingFunction: "ease",
+  },
+  cellLink: {
+    display: "block",
+    color: "inherit",
+    textDecoration: "none",
+  },
+  cellBadge: {
+    display: "inline-block",
+    fontFamily: fonts.mono,
+    fontSize: "0.69rem",
+    letterSpacing: "0.1em",
+    color: ef.cyan,
+    marginBottom: "0.8rem",
+  },
+  cellTitle: {
+    marginTop: 0,
+    marginBottom: "0.55rem",
+    fontSize: "1.08rem",
+    fontWeight: 600,
+    letterSpacing: "-0.02em",
+    color: ef.fg,
+  },
+  cellDesc: {
+    margin: 0,
+    fontSize: "0.9rem",
+    lineHeight: 1.6,
+    color: ef.fgBody,
+  },
+  cellTag: {
+    marginTop: "1rem",
+    fontFamily: fonts.mono,
+    fontSize: "0.7rem",
+    color: ef.fgMuted,
+    borderColor: ef.line,
+    borderRadius: 4,
+  },
+  struck: {
+    color: ef.red,
+    textDecoration: "line-through",
+    textDecorationThickness: "1.5px",
+    fontFamily: fonts.mono,
+    fontSize: "0.85em",
+    marginInlineStart: "0.45rem",
+  },
+  bridge: {
+    display: "grid",
+    gridTemplateColumns: {
+      default: "repeat(2, minmax(0, 1fr))",
+      "@media (max-width: 64rem)": "1fr",
+    },
+  },
+  bridgeCol: {
+    paddingBlock: {
+      default: "2.25rem",
+      "@media (max-width: 44rem)": "1.75rem",
+    },
+    paddingInline: {
+      default: "2.75rem",
+      "@media (max-width: 44rem)": "1.25rem",
+    },
+    borderRightWidth: {
+      default: 1,
+      "@media (max-width: 64rem)": 0,
+    },
+    borderRightStyle: "solid",
+    borderRightColor: ef.line,
+  },
+  bridgeColLast: {
+    borderRightWidth: 0,
+    borderTopWidth: {
+      default: 0,
+      "@media (max-width: 64rem)": 1,
+    },
+    borderTopStyle: "solid",
+    borderTopColor: ef.line,
+  },
+  bridgeTitle: {
+    marginTop: 0,
+    marginBottom: "1.1rem",
+    fontFamily: fonts.mono,
+    fontSize: "0.76rem",
+    letterSpacing: "0.1em",
+    textTransform: "uppercase",
+    color: ef.fgMuted,
+  },
+  docList: {
+    listStyle: "none",
+    margin: 0,
+    padding: 0,
+    display: "grid",
+    gap: "0.55rem",
+  },
+  docLink: {
+    display: "flex",
+    justifyContent: "space-between",
+    alignItems: "baseline",
+    gap: "1rem",
+    paddingBlock: "0.62rem",
+    paddingInline: "0.85rem",
+    borderWidth: 1,
+    borderStyle: "solid",
+    borderColor: {
+      default: ef.line,
+      ":hover": ef.cyanBorder,
+    },
+    borderRadius: 4,
+    backgroundColor: ef.surface,
+    color: {
+      default: ef.fg,
+      ":hover": ef.cyan,
+    },
+    fontSize: "0.88rem",
+    textDecoration: "none",
+    transitionProperty: "border-color, color",
+    transitionDuration: "130ms",
+  },
+  docGroup: {
+    fontFamily: fonts.mono,
+    fontSize: "0.72rem",
+    color: ef.fgMuted,
+    whiteSpace: "nowrap",
+  },
+  pkgChips: {
+    display: "flex",
+    flexWrap: "wrap",
+    gap: "0.5rem",
+  },
+  pkgChip: {
+    fontFamily: fonts.mono,
+    fontSize: "0.78rem",
+    color: {
+      default: ef.fgBody,
+      ":hover": ef.cyan,
+    },
+    backgroundColor: ef.surface,
+    borderColor: {
+      default: ef.line,
+      ":hover": ef.cyanBorder,
+    },
+    borderRadius: 4,
+    paddingBlock: "0.35rem",
+    paddingInline: "0.68rem",
+    textDecoration: "none",
+  },
+  finalCta: {
+    textAlign: "center",
+    paddingBlock: "5.25rem",
+    paddingInline: "2rem",
+    backgroundImage: "radial-gradient(520px 260px at 50% 45%, rgba(3, 223, 250, 0.08), transparent 72%)",
+  },
+  finalLogo: {
+    width: "4rem",
+    height: "auto",
+    marginBottom: "1.35rem",
+    filter: "drop-shadow(0 0 18px rgba(3, 223, 250, 0.25))",
+  },
+  finalHeading: {
+    marginTop: 0,
+    marginBottom: "0.85rem",
+    fontSize: "clamp(1.8rem, 3.2vw, 2.55rem)",
+    fontWeight: 600,
+    letterSpacing: "-0.04em",
+    color: ef.fg,
+  },
+  finalCopy: {
+    marginTop: 0,
+    marginInline: "auto",
+    marginBottom: "2rem",
+    maxWidth: "34rem",
+    color: ef.fgBody,
+    fontSize: "0.98rem",
+    lineHeight: 1.6,
+  },
+});
+
+const Ticks = () => (
+  <>
+    <span {...sx(styles.tick, styles.tickTL)} aria-hidden="true" />
+    <span {...sx(styles.tick, styles.tickTR)} aria-hidden="true" />
+    <span {...sx(styles.tick, styles.tickBL)} aria-hidden="true" />
+    <span {...sx(styles.tick, styles.tickBR)} aria-hidden="true" />
+  </>
+);
 
 export default function Home(props: BludPageProps) {
   const startHref = props.guides[0]?.href ?? `${props.root}guide/getting-started.html`;
@@ -175,161 +824,181 @@ export default function Home(props: BludPageProps) {
   const repoHref = props.repository || "https://github.com/ryuzcorp/elmofire";
 
   return (
-    <div class="ef-page">
-      <div class="ef-rail">
+    <div {...cxSx(theme("dark"), elmofireColors, elmofireFonts, elmofireRadii, styles.page)}>
+      <div {...sx(styles.rail)}>
         {/* HERO — Full-bleed interactive 3D ship + fluid ocean */}
-        <section class="ef-band ef-hero ef-hero-full">
+        <section {...sx(styles.band, styles.hero)}>
           <Ticks />
           <HeroShip3D posterSrc={`${props.root}media/ship-poster.webp`} />
-          <div class="ef-hero-content">
-            <div class="ef-hero-pill">
-              <span class="ef-spark" aria-hidden="true" />
+          <div {...sx(styles.heroContent)}>
+            <div {...cxSx(badge({ variant: "outline" }), styles.heroPill)}>
+              <span {...sx(styles.spark)} aria-hidden="true" />
               <span>Open-Source · Apache-2.0 · v{props.version || "0.1"}</span>
             </div>
-            <h1 class="ef-h1">
+            <h1 {...sx(styles.h1)}>
               Workers and microVMs.
               <br />
-              <span class="ef-cyan">On your own servers.</span>
+              <span {...sx(styles.cyan)}>On your own servers.</span>
             </h1>
-            <p class="ef-hero-lead">
+            <p {...sx(styles.heroLead)}>
               Self-hosted Cloudflare Worker APIs, Durable Objects, SQLite, R2, and{" "}
-              <strong>Firecracker sandboxes</strong> — packed into a single 7.8 MiB binary with zero Docker and stock{" "}
-              <code>void</code> CLI compatibility.
+              <strong {...sx(styles.strongText)}>Firecracker sandboxes</strong> — packed into a single 7.8 MiB binary with zero Docker and stock{" "}
+              <kbd {...cxSx(kbd(), styles.inlineCode)}>void</kbd> CLI compatibility.
             </p>
-            <div class="ef-cta-row">
-              <a class="ef-btn ef-btn-primary" href={startHref}>
+            <div {...sx(styles.ctaRow)}>
+              <a
+                {...cxSx(button({ variant: "default", size: "lg" }), styles.btnPrimary)}
+                href={startHref}
+              >
                 Get started →
               </a>
-              <a class="ef-btn ef-btn-ghost" href={repoHref} rel="noopener">
+              <a
+                {...cxSx(button({ variant: "outline", size: "lg" }), styles.btnGhost)}
+                href={repoHref}
+                rel="noopener"
+              >
                 View on GitHub
               </a>
             </div>
-            <div class="ef-hero-install">
+            <div {...sx(styles.heroInstall)}>
               <InstallBar />
             </div>
           </div>
         </section>
 
         {/* MEASURED PRODUCTION METRICS BAR */}
-        <section class="ef-band ef-metrics" aria-label="Measured production benchmarks">
-          <div class="ef-metric">
-            <div class="ef-metric-val">
-              <span class="ef-cyan">6.1 ms</span>
-            </div>
-            <div class="ef-metric-lbl">Firecracker snapshot restore (median)</div>
+        <section {...sx(styles.band, styles.metrics)} aria-label="Measured production benchmarks">
+          <div {...sx(styles.metric)}>
+            <div {...sx(styles.metricVal, styles.cyan)}>6.1 ms</div>
+            <div {...sx(styles.metricLbl)}>Firecracker snapshot restore (median)</div>
           </div>
-          <div class="ef-metric">
-            <div class="ef-metric-val">243 ms</div>
-            <div class="ef-metric-lbl">Cold microVM boot to guest exec (p50)</div>
+          <div {...sx(styles.metric)}>
+            <div {...sx(styles.metricVal)}>243 ms</div>
+            <div {...sx(styles.metricLbl)}>Cold microVM boot to guest exec (p50)</div>
           </div>
-          <div class="ef-metric">
-            <div class="ef-metric-val">4.7 MiB</div>
-            <div class="ef-metric-lbl">Live control-plane RSS (7.8 MiB binary)</div>
+          <div {...sx(styles.metric)}>
+            <div {...sx(styles.metricVal)}>4.7 MiB</div>
+            <div {...sx(styles.metricLbl)}>Live control-plane RSS (7.8 MiB binary)</div>
           </div>
-          <div class="ef-metric">
-            <div class="ef-metric-val">Zero Docker</div>
-            <div class="ef-metric-lbl">17 MiB KVM + /dev/fuse kernel, vsock</div>
+          <div {...sx(styles.metric, styles.metricLast)}>
+            <div {...sx(styles.metricVal)}>Zero Docker</div>
+            <div {...sx(styles.metricLbl)}>17 MiB KVM + /dev/fuse kernel, vsock</div>
           </div>
         </section>
 
-        {/* DEPLOY WITH ONE COMMAND — Void.cloud inspired centered section */}
-        <section id="workflow" class="ef-band ef-section-pad">
+        {/* DEPLOY WITH ONE COMMAND */}
+        <section id="workflow" {...sx(styles.band, styles.sectionPad)}>
           <Ticks />
-          <div class="ef-head-center">
-            <p class="ef-eyebrow">
-              <span class="ef-spark" aria-hidden="true" />
+          <div {...sx(styles.headCenter)}>
+            <p {...sx(styles.eyebrow)}>
+              <span {...sx(styles.spark)} aria-hidden="true" />
               <span>One Workflow</span>
             </p>
-            <h2 class="ef-h2">Deploy with one command.</h2>
-            <p class="ef-lead">
-              Point the stock <code>void</code> CLI at your instance to ship Workers, manage encrypted secrets, run Firecracker CI builds, and spin up agent sandboxes.
+            <h2 {...sx(styles.h2)}>Deploy with one command.</h2>
+            <p {...sx(styles.lead, styles.leadCenter)}>
+              Point the stock <kbd {...cxSx(kbd(), styles.inlineCode)}>void</kbd> CLI at your instance to ship Workers, manage encrypted secrets, run Firecracker CI builds, and spin up agent sandboxes.
             </p>
           </div>
-          <div class="ef-showcase-wrap">
+          <div {...sx(styles.showcaseFrame)}>
             <CliPreview />
           </div>
-          <div class="ef-mini-strip">
+          <div {...sx(styles.miniStrip)}>
             <div>
-              <strong>Stock void@1.22.0 CLI</strong>
-              <span>Discovery, deploy, rollback, secrets, Zero Trust, and tail logs out of the box.</span>
+              <strong {...sx(styles.miniTitle)}>Stock void@1.22.0 CLI</strong>
+              <span {...sx(styles.miniDesc)}>
+                Discovery, deploy, rollback, secrets, Zero Trust, and tail logs out of the box.
+              </span>
             </div>
             <div>
-              <strong>Git PR Previews &amp; SSE Logs</strong>
-              <span>Automatic preview URLs on pull requests with live push-streamed Firecracker CI logs.</span>
+              <strong {...sx(styles.miniTitle)}>Git PR Previews &amp; SSE Logs</strong>
+              <span {...sx(styles.miniDesc)}>
+                Automatic preview URLs on pull requests with live push-streamed Firecracker CI logs.
+              </span>
             </div>
             <div>
-              <strong>Encrypted S3 / R2 Backups</strong>
-              <span>Online WAL SQLite snapshots with AES-256 encryption and one-command restore.</span>
+              <strong {...sx(styles.miniTitle)}>Encrypted S3 / R2 Backups</strong>
+              <span {...sx(styles.miniDesc)}>
+                Online WAL SQLite snapshots with AES-256 encryption and one-command restore.
+              </span>
             </div>
           </div>
         </section>
 
-        {/* AGENT SANDBOXES & FIRECRACKER MICROVMS — E2B / Boat.dev energy */}
-        <section id="sandboxes" class="ef-band ef-section-pad">
+        {/* FIRECRACKER MICROVMS & AGENT SANDBOXES */}
+        <section id="sandboxes" {...sx(styles.band, styles.sectionPad)}>
           <Ticks />
-          <div class="ef-head-row">
+          <div {...sx(styles.headRow)}>
             <div>
-              <p class="ef-eyebrow">
-                <span class="ef-spark" aria-hidden="true" />
+              <p {...sx(styles.eyebrow)}>
+                <span {...sx(styles.spark)} aria-hidden="true" />
                 <span>Firecracker MicroVMs</span>
               </p>
-              <h2 class="ef-h2">
+              <h2 {...sx(styles.h2)}>
                 Every agent gets a machine.
                 <br />
-                <span class="ef-cyan">Wake it in 6 milliseconds.</span>
+                <span {...sx(styles.cyan)}>Wake it in 6 milliseconds.</span>
               </h2>
-              <p class="ef-lead">
-                Run untrusted code, AI agent loops, and <code>@cloudflare/computer</code> workloads inside hardware-isolated Linux microVMs — with a clean REST API, <code>ctx.container</code> bindings, and full memory snapshots.
+              <p {...sx(styles.lead)}>
+                Run untrusted code, AI agent loops, and{" "}
+                <kbd {...cxSx(kbd(), styles.inlineCode)}>@cloudflare/computer</kbd> workloads inside hardware-isolated Linux microVMs — with a clean REST API,{" "}
+                <kbd {...cxSx(kbd(), styles.inlineCode)}>ctx.container</kbd> bindings, and full memory snapshots.
               </p>
             </div>
-            <div class="ef-head-actions">
-              <a class="ef-btn ef-btn-ghost" href={sandboxesHref}>
+            <div>
+              <a
+                {...cxSx(button({ variant: "outline", size: "default" }), styles.btnGhost)}
+                href={sandboxesHref}
+              >
                 Sandbox API docs →
               </a>
             </div>
           </div>
 
-          <div class="ef-split">
+          <div {...sx(styles.split)}>
             <ContainerInspector />
-            <div class="ef-schematic">
-              <p class="ef-sch-title">Measured on Production KVM (n=5)</p>
-              <div class="ef-bench-list">
+            <div {...sx(styles.schematic)}>
+              <p {...sx(styles.schTitle)}>Measured on Production KVM (n=5)</p>
+              <div {...sx(styles.benchList)}>
                 {BENCH_BARS.map((b) => (
-                  <div key={b.label} class="ef-bench-row">
-                    <div class="ef-bench-meta">
+                  <div key={b.label}>
+                    <div {...sx(styles.benchMeta)}>
                       <span>{b.label}</span>
-                      <strong class={b.accent ? "ef-cyan" : ""}>{b.val}</strong>
+                      <strong {...sx(styles.benchVal, b.accent && styles.cyan)}>{b.val}</strong>
                     </div>
-                    <div class="ef-bench-track">
+                    <div {...cxSx(progressTrack(), styles.benchTrack)}>
                       <div
-                        class="ef-bench-fill"
-                        data-accent={b.accent ? "true" : "false"}
-                        style={`width:${b.pct}%`}
+                        {...cxSx(
+                          progressIndicator(),
+                          b.accent ? styles.benchFillAccent : styles.benchFillMuted,
+                        )}
+                        style={`width:${b.pct}`}
                       />
                     </div>
                   </div>
                 ))}
               </div>
-              <ul class="ef-spec-list">
-                <li>
-                  <span>Hypervisor</span>
-                  <span class="ef-cyan">Firecracker KVM</span>
+              <ul {...sx(styles.specList)}>
+                <li {...sx(styles.specRow)}>
+                  <span {...sx(styles.specKey)}>Hypervisor</span>
+                  <span {...sx(styles.cyan)}>Firecracker KVM</span>
                 </li>
-                <li>
-                  <span>Host transport</span>
+                <li {...sx(styles.specRow)}>
+                  <span {...sx(styles.specKey)}>Host transport</span>
                   <span>virtio-vsock (zero TAP/bridge)</span>
                 </li>
-                <li>
-                  <span>Guest kernel</span>
+                <li {...sx(styles.specRow)}>
+                  <span {...sx(styles.specKey)}>Guest kernel</span>
                   <span>17 MiB vmlinux + /dev/fuse</span>
                 </li>
-                <li>
-                  <span>Filesystem</span>
+                <li {...sx(styles.specRow)}>
+                  <span {...sx(styles.specKey)}>Filesystem</span>
                   <span>RO rootfs + 256 MiB ext4 scratch</span>
                 </li>
-                <li>
-                  <span>Reproduce</span>
-                  <a href={benchHref} class="ef-inline-link">./scripts/bench-workers.sh →</a>
+                <li {...sx(styles.specRow)}>
+                  <span {...sx(styles.specKey)}>Reproduce</span>
+                  <a href={benchHref} {...sx(styles.inlineLink)}>
+                    ./scripts/bench-workers.sh →
+                  </a>
                 </li>
               </ul>
             </div>
@@ -337,127 +1006,131 @@ export default function Home(props: BludPageProps) {
         </section>
 
         {/* CLOUDFLARE WORKER APIS */}
-        <section id="worker-apis" class="ef-band">
+        <section id="worker-apis" {...sx(styles.band)}>
           <Ticks />
-          <div class="ef-section-pad ef-section-tight">
-            <p class="ef-eyebrow">
-              <span class="ef-spark" aria-hidden="true" />
+          <div {...sx(styles.sectionTight)}>
+            <p {...sx(styles.eyebrow)}>
+              <span {...sx(styles.spark)} aria-hidden="true" />
               <span>Edge Primitives</span>
             </p>
-            <h2 class="ef-h2">Standard Worker APIs. Zero lock-in.</h2>
-            <p class="ef-lead">
-              Keep the Cloudflare developer model you already know—Workers, Durable Objects, SQLite, KV, and R2—running natively on your own Linux servers. Compiled to a lean standalone binary in Blood alongside the Blade runtime.
+            <h2 {...sx(styles.h2)}>Standard Worker APIs. Zero lock-in.</h2>
+            <p {...sx(styles.lead)}>
+              Keep the Cloudflare developer model you already know — Workers, Durable Objects, SQLite, KV, and R2 — running natively on your own Linux servers. Compiled to a lean standalone binary in Blood alongside the Blade runtime.
             </p>
           </div>
-          <div class="ef-grid-3">
+          <div {...sx(styles.grid3)}>
             {WORKER_APIS.map((item) => (
-              <article key={item.title} class="ef-cell">
-                <h3>{item.title}</h3>
-                <p>{item.desc}</p>
-                <span class="ef-cell-tag">{item.tag}</span>
+              <article key={item.title} {...sx(styles.cell)}>
+                <h3 {...sx(styles.cellTitle)}>{item.title}</h3>
+                <p {...sx(styles.cellDesc)}>{item.desc}</p>
+                <span {...cxSx(badge({ variant: "outline" }), styles.cellTag)}>{item.tag}</span>
               </article>
             ))}
           </div>
         </section>
 
         {/* PROVEN IN PRODUCTION */}
-        <section id="proven" class="ef-band">
+        <section id="proven" {...sx(styles.band)}>
           <Ticks />
-          <div class="ef-section-pad ef-section-tight">
-            <p class="ef-eyebrow">
-              <span class="ef-spark" aria-hidden="true" />
+          <div {...sx(styles.sectionTight)}>
+            <p {...sx(styles.eyebrow)}>
+              <span {...sx(styles.spark)} aria-hidden="true" />
               <span>Proven Workloads</span>
             </p>
-            <h2 class="ef-h2">Real apps running on Elmofire today.</h2>
+            <h2 {...sx(styles.h2)}>Real apps running on Elmofire today.</h2>
           </div>
-          <div class="ef-grid-2 ef-proof-grid">
+          <div {...sx(styles.grid2)}>
             {PROVEN_APPS.map((item) => (
               <a
                 key={item.title}
-                class="ef-cell ef-cell-link"
+                {...sx(styles.cell, styles.cellLink)}
                 href={item.href.startsWith("http") ? item.href : `${props.root}${item.href}`}
                 rel={item.href.startsWith("http") ? "noopener" : undefined}
               >
-                <span class="ef-cell-num">{item.badge}</span>
-                <h3>{item.title} →</h3>
-                <p>{item.desc}</p>
-                <span class="ef-cell-tag">{item.tag}</span>
+                <span {...sx(styles.cellBadge)}>{item.badge}</span>
+                <h3 {...sx(styles.cellTitle)}>{item.title} →</h3>
+                <p {...sx(styles.cellDesc)}>{item.desc}</p>
+                <span {...cxSx(badge({ variant: "outline" }), styles.cellTag)}>{item.tag}</span>
               </a>
             ))}
           </div>
         </section>
 
         {/* SECURITY BUILT-IN */}
-        <section id="security" class="ef-band">
+        <section id="security" {...sx(styles.band)}>
           <Ticks />
-          <div class="ef-section-pad ef-section-tight">
-            <p class="ef-eyebrow">
-              <span class="ef-spark" aria-hidden="true" />
+          <div {...sx(styles.sectionTight)}>
+            <p {...sx(styles.eyebrow)}>
+              <span {...sx(styles.spark)} aria-hidden="true" />
               <span>Security Built-In</span>
             </p>
-            <h2 class="ef-h2">Fail-closed by default.</h2>
-            <p class="ef-lead">
+            <h2 {...sx(styles.h2)}>Fail-closed by default.</h2>
+            <p {...sx(styles.lead)}>
               No passwords, no silent fallbacks, and no shared container daemons. Every control-plane and execution boundary fails closed when misconfigured.
             </p>
           </div>
-          <div class="ef-grid-2">
+          <div {...sx(styles.grid2)}>
             {SECURITY_ITEMS.map((item) => (
-              <article key={item.title} class="ef-cell">
-                <h3>
+              <article key={item.title} {...sx(styles.cell)}>
+                <h3 {...sx(styles.cellTitle)}>
                   {item.title}
-                  {item.struck ? <span class="ef-struck">{item.struck}</span> : null}
+                  {item.struck ? <span {...sx(styles.struck)}>{item.struck}</span> : null}
                 </h3>
-                <p>{item.desc}</p>
-                <span class="ef-cell-tag">{item.tag}</span>
+                <p {...sx(styles.cellDesc)}>{item.desc}</p>
+                <span {...cxSx(badge({ variant: "outline" }), styles.cellTag)}>{item.tag}</span>
               </article>
             ))}
           </div>
         </section>
 
         {/* BUILT FOR — 3 DEPLOYMENT MODES */}
-        <section id="use-cases" class="ef-band">
+        <section id="use-cases" {...sx(styles.band)}>
           <Ticks />
-          <div class="ef-section-pad ef-section-tight">
-            <p class="ef-eyebrow">
-              <span class="ef-spark" aria-hidden="true" />
+          <div {...sx(styles.sectionTight)}>
+            <p {...sx(styles.eyebrow)}>
+              <span {...sx(styles.spark)} aria-hidden="true" />
               <span>Your Infrastructure</span>
             </p>
-            <h2 class="ef-h2">One engine. Three ways to run it.</h2>
+            <h2 {...sx(styles.h2)}>One engine. Three ways to run it.</h2>
           </div>
-          <div class="ef-grid-3">
+          <div {...sx(styles.grid3)}>
             {DEPLOY_MODES.map((item) => (
-              <article key={item.title} class="ef-cell">
-                <span class="ef-cell-num">{item.label}</span>
-                <h3>{item.title}</h3>
-                <p>{item.desc}</p>
-                <span class="ef-cell-tag">{item.tag}</span>
+              <article key={item.title} {...sx(styles.cell)}>
+                <span {...sx(styles.cellBadge)}>{item.label}</span>
+                <h3 {...sx(styles.cellTitle)}>{item.title}</h3>
+                <p {...sx(styles.cellDesc)}>{item.desc}</p>
+                <span {...cxSx(badge({ variant: "outline" }), styles.cellTag)}>{item.tag}</span>
               </article>
             ))}
           </div>
         </section>
 
         {/* DOCS & REFERENCE */}
-        <section class="ef-band">
+        <section {...sx(styles.band)}>
           <Ticks />
-          <div class="ef-bridge">
-            <div class="ef-bridge-col">
-              <h3>Documentation</h3>
-              <ul class="ef-doc-list">
+          <div {...sx(styles.bridge)}>
+            <div {...sx(styles.bridgeCol)}>
+              <h3 {...sx(styles.bridgeTitle)}>Documentation</h3>
+              <ul {...sx(styles.docList)}>
                 {props.guides.map((g) => (
                   <li key={g.href}>
-                    <a href={g.href}>
+                    <a href={g.href} {...sx(styles.docLink)}>
                       <span>{g.title}</span>
-                      <small>{g.group} →</small>
+                      <small {...sx(styles.docGroup)}>{g.group} →</small>
                     </a>
                   </li>
                 ))}
               </ul>
             </div>
-            <div class="ef-bridge-col">
-              <h3>Internal Packages ({props.namespaces.length})</h3>
-              <div class="ef-pkg-chips">
+            <div {...sx(styles.bridgeCol, styles.bridgeColLast)}>
+              <h3 {...sx(styles.bridgeTitle)}>Internal Packages ({props.namespaces.length})</h3>
+              <div {...sx(styles.pkgChips)}>
                 {props.namespaces.map((ns) => (
-                  <a key={ns.name} class="ef-pkg-chip" href={ns.href}>
+                  <a
+                    key={ns.name}
+                    {...cxSx(badge({ variant: "outline" }), styles.pkgChip)}
+                    href={ns.href}
+                  >
                     {ns.name}
                   </a>
                 ))}
@@ -467,18 +1140,32 @@ export default function Home(props: BludPageProps) {
         </section>
 
         {/* FINAL CTA */}
-        <section class="ef-band ef-final">
+        <section {...sx(styles.band, styles.finalCta)}>
           <Ticks />
-          <img src={`${props.root}media/logo-icon.webp`} alt="" width="64" height="64" loading="lazy" />
-          <h2>Own your edge. Set sail.</h2>
-          <p>
+          <img
+            {...sx(styles.finalLogo)}
+            src={`${props.root}media/logo-icon.webp`}
+            alt=""
+            width="64"
+            height="64"
+            loading="lazy"
+          />
+          <h2 {...sx(styles.finalHeading)}>Own your edge. Set sail.</h2>
+          <p {...sx(styles.finalCopy)}>
             Open-source under Apache-2.0. Bootstrap a VPS in minutes and run Workers, Durable Objects, and Firecracker sandboxes on your own terms.
           </p>
-          <div class="ef-cta-row">
-            <a class="ef-btn ef-btn-primary" href={startHref}>
+          <div {...sx(styles.ctaRow, styles.ctaRowCenter)}>
+            <a
+              {...cxSx(button({ variant: "default", size: "lg" }), styles.btnPrimary)}
+              href={startHref}
+            >
               Read the docs →
             </a>
-            <a class="ef-btn ef-btn-ghost" href={repoHref} rel="noopener">
+            <a
+              {...cxSx(button({ variant: "outline", size: "lg" }), styles.btnGhost)}
+              href={repoHref}
+              rel="noopener"
+            >
               GitHub Repository
             </a>
           </div>

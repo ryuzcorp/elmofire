@@ -1,4 +1,9 @@
+import * as stylex from "@stylexjs/stylex";
+import { tabsList, tabsTab } from "coatx/tabs";
+import { fonts } from "coatx/tokens.stylex";
 import { atom } from "ilha";
+import { cxSx, sx } from "./sx.ts";
+import { ef } from "./theme.stylex.ts";
 
 type Flow = "deploy" | "sandboxes" | "git" | "security";
 
@@ -48,37 +53,122 @@ $ npx void team invite alex@acme.dev --role developer`,
 
 const ORDER: readonly Flow[] = ["deploy", "sandboxes", "git", "security"];
 
+const styles = stylex.create({
+  panel: {
+    backgroundColor: ef.surface,
+    borderRadius: 6,
+    overflow: "hidden",
+    boxShadow: "0 24px 64px rgba(0, 0, 0, 0.52)",
+  },
+  head: {
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: "0.75rem",
+    borderBottomWidth: 1,
+    borderBottomStyle: "solid",
+    borderBottomColor: ef.line,
+    paddingInlineEnd: "0.95rem",
+  },
+  tabsRow: {
+    borderBottomWidth: 0,
+    width: "auto",
+    minWidth: 0,
+    overflowX: "auto",
+    scrollbarWidth: "none",
+    gap: 0,
+  },
+  tabItem: {
+    fontFamily: fonts.mono,
+    fontSize: "0.75rem",
+    paddingBlock: "0.65rem",
+    paddingInline: "1rem",
+    borderRadius: 0,
+    borderRightWidth: 1,
+    borderRightStyle: "solid",
+    borderRightColor: ef.line,
+    borderTopWidth: 0,
+    borderLeftWidth: 0,
+    borderBottomWidth: 2,
+    borderBottomStyle: "solid",
+    borderBottomColor: "transparent",
+    color: ef.fgMuted,
+    backgroundColor: "transparent",
+    height: "auto",
+  },
+  tabActive: {
+    color: ef.cyan,
+    backgroundColor: "rgba(3, 223, 250, 0.055)",
+    borderBottomColor: ef.cyan,
+  },
+  title: {
+    fontFamily: fonts.mono,
+    fontSize: "0.7rem",
+    color: ef.fgDim,
+    letterSpacing: "0.04em",
+    whiteSpace: "nowrap",
+    display: {
+      default: "inline",
+      "@media (max-width: 56rem)": "none",
+    },
+  },
+  body: {
+    paddingBlock: "1.3rem",
+    paddingInline: "1.4rem",
+    overflowX: "auto",
+  },
+  pre: {
+    margin: 0,
+    fontFamily: fonts.mono,
+    fontSize: "0.81rem",
+    lineHeight: 1.7,
+    color: "#dce1ec",
+  },
+  out: {
+    marginTop: "0.9rem",
+    paddingTop: "0.9rem",
+    borderTopWidth: 1,
+    borderTopStyle: "dashed",
+    borderTopColor: ef.lineStrong,
+    color: ef.cyan,
+  },
+});
+
 export const CliPreview = () => {
   const flow = atom<Flow>("deploy");
   const cur = FLOWS[flow()];
 
   return (
-    <div class="ef-code-panel ef-term-window">
-      <div class="ef-install-head">
-        <div class="ef-tabs" role="tablist">
-          {ORDER.map((key) => (
-            <button
-              key={key}
-              type="button"
-              role="tab"
-              class="ef-tab"
-              aria-selected={flow() === key ? "true" : "false"}
-              data-active={flow() === key ? "true" : "false"}
-              onclick={() => flow.set(key)}
-            >
-              {FLOWS[key].label}
-            </button>
-          ))}
+    <div {...sx(styles.panel)}>
+      <div {...sx(styles.head)}>
+        <div {...cxSx(tabsList({ variant: "line" }), styles.tabsRow)} role="tablist">
+          {ORDER.map((key) => {
+            const isActive = flow() === key;
+            return (
+              <button
+                key={key}
+                type="button"
+                role="tab"
+                {...cxSx(
+                  tabsTab({ variant: "line", selected: isActive }),
+                  styles.tabItem,
+                  isActive && styles.tabActive,
+                )}
+                aria-selected={isActive ? "true" : "false"}
+                onclick={() => flow.set(key)}
+              >
+                {FLOWS[key].label}
+              </button>
+            );
+          })}
         </div>
-        <span class="ef-term-title">{cur.title}</span>
+        <span {...sx(styles.title)}>{cur.title}</span>
       </div>
-      <div class="ef-code-body">
-        <pre>
+      <div {...sx(styles.body)}>
+        <pre {...sx(styles.pre)}>
           <code>
             {cur.cmd}
-            <div class="ef-term-out">
-              <span class="ef-ok">{cur.out}</span>
-            </div>
+            <div {...sx(styles.out)}>{cur.out}</div>
           </code>
         </pre>
       </div>
