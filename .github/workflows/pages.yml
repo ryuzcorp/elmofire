@@ -42,14 +42,14 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: ryuzcorp/blud
-          ref: main
+          ref: v0.3.2
           path: .blud-src
           persist-credentials: false
 
       - name: Install Bless and Nub for blud
         env:
-          BLESS: 790515f751f2ab361abdca4642624bf27df7f5af
-          BLESS_VERSION: 0.1.0-beta.9
+          BLESS: 65bcda75a758c99ce2831670131ef611bdf29999
+          BLESS_VERSION: 0.1.0-beta.10
           BLESS_INSTALL_DIR: /usr/local/bin
         run: |
           curl -fsSL "https://raw.githubusercontent.com/ryuzcorp/bless/$BLESS/scripts/install.sh" | sudo -E sh

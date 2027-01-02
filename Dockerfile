@@ -37,7 +37,7 @@ RUN ./scripts/build.sh
 FROM ubuntu:24.04 AS runtime
 
 ARG TARGETARCH
-ARG BLADE_VERSION=0.1.0-beta.27
+ARG BLADE_VERSION=0.1.0-beta.28
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
@@ -46,8 +46,8 @@ RUN apt-get update \
         curl \
     && rm -rf /var/lib/apt/lists/* \
     && case "${TARGETARCH}" in \
-        amd64) sha256="48f24f3e00f627921a46900c4507411dc67f1fa92c8bc8542ceccdfcfbf9c448"; init_sha256="537a62698376137b1a22b56ec217e9dd5ba5c5c0ea60bfbcb799fc6ca5a196ea" ;; \
-        arm64) sha256="f6d971708d8a8abb9d33147f9e458caee4865edb99f67563b8573b9d631af758"; init_sha256="4862e8588c3e0bef518a11c23d2b629b9d63decb9a066982443e5d9a0f4027d7" ;; \
+        amd64) sha256="cb1596b149817d7b76de740475eba142543df2b01d6c60db7ce95123e5cad98b"; init_sha256="537a62698376137b1a22b56ec217e9dd5ba5c5c0ea60bfbcb799fc6ca5a196ea" ;; \
+        arm64) sha256="5e6cc71294b03441e58f74ee722412ea3383a618b0a2d93a510dbd37d0735c6d"; init_sha256="4862e8588c3e0bef518a11c23d2b629b9d63decb9a066982443e5d9a0f4027d7" ;; \
         *) echo "unsupported TARGETARCH: ${TARGETARCH}" >&2; exit 1 ;; \
     esac \
     && tmp="$(mktemp -d)" \

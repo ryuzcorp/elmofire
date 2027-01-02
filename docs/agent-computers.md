@@ -9,7 +9,7 @@ Use Elmofire as a self-hosted runtime for AI agent sandboxes compatible with [`@
 
 ## Execution tiers
 
-Elmofire and Blade (`v0.1.0-beta.27`) support all three `@cloudflare/computer` execution tiers:
+Elmofire and Blade (`v0.1.0-beta.28`) support all three `@cloudflare/computer` execution tiers:
 
 | Tier | Workload | How Elmofire runs it | Verified |
 | --- | --- | --- | :---: |

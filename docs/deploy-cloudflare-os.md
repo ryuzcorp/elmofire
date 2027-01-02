@@ -11,7 +11,7 @@ This guide records the exact build configuration and what works out of the box v
 
 ## What works out of the box
 
-Verified live on `elmo 0.1.13` and `blade 0.1.0-beta.27`:
+Verified live on `elmo 0.1.17` and `blade 0.1.0-beta.27`:
 
 - **Frontend SPA & static assets:** `GET /` and immutable hashed JS/CSS bundles served through `env.ASSETS` (`run_worker_first: ["/api/*", "/api", "/blueprint-screenshot/*"]`).
 - **Cap'n Web RPC over HTTP & WebSocket:** Both `POST /api` and `wss://<host>/api` (`101 Switching Protocols` through Elmofire's `/api` WebSocket relay).

@@ -55,7 +55,7 @@ Each Elmofire release publishes `vmlinux-6.6.75-x86_64` — a stripped ~17 MiB k
 Install it automatically (SHA-256 verified) during deploy:
 
 ```sh
-./scripts/deploy-prod.sh v0.1.16 --with-kernel
+./scripts/deploy-prod.sh v0.1.17 --with-kernel
 ```
 
 `deploy-prod.sh` preserves any existing kernel as `vmlinux.stock` before installing the new image. To build the kernel yourself from source, run:
