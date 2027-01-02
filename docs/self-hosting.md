@@ -39,6 +39,7 @@ Run Elmofire on a single Linux VM, homelab box, or bare-metal server. You need o
 | `ELMO_BUILD_SANDBOX` | `bwrap` | Remote CI sandbox: `bwrap` or `firecracker` |
 | `ELMO_BUILD_ROOTFS` | *(empty)* | Reusable `1024M` `ext4` CI rootfs built via `scripts/build-ci-rootfs.sh` |
 | `ELMO_BUILD_CACHE_DIR` | *(empty)* | Optional host directory mounted as `npm_config_cache` for `bwrap` builds |
+| `ELMO_BUILD_CACHE_DISK` | *(empty)* | Optional ext4 disk image attached read-write at `/dev/vdc` (`/tmp/npm-cache`) for Firecracker CI builds (serialized with non-blocking `flock`) |
 | `ELMO_GITHUB_TOKEN` | *(empty)* | Optional fine-grained GitHub token for private repo clones & `elmofire/ci` commit statuses |
 
 ## Configure wildcard routing

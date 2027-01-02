@@ -14,6 +14,8 @@ pub struct BladeRuntime {
     pub container_kernel: str = "",
     pub container_init_bin: str = "",
     pub max_containers: u64 = 4,
+    pub container_vcpus: u64 = 1,
+    pub container_mem_mib: u64 = 256,
     pub next_port: u16 = 19000,
     pub ports: Map<str, u16> = Map.new<str, u16>(),
     pub starting: Vec<str> = [],
@@ -46,6 +48,8 @@ pub fn container_cli_args(rt: BladeRuntime, images_dir: str) -> Vec<str> {
         "--container-kernel", rt.container_kernel.clone(),
         "--container-images", images_dir.clone(),
         "--max-containers", "${rt.max_containers}",
+        "--container-vcpus", "${rt.container_vcpus}",
+        "--container-mem-mib", "${rt.container_mem_mib}",
     ]
     if !rt.container_init_bin.is_empty() {
         out.push("--container-init")
@@ -357,10 +361,10 @@ pub fn ensure_blade_running(
     if recheck is .Some(p) {
         if port_accepts_http(p) { return .Ok(p) }
     }
-    let (bin_path, root_dir, max_cpu_ms, port, fc_bin, fc_kernel, fc_init, max_ct) = runtime.with { mut rt =>
+    let (bin_path, root_dir, max_cpu_ms, port, fc_bin, fc_kernel, fc_init, max_ct, ct_vcpus, ct_mem) = runtime.with { mut rt =>
         let p = rt.next_port
         rt.next_port = if p >= 19999 { 19000 } else { p + 1 }
-        (rt.bin_path.clone(), rt.root_dir.clone(), rt.max_cpu_ms, p, rt.firecracker_bin.clone(), rt.container_kernel.clone(), rt.container_init_bin.clone(), rt.max_containers)
+        (rt.bin_path.clone(), rt.root_dir.clone(), rt.max_cpu_ms, p, rt.firecracker_bin.clone(), rt.container_kernel.clone(), rt.container_init_bin.clone(), rt.max_containers, rt.container_vcpus, rt.container_mem_mib)
     }
     if bin_path.is_empty() { return .Err("blade runtime not configured") }
     let app_dir = materialize_worker_app(root_dir.clone(), slug, proj_id.clone(), dep.clone(), artifact_idx)?
@@ -378,8 +382,8 @@ pub fn ensure_blade_running(
     // before spawning a fresh one. Pass `--trust-proxy 127.0.0.1/32` so blade honors
     // `X-Forwarded-Proto: https`, `--secrets` when `secrets.env` exists, and Firecracker
     // container flags when both `firecracker_bin` and `container_kernel` are configured.
-    let spawn_script = "BIN=\"$1\"; APP=\"$2\"; PORT=\"$3\"; DATA=\"$4\"; CPU=\"$5\"; SEC=\"$6\"; FC=\"$7\"; KERN=\"$8\"; IMGS=\"$9\"; shift 9; INIT=\"$1\"; MAXC=\"$2\"; if [ -f \"$$DATA/blade.pid\" ]; then OLD=$$(cat \"$$DATA/blade.pid\" 2>/dev/null || true); if [ -n \"$$OLD\" ]; then kill \"$$OLD\" 2>/dev/null || true; fi; fi; python3 -c 'import os,signal,sys; d=sys.argv[1]; me=os.getpid(); [os.kill(int(p),signal.SIGTERM) for p in os.listdir(\"/proc\") if p.isdigit() and int(p)!=me and os.path.exists(f\"/proc/{p}/cmdline\") and (\"serve\" in (a:=open(f\"/proc/{p}/cmdline\",\"rb\").read().decode(errors=\"ignore\").split(chr(0)))) and (\"--data\" in a) and (d in a)]' \"$$DATA\" 2>/dev/null || true; sleep 0.2; set -- serve \"$$APP\" --host 127.0.0.1 --port \"$$PORT\" --data \"$$DATA\" --cells 1 --max-cpu-ms \"$$CPU\" --trust-proxy 127.0.0.1/32; if [ -f \"$$SEC\" ]; then set -- \"$$@\" --secrets \"$$SEC\"; fi; if [ -n \"$$FC\" ] && [ -n \"$$KERN\" ]; then set -- \"$$@\" --firecracker \"$$FC\" --container-kernel \"$$KERN\" --container-images \"$$IMGS\" --max-containers \"$$MAXC\"; if [ -n \"$$INIT\" ]; then set -- \"$$@\" --container-init \"$$INIT\"; fi; fi; nohup \"$$BIN\" \"$$@\" >\"$$DATA/blade.log\" 2>&1 </dev/null & echo $! > \"$$DATA/blade.pid\""
-    let spawn = std.sys.argv_command(["sh", "-c", spawn_script, "_", bin_path, app_dir, "${port}", data_dir, "${max_cpu_ms}", secrets_file, fc_bin, fc_kernel, images_dir, fc_init, "${max_ct}"])
+    let spawn_script = "BIN=\"$1\"; APP=\"$2\"; PORT=\"$3\"; DATA=\"$4\"; CPU=\"$5\"; SEC=\"$6\"; FC=\"$7\"; KERN=\"$8\"; IMGS=\"$9\"; shift 9; INIT=\"$1\"; MAXC=\"$2\"; VCPU=\"$3\"; MEM=\"$4\"; if [ -f \"$$DATA/blade.pid\" ]; then OLD=$$(cat \"$$DATA/blade.pid\" 2>/dev/null || true); if [ -n \"$$OLD\" ]; then kill \"$$OLD\" 2>/dev/null || true; fi; fi; python3 -c 'import os,signal,sys; d=sys.argv[1]; me=os.getpid(); [os.kill(int(p),signal.SIGTERM) for p in os.listdir(\"/proc\") if p.isdigit() and int(p)!=me and os.path.exists(f\"/proc/{p}/cmdline\") and (\"serve\" in (a:=open(f\"/proc/{p}/cmdline\",\"rb\").read().decode(errors=\"ignore\").split(chr(0)))) and (\"--data\" in a) and (d in a)]' \"$$DATA\" 2>/dev/null || true; sleep 0.2; set -- serve \"$$APP\" --host 127.0.0.1 --port \"$$PORT\" --data \"$$DATA\" --cells 1 --max-cpu-ms \"$$CPU\" --trust-proxy 127.0.0.1/32; if [ -f \"$$SEC\" ]; then set -- \"$$@\" --secrets \"$$SEC\"; fi; if [ -n \"$$FC\" ] && [ -n \"$$KERN\" ]; then set -- \"$$@\" --firecracker \"$$FC\" --container-kernel \"$$KERN\" --container-images \"$$IMGS\" --max-containers \"$$MAXC\" --container-vcpus \"$$VCPU\" --container-mem-mib \"$$MEM\"; if [ -n \"$$INIT\" ]; then set -- \"$$@\" --container-init \"$$INIT\"; fi; fi; nohup \"$$BIN\" \"$$@\" >\"$$DATA/blade.log\" 2>&1 </dev/null & echo $! > \"$$DATA/blade.pid\""
+    let spawn = std.sys.argv_command(["sh", "-c", spawn_script, "_", bin_path, app_dir, "${port}", data_dir, "${max_cpu_ms}", secrets_file, fc_bin, fc_kernel, images_dir, fc_init, "${max_ct}", "${ct_vcpus}", "${ct_mem}"])
     spawn.timeout_ns = 5_000_000_000
     try {
         let _ = std.sys.Process.run(spawn)?
@@ -486,7 +490,7 @@ pub fn is_websocket_upgrade(headers: bxum.HeaderMap) -> bool {
 
 /// True when `path` is matched by the WebSocket relay `r.respond` routes in `main.blood`.
 pub fn is_ws_relay_path(path: str) -> bool {
-    path.starts_with("/api/") || path.starts_with("/_emdash/") || path == "/ws"
+    path == "/api" || path.starts_with("/api/") || path.starts_with("/_emdash/") || path == "/ws"
 }
 
 /// True when `s` contains CR, LF, or NUL (unsafe in HTTP headers, URLs, or curl config).

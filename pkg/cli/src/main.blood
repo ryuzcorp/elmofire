@@ -1086,6 +1086,8 @@ pub fn main() needs { bxum.server.Peers, std.sys.Clock } fails { bxum.server.Ser
             container_kernel: fc_kernel.clone(),
             container_init_bin: fc_init,
             max_containers,
+            container_vcpus,
+            container_mem_mib,
             ..BladeRuntime.new(blade_bin.clone(), runtime_dir, blade_cpu_ms)
         }
         let fc_enabled = rt_init.containers_enabled()
@@ -1141,6 +1143,7 @@ pub fn main() needs { bxum.server.Peers, std.sys.Clock } fails { bxum.server.Ser
             globalMaxContainers: max_containers_global,
             githubToken: (std.sys.Env.var("ELMO_GITHUB_TOKEN") ?? "").trim(),
             cacheDir: (std.sys.Env.var("ELMO_BUILD_CACHE_DIR") ?? "").trim(),
+            cacheDiskPath: (std.sys.Env.var("ELMO_BUILD_CACHE_DISK") ?? "").trim(),
         }
         provide { elmo.db.PersistSqlite(db_path), elmo.db.ProjectDbSqlite(data_dir), elmo.artifacts.FsBlobStore(artifacts_dir), AutoBuildTrigger(port, build_internal_secret.clone()) } {
             std.sys.Stdio.write_out("Elmofire v${elmo.core.PLATFORM_VERSION} listening on http://127.0.0.1:$port (VOID_API_URL=${platform.api_url})\n")?
@@ -1169,6 +1172,7 @@ pub fn main() needs { bxum.server.Peers, std.sys.Clock } fails { bxum.server.Ser
                                         bxum.layers.serve_dir(mut r, "/assets", assets_dir)
                                     }
                                 }
+                                bxum.Router.respond(mut r, bxum.MethodFilter.GET, "/api", { (req: bxum.Request, mut out: bxum.Wire) -> () => relay_websocket_to_blade(req, mut out) })
                                 bxum.Router.respond(mut r, bxum.MethodFilter.GET, "/api/{*rest}", { (req: bxum.Request, mut out: bxum.Wire) -> () => relay_websocket_to_blade(req, mut out) })
                                 bxum.Router.respond(mut r, bxum.MethodFilter.GET, "/_emdash/{*rest}", { (req: bxum.Request, mut out: bxum.Wire) -> () => relay_websocket_to_blade(req, mut out) })
                                 bxum.Router.respond(mut r, bxum.MethodFilter.GET, "/ws", { (req: bxum.Request, mut out: bxum.Wire) -> () => relay_websocket_to_blade(req, mut out) })
@@ -1205,6 +1209,7 @@ pub fn main() needs { bxum.server.Peers, std.sys.Clock } fails { bxum.server.Ser
                                         bxum.layers.serve_dir(mut r, "/assets", assets_dir)
                                     }
                                 }
+                                bxum.Router.respond(mut r, bxum.MethodFilter.GET, "/api", { (req: bxum.Request, mut out: bxum.Wire) -> () => relay_websocket_to_blade(req, mut out) })
                                 bxum.Router.respond(mut r, bxum.MethodFilter.GET, "/api/{*rest}", { (req: bxum.Request, mut out: bxum.Wire) -> () => relay_websocket_to_blade(req, mut out) })
                                 bxum.Router.respond(mut r, bxum.MethodFilter.GET, "/_emdash/{*rest}", { (req: bxum.Request, mut out: bxum.Wire) -> () => relay_websocket_to_blade(req, mut out) })
                                 bxum.Router.respond(mut r, bxum.MethodFilter.GET, "/ws", { (req: bxum.Request, mut out: bxum.Wire) -> () => relay_websocket_to_blade(req, mut out) })

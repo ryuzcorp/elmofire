@@ -42,9 +42,10 @@ export ELMO_FIRECRACKER_BIN=/usr/local/bin/firecracker
 export ELMO_CONTAINER_KERNEL=/var/lib/elmo/containers/vmlinux
 export ELMO_GITHUB_TOKEN=<fine-grained-token>   # optional: private repos + commit statuses
 export ELMO_BUILD_CACHE_DIR=/var/lib/elmo/cache # optional: shared npm cache for bwrap builds
+export ELMO_BUILD_CACHE_DISK=/var/lib/elmo/containers/ci-cache.ext4 # optional: persistent ext4 npm cache for Firecracker builds
 ```
 
-Each Firecracker CI build gets a unique guest CID (`200..899`), enforces `ELMO_GLOBAL_MAX_CONTAINERS` before booting, runs with `HOME=/tmp` on a read-only rootfs, and extracts `dist/worker.js`, `worker.js`, or `src/index.js` back to the host. If any required binary, kernel, or rootfs file is missing, the build fails closed.
+Each Firecracker CI build gets a unique guest CID (`200..899`), enforces `ELMO_GLOBAL_MAX_CONTAINERS` before booting, runs with `HOME=/tmp` on a read-only rootfs, and extracts `dist/worker.js`, `worker.js`, or `src/index.js` back to the host. When `ELMO_BUILD_CACHE_DISK` is set, Elmofire attaches the ext4 image at `/dev/vdc` (mounted at `/tmp/npm-cache` as `npm_config_cache`) under a non-blocking `flock` lock and unmounts it cleanly on exit; concurrent builds skip the disk safely instead of risking corruption. If any required binary, kernel, or rootfs file is missing, the build fails closed.
 
 ## Manage builds and tail live logs
 

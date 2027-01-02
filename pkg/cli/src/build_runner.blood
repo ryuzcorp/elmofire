@@ -131,6 +131,7 @@ pub struct BuildSandboxConfig {
     pub globalMaxContainers: u64 = 16,
     pub githubToken: str = "",
     pub cacheDir: str = "",
+    pub cacheDiskPath: str = "",
 }
 
 /// Counts currently running `firecracker` processes on the host via `/proc`.
@@ -294,9 +295,10 @@ priv fn run_build_in_firecracker(
         || !((try std.sys.Fs.exists(build_rootfs.clone())).ok() ?? false) {
         return .Err("Firecracker CI sandbox binary, kernel, or rootfs file not found")
     }
+    let cache_disk = sandbox.cacheDiskPath.trim()
     let script = r#"
-import json, os, shutil, socket, subprocess, sys, time
-fc_bin, kernel, rootfs, repo_dir, work_dir, build_cmd, mem_mib, vcpus, guest_cid = sys.argv[1:10]
+import fcntl, json, os, shutil, socket, subprocess, sys, time
+fc_bin, kernel, rootfs, repo_dir, work_dir, build_cmd, mem_mib, vcpus, guest_cid, cache_disk = sys.argv[1:11]
 scratch = os.path.join(work_dir, "ci-scratch.ext4")
 api_sock = os.path.join(work_dir, "fc-build.sock")
 uds_sock = os.path.join(work_dir, "fc-vsock.sock")
@@ -319,6 +321,7 @@ def put(path, body):
         buf += c
     s.close()
 p = subprocess.Popen([fc_bin, "--api-sock", api_sock], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+cache_lock_f = None
 try:
     t0 = time.perf_counter()
     while not os.path.exists(api_sock) and time.perf_counter() < t0 + 5.0:
@@ -327,9 +330,22 @@ try:
     put("/machine-config", {"vcpu_count": max(1, int(vcpus)), "mem_size_mib": max(256, int(mem_mib)), "smt": False})
     put("/drives/rootfs", {"drive_id": "rootfs", "path_on_host": rootfs, "is_root_device": True, "is_read_only": True})
     put("/drives/scratch", {"drive_id": "scratch", "path_on_host": scratch, "is_root_device": False, "is_read_only": False})
+    has_cache = False
+    if cache_disk and os.path.exists(cache_disk):
+        try:
+            cache_lock_f = open(cache_disk + ".lock", "a+")
+            fcntl.flock(cache_lock_f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            put("/drives/cache", {"drive_id": "cache", "path_on_host": cache_disk, "is_root_device": False, "is_read_only": False})
+            has_cache = True
+        except OSError:
+            if cache_lock_f is not None:
+                cache_lock_f.close()
+                cache_lock_f = None
     put("/vsock", {"guest_cid": int(guest_cid), "uds_path": uds_sock})
     put("/actions", {"action_type": "InstanceStart"})
-    shell = f"export HOME=/tmp; mkdir -p /workspace && mount /dev/vdb /workspace 2>/dev/null || true; cd /workspace && ({build_cmd}) && echo __ELMO_BUILD_OK__; rc=$?; for f in dist/worker.js worker.js src/index.js; do if [ -f \"$f\" ]; then echo \"__ELMO_ART__:$f\"; base64 -w0 \"$f\"; echo; break; fi; done; exit $rc"
+    cache_setup = "mkdir -p /tmp/npm-cache && mount /dev/vdc /tmp/npm-cache 2>/dev/null && export npm_config_cache=/tmp/npm-cache; " if has_cache else ""
+    cache_teardown = "sync; umount /tmp/npm-cache 2>/dev/null || true; " if has_cache else ""
+    shell = f"export HOME=/tmp; {cache_setup}mkdir -p /workspace && mount /dev/vdb /workspace 2>/dev/null || true; cd /workspace && ({build_cmd}) && echo __ELMO_BUILD_OK__; rc=$?; for f in dist/worker.js worker.js src/index.js; do if [ -f \"$f\" ]; then echo \"__ELMO_ART__:$f\"; base64 -w0 \"$f\"; echo; break; fi; done; {cache_teardown}exit $rc"
     payload = (json.dumps({"op": "exec", "cmd": ["/bin/sh", "-c", shell], "cwd": "/tmp", "timeoutMs": 170000}, separators=(",", ":")) + "\n").encode()
     res = None
     while time.perf_counter() < t0 + 15.0:
@@ -370,6 +386,10 @@ try:
     sys.exit(0 if res.get("ok") and res.get("exitCode") == 0 else 1)
 finally:
     p.kill(); p.wait(timeout=5)
+    if cache_lock_f is not None:
+        try: fcntl.flock(cache_lock_f.fileno(), fcntl.LOCK_UN)
+        except OSError: pass
+        cache_lock_f.close()
     for f in (api_sock, uds_sock, scratch):
         try: os.unlink(f)
         except OSError: pass
@@ -377,7 +397,7 @@ finally:
     let cmd = std.sys.argv_command([
         "python3", "-c", script,
         fc_bin, fc_kernel, build_rootfs, repo_dir.clone(), work_dir.clone(),
-        job.buildCommand.clone(), mem_mib, vcpus, "${guest_cid}",
+        job.buildCommand.clone(), mem_mib, vcpus, "${guest_cid}", cache_disk,
     ])
     cmd.stdout = .Capture
     cmd.stderr = .Capture

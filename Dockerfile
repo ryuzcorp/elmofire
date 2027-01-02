@@ -37,7 +37,7 @@ RUN ./scripts/build.sh
 FROM ubuntu:24.04 AS runtime
 
 ARG TARGETARCH
-ARG BLADE_VERSION=0.1.0-beta.24
+ARG BLADE_VERSION=0.1.0-beta.25
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
@@ -46,8 +46,8 @@ RUN apt-get update \
         curl \
     && rm -rf /var/lib/apt/lists/* \
     && case "${TARGETARCH}" in \
-        amd64) sha256="f7f9886729704969f48aaee54f68ff32f976665ee755458c333607a2dd5f7fe7" ;; \
-        arm64) sha256="64a2f7024978bc961f27fc4332cc9bbf32952761ee3021e500d98285831296be" ;; \
+        amd64) sha256="e20e4a42abe6ed506a9a547e0cb7644d8be0490421bf26788e52a083d1b99f45" ;; \
+        arm64) sha256="a5e30c7e4da28f7284f035561e360bc519ac2c7827a5d5def0d421626a0afc20" ;; \
         *) echo "unsupported TARGETARCH: ${TARGETARCH}" >&2; exit 1 ;; \
     esac \
     && tmp="$(mktemp -d)" \
