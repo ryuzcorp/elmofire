@@ -4,15 +4,22 @@ import { InstallBar } from "./_components/InstallBar.tsx";
 import type { BludPageProps } from "./_components/types.ts";
 
 export const meta = {
-  title: "Elmofire",
-  description: "Self-hosted edge PaaS written in Blood. Cloudflare Worker APIs, Firecracker microVM Containers, and stock void CLI.",
+  title: "Elmofire — Self-hosted Cloudflare Workers & Firecracker PaaS",
+  description: "Self-hosted Cloudflare Workers & Firecracker microVM PaaS written in Blood. Durable Objects, D1/SQLite, KV, R2, @cloudflare/computer, p99 282 ms cold starts, and stock void CLI — zero Docker.",
   layout: "full",
   footer: true,
   markdown: `# Elmofire
 
-Self-hosted edge PaaS written in Blood.
+Self-hosted Cloudflare Workers & Firecracker microVM PaaS written in Blood.
 
-Elmofire runs Cloudflare Worker APIs (Workers, Durable Objects, SQLite/D1, KV, R2, Queues, Cron, Static Assets) and Cloudflare Containers on Firecracker microVMs without Docker — controlled by a headless Void-compatible API and the stock \`void\` CLI.
+Elmofire runs Cloudflare Worker APIs (Workers, Durable Objects, SQLite/D1, KV, R2, Queues, Cron, Static Assets), \`@cloudflare/computer\` agent computers with real \`/dev/fuse\`, hardware-isolated Firecracker CI builds, and Cloudflare Containers on Firecracker microVMs without Docker — controlled by a headless Void-compatible API and the stock \`void\` CLI.
+
+## Measured Production Numbers
+
+- Firecracker HTTP 200 cold start: **252 ms p50 / 282 ms p99** (1 vCPU / 256 MiB, \`n=100/100\`)
+- Firecracker \`op:exec\` cold start: **243 ms p50 / 257 ms p99** (\`n=50/50\`)
+- Custom KVM + FUSE guest kernel: **17 MiB** (\`vmlinux-6.6.75-x86_64\`)
+- Container daemon required: **None** (zero Docker)
 
 ## Install
 
@@ -25,6 +32,11 @@ mise use -g github:ryuzcorp/elmofire
 - [Getting Started](guide/getting-started.md)
 - [Cloudflare Worker APIs](guide/worker-apis.md)
 - [Containers on Firecracker](guide/containers.md)
+- [Agent Computers (@cloudflare/computer)](guide/agent-computers.md)
+- [Firecracker CI Builds & Logs](guide/ci-builds.md)
+- [Deploy cloudflare-os on Elmofire](guide/deploy-cloudflare-os.md)
+- [Elmofire vs Coolify, Dokku & Kamal](guide/elmofire-vs-docker-paas.md)
+- [Self-Hosted Agent Sandboxes (Firecracker vs Docker)](guide/firecracker-agent-sandboxes.md)
 - [Void CLI, Teams & Git](guide/void-cli.md)
 - [Security Model](guide/security.md)
 - [Self-Hosting](guide/self-hosting.md)
@@ -110,6 +122,37 @@ const SECURITY_ITEMS = [
   },
 ];
 
+const PROVEN_APPS = [
+  {
+    num: "LIVE APP",
+    title: "cloudflare-os",
+    desc: "Running on cloudflare-os.elmofire.com with Cap'n Web WebSocket RPC, SQLite Durable Objects, KV, R2, and bundled blueprints.",
+    tag: "WSS RPC · SQLite DO · R2/KV",
+    href: "https://cloudflare-os.elmofire.com",
+  },
+  {
+    num: "AGENT COMPUTERS",
+    title: "@cloudflare/computer",
+    desc: "Full Tier 3 computerd execution inside Firecracker microVMs with a custom 17 MiB KVM + real /dev/fuse kernel.",
+    tag: "Tier 3 · /dev/fuse · vsock",
+    href: "guide/agent-computers.html",
+  },
+  {
+    num: "HARDWARE CI",
+    title: "Firecracker CI Builds",
+    desc: "Isolate untrusted Git builds in ephemeral microVMs with SSE live logs, persistent flock-safe ext4 npm cache, and commit statuses.",
+    tag: "p99 257 ms exec · SSE logs",
+    href: "guide/ci-builds.html",
+  },
+  {
+    num: "REAL-WORLD APPS",
+    title: "EmDash & Ember",
+    desc: "Deploy Astro 7 SSR CMSs, real-time Durable Object apps, and static sites using the unmodified stock void@1.22.0 CLI.",
+    tag: "Astro 7 · void CLI · Zero Docker",
+    href: "guide/worker-apis.html",
+  },
+];
+
 const USE_CASES = [
   {
     num: "01 / SELF-HOSTING",
@@ -177,34 +220,86 @@ export default function Home(props: BludPageProps) {
               <InstallBar />
             </div>
 
-            <div class="ef-hero-crest">
+            <div class="ef-hero-crest ef-hero-ship">
               <Ticks />
-              <img src={`${props.root}media/logo-full.png`} alt="Elmofire St. Elmo's Fire ship crest" />
+              <div class="ef-ship-frame">
+                <video
+                  class="ef-ship-video"
+                  autoplay
+                  loop
+                  muted
+                  playsinline
+                  preload="metadata"
+                  poster={`${props.root}media/ship-poster.webp`}
+                  width="960"
+                  height="720"
+                  aria-label="3D Elmofire ship with cyan St. Elmo's Fire electric arcs on its three masts"
+                >
+                  <source src={`${props.root}media/ship-loop.webm`} type="video/webm" />
+                  <source src={`${props.root}media/ship-loop.mp4`} type="video/mp4" />
+                </video>
+                <img
+                  class="ef-ship-poster"
+                  src={`${props.root}media/ship-poster.webp`}
+                  alt="3D Elmofire ship with cyan St. Elmo's Fire electric arcs on its three masts"
+                  width="960"
+                  height="720"
+                  fetchpriority="high"
+                />
+                <div class="ef-ship-vignette" aria-hidden="true" />
+              </div>
               <div class="ef-crest-meta">
-                <span>BLADE + FIRECRACKER</span>
-                <span class="ef-cyan">NO DOCKER</span>
+                <span>FIRECRACKER KVM · 17 MiB KERNEL</span>
+                <span class="ef-cyan">p99 282 ms</span>
               </div>
             </div>
           </div>
         </section>
 
         {/* METRICS STRIP */}
-        <section class="ef-band ef-metrics" aria-label="Platform highlights">
+        <section class="ef-band ef-metrics" aria-label="Platform benchmarks and highlights">
+          <div class="ef-metric">
+            <div class="ef-metric-val">252 ms p50</div>
+            <div class="ef-metric-lbl">Firecracker cold start (p99 282 ms)</div>
+          </div>
+          <div class="ef-metric">
+            <div class="ef-metric-val">17 MiB Kernel</div>
+            <div class="ef-metric-lbl">KVM + /dev/fuse, zero Docker</div>
+          </div>
           <div class="ef-metric">
             <div class="ef-metric-val">1 Binary</div>
             <div class="ef-metric-lbl">Control plane, proxy, WS relay</div>
           </div>
           <div class="ef-metric">
-            <div class="ef-metric-val">Firecracker KVM</div>
-            <div class="ef-metric-lbl">Cloudflare Containers, zero Docker</div>
-          </div>
-          <div class="ef-metric">
             <div class="ef-metric-val">void@1.22.0</div>
-            <div class="ef-metric-lbl">Stock CLI out of the box</div>
+            <div class="ef-metric-lbl">Stock CLI, passkeys only</div>
           </div>
-          <div class="ef-metric">
-            <div class="ef-metric-val">Passkeys Only</div>
-            <div class="ef-metric-lbl">Fail-closed Zero Trust security</div>
+        </section>
+
+        {/* PROVEN WITH REAL APPS */}
+        <section id="proven" class="ef-band">
+          <Ticks />
+          <div class="ef-section-pad ef-section-tight">
+            <p class="ef-eyebrow">
+              <span class="ef-spark" aria-hidden="true" />
+              <span>00 // Proven in Production</span>
+            </p>
+            <h2 class="ef-h2">Real Cloudflare workloads. Self-hosted today.</h2>
+          </div>
+          <div class="ef-grid-2 ef-proof-grid">
+            {PROVEN_APPS.map((item) => (
+              <a
+                key={item.title}
+                class="ef-cell ef-cell-link"
+                href={item.href.startsWith("http") ? item.href : `${props.root}${item.href}`}
+                rel={item.href.startsWith("http") ? "noopener" : undefined}
+              >
+                <span class="ef-cell-num">{item.num}</span>
+                <h3>{item.title} →</h3>
+                <p>{item.desc}</p>
+                <span class="ef-cell-tag">{item.tag}</span>
+              </a>
+            ))}
           </div>
         </section>
 
@@ -460,7 +555,7 @@ export default function Home(props: BludPageProps) {
         {/* FINAL CTA */}
         <section class="ef-band ef-final">
           <Ticks />
-          <img src={`${props.root}media/logo-icon.png`} alt="" />
+          <img src={`${props.root}media/logo-icon.webp`} alt="" width="72" height="72" loading="lazy" />
           <h2>
             Deploy on your own edge.
           </h2>

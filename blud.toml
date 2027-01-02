@@ -1,5 +1,5 @@
 title = "Elmofire"
-description = "Self-hosted edge PaaS written in Blood. Cloudflare Worker APIs, Firecracker microVM Containers, and stock void CLI."
+description = "Self-hosted Cloudflare Workers & Firecracker microVM PaaS written in Blood. Durable Objects, D1/SQLite, KV, R2, @cloudflare/computer, p99 282 ms cold starts, and stock void CLI — zero Docker."
 url = "https://elmofire.com"
 out = "site"
 
@@ -13,16 +13,17 @@ source = true
 repository = "https://github.com/ryuzcorp/elmofire"
 branch = "main"
 
-logo = { light = "static/media/logo-icon.png", dark = "static/media/logo-icon.png", text = "Elmofire" }
-icon = "static/media/logo-icon.png"
-image = "static/media/film-poster.jpg"
+logo = { light = "static/media/logo-icon.webp", dark = "static/media/logo-icon.webp", text = "Elmofire" }
+icon = "static/media/logo-icon.webp"
+image = "static/media/og-card.jpg"
 cards = true
 organization = { text = "RyuzCorp", href = "https://github.com/ryuzcorp" }
 
 links = [
   { text = "Docs", href = "docs/getting-started.md" },
   { text = "Containers", href = "docs/containers.md" },
-  { text = "Void CLI", href = "docs/void-cli.md" },
+  { text = "Agent Computers", href = "docs/agent-computers.md" },
+  { text = "CI Builds", href = "docs/ci-builds.md" },
   { text = "Reference", href = "elmo.core" },
 ]
 
