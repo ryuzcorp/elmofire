@@ -279,13 +279,110 @@ body {
   color: var(--ef-fg-body);
 }
 
-/* Hero */
+/* Hero — full-bleed real-time 3D ship background */
 .ef-hero {
   position: relative;
-  padding: 5.5rem 2.75rem 4.25rem;
+  padding: 5.5rem 2.75rem 4.5rem;
+  background: #06090f;
+  overflow: hidden;
+}
+
+.ef-hero-full {
+  min-height: clamp(35rem, 72vh, 46rem);
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+}
+
+.ef-hero-3d-wrap {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  overflow: hidden;
+  pointer-events: none;
+  background: #06090f;
+}
+
+.ef-hero-3d-poster,
+.ef-hero-3d-canvas,
+.ef-hero-3d-gl {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.ef-hero-3d-poster {
+  object-fit: cover;
+  object-position: 78% 42%;
+  opacity: 0.9;
+  transition: opacity 420ms ease;
+}
+
+.ef-hero-3d-canvas {
+  opacity: 0;
+  transition: opacity 480ms ease;
+}
+
+.ef-hero-3d-canvas[data-ready="true"] {
+  opacity: 1;
+}
+
+.ef-hero-3d-wrap:has([data-ready="true"]) .ef-hero-3d-poster {
+  opacity: 0;
+}
+
+.ef-hero-3d-scrim {
+  position: absolute;
+  inset: 0;
   background:
-    radial-gradient(640px 320px at 78% 36%, rgba(3, 223, 250, 0.085), transparent 72%),
-    radial-gradient(420px 240px at 18% 12%, rgba(3, 223, 250, 0.035), transparent 70%);
+    linear-gradient(90deg, rgba(6, 7, 10, 0.92) 0%, rgba(6, 7, 10, 0.72) 38%, rgba(6, 7, 10, 0.20) 70%, rgba(6, 7, 10, 0.35) 100%),
+    linear-gradient(180deg, rgba(6, 7, 10, 0.45) 0%, transparent 22%, transparent 74%, rgba(6, 7, 10, 0.94) 100%),
+    radial-gradient(620px 380px at 78% 38%, rgba(3, 223, 250, 0.08), transparent 72%);
+}
+
+.ef-hero-content {
+  position: relative;
+  z-index: 1;
+  max-width: 40rem;
+}
+
+.ef-hero-install {
+  max-width: 39rem;
+}
+
+.ef-hero-install .ef-install {
+  background: rgba(11, 13, 18, 0.86);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+}
+
+.ef-hero-badge {
+  position: absolute;
+  right: 1.5rem;
+  bottom: 1.15rem;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.9rem;
+  font-family: var(--font-mono);
+  font-size: 0.68rem;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  color: var(--ef-fg-muted);
+  pointer-events: none;
+}
+
+@media (max-width: 56rem) {
+  .ef-hero-3d-scrim {
+    background:
+      linear-gradient(180deg, rgba(6, 7, 10, 0.68) 0%, rgba(6, 7, 10, 0.82) 50%, rgba(6, 7, 10, 0.96) 100%);
+  }
+
+  .ef-hero-badge {
+    display: none;
+  }
 }
 
 .ef-hero-grid {

@@ -1,5 +1,6 @@
 import { CliPreview } from "./_components/CliPreview.tsx";
 import { ContainerInspector } from "./_components/ContainerInspector.tsx";
+import { HeroShip3D } from "./_components/HeroShip3D.tsx";
 import { InstallBar } from "./_components/InstallBar.tsx";
 import type { BludPageProps } from "./_components/types.ts";
 
@@ -188,71 +189,42 @@ export default function Home(props: BludPageProps) {
   return (
     <div class="ef-page">
       <div class="ef-rail">
-        {/* HERO */}
-        <section class="ef-band ef-hero">
+        {/* HERO — full-bleed interactive Three.js 3D Elmofire ship background */}
+        <section class="ef-band ef-hero ef-hero-full">
           <Ticks />
-          <div class="ef-hero-grid">
-            <div>
-              <div class="ef-hero-pill">
-                <span class="ef-spark" aria-hidden="true" />
-                <span>
-                  Elmofire {props.version || "0.1"} · Written in Blood · Apache-2.0
-                </span>
-              </div>
-              <h1 class="ef-h1">
-                Self-hosted edge PaaS,
-                <br />
-                <span class="ef-cyan">written in Blood.</span>
-              </h1>
-              <p class="ef-hero-lead">
-                Run Cloudflare Worker APIs, Durable Objects, SQLite/D1, KV, R2, and{" "}
-                <strong>Firecracker microVM Containers</strong> on your own servers — with zero Docker and full{" "}
-                <code>void</code> CLI compatibility.
-              </p>
-              <div class="ef-cta-row">
-                <a class="ef-btn ef-btn-primary" href={startHref}>
-                  Get started →
-                </a>
-                <a class="ef-btn ef-btn-ghost" href={refHref}>
-                  API Reference
-                </a>
-              </div>
+          <HeroShip3D posterSrc={`${props.root}media/ship-poster.webp`} />
+          <div class="ef-hero-content">
+            <div class="ef-hero-pill">
+              <span class="ef-spark" aria-hidden="true" />
+              <span>
+                Elmofire {props.version || "0.1"} · Written in Blood · Apache-2.0
+              </span>
+            </div>
+            <h1 class="ef-h1">
+              Self-hosted edge PaaS,
+              <br />
+              <span class="ef-cyan">written in Blood.</span>
+            </h1>
+            <p class="ef-hero-lead">
+              Run Cloudflare Worker APIs, Durable Objects, SQLite/D1, KV, R2, and{" "}
+              <strong>Firecracker microVM Containers</strong> on your own servers — with zero Docker and full{" "}
+              <code>void</code> CLI compatibility.
+            </p>
+            <div class="ef-cta-row">
+              <a class="ef-btn ef-btn-primary" href={startHref}>
+                Get started →
+              </a>
+              <a class="ef-btn ef-btn-ghost" href={refHref}>
+                API Reference
+              </a>
+            </div>
+            <div class="ef-hero-install">
               <InstallBar />
             </div>
-
-            <div class="ef-hero-crest ef-hero-ship">
-              <Ticks />
-              <div class="ef-ship-frame">
-                <video
-                  class="ef-ship-video"
-                  autoplay
-                  loop
-                  muted
-                  playsinline
-                  preload="metadata"
-                  poster={`${props.root}media/ship-poster.webp`}
-                  width="960"
-                  height="720"
-                  aria-label="3D Elmofire ship with cyan St. Elmo's Fire electric arcs on its three masts"
-                >
-                  <source src={`${props.root}media/ship-loop.webm`} type="video/webm" />
-                  <source src={`${props.root}media/ship-loop.mp4`} type="video/mp4" />
-                </video>
-                <img
-                  class="ef-ship-poster"
-                  src={`${props.root}media/ship-poster.webp`}
-                  alt="3D Elmofire ship with cyan St. Elmo's Fire electric arcs on its three masts"
-                  width="960"
-                  height="720"
-                  fetchpriority="high"
-                />
-                <div class="ef-ship-vignette" aria-hidden="true" />
-              </div>
-              <div class="ef-crest-meta">
-                <span>FIRECRACKER KVM · 17 MiB KERNEL</span>
-                <span class="ef-cyan">p99 282 ms</span>
-              </div>
-            </div>
+          </div>
+          <div class="ef-hero-badge" aria-hidden="true">
+            <span>THREE.JS WEBGL · 17 MiB KERNEL</span>
+            <span class="ef-cyan">p99 282 ms</span>
           </div>
         </section>
 

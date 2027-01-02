@@ -64,7 +64,7 @@ jobs:
           blood build blud.main -o bin/blud
 
       - name: Install Ilha build dependencies
-        run: npm --prefix "$RUNNER_TEMP/ilha-deps" install --no-save --silent esbuild@0.28.2 ilha@0.17.4 effect@4.2.2
+        run: npm --prefix "$RUNNER_TEMP/ilha-deps" install --no-save --silent esbuild@0.28.2 ilha@0.17.4 effect@4.2.2 three@0.174.0
 
       - name: Build Elmofire site
         env:
