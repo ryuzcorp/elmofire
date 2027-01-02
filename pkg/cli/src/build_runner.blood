@@ -328,7 +328,7 @@ try:
     put("/drives/scratch", {"drive_id": "scratch", "path_on_host": scratch, "is_root_device": False, "is_read_only": False})
     put("/vsock", {"guest_cid": int(guest_cid), "uds_path": uds_sock})
     put("/actions", {"action_type": "InstanceStart"})
-    shell = f"mkdir -p /workspace && mount /dev/vdb /workspace 2>/dev/null || true; cd /workspace && ({build_cmd}) && echo __ELMO_BUILD_OK__; rc=$?; for f in dist/worker.js worker.js src/index.js; do if [ -f \"$f\" ]; then echo \"__ELMO_ART__:$f\"; base64 -w0 \"$f\"; echo; break; fi; done; exit $rc"
+    shell = f"export HOME=/tmp; mkdir -p /workspace && mount /dev/vdb /workspace 2>/dev/null || true; cd /workspace && ({build_cmd}) && echo __ELMO_BUILD_OK__; rc=$?; for f in dist/worker.js worker.js src/index.js; do if [ -f \"$f\" ]; then echo \"__ELMO_ART__:$f\"; base64 -w0 \"$f\"; echo; break; fi; done; exit $rc"
     payload = (json.dumps({"op": "exec", "cmd": ["/bin/sh", "-c", shell], "cwd": "/tmp", "timeoutMs": 170000}, separators=(",", ":")) + "\n").encode()
     res = None
     while time.perf_counter() < t0 + 15.0:

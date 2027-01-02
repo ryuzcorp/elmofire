@@ -13,7 +13,7 @@ fi
 
 BLADE_INIT="$1"
 OUT="${2:-ci-rootfs.ext4}"
-SIZE_MB="${3:-512}"
+SIZE_MB="${3:-1024}"
 
 test -x "$BLADE_INIT" || { echo "error: blade-init not executable: $BLADE_INIT" >&2; exit 1; }
 command -v docker >/dev/null || { echo "error: docker is required to assemble the rootfs image" >&2; exit 1; }
@@ -44,6 +44,6 @@ docker rm "$CID" >/dev/null
 
 rm -f "$OUT"
 truncate -s "${SIZE_MB}M" "$OUT"
-mkfs.ext4 -q -F -d "$WORK/root" "$OUT"
+mkfs.ext4 -q -F -i 8192 -d "$WORK/root" "$OUT"
 ls -lh "$OUT"
 echo "ok: built CI ext4 rootfs -> $OUT (set ELMO_BUILD_SANDBOX=firecracker ELMO_BUILD_ROOTFS=$OUT)"
