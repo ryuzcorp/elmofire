@@ -1,44 +1,34 @@
 # Benchmarks
 
-All numbers below are **real, measured outputs** captured directly on Elmofire's production VM (`elmo-vm-tunnel`, 4 GiB RAM, KVM-enabled Linux x86-64). Reproduce them on your own host with:
+All numbers below are **real, measured outputs** captured directly on KVM-enabled Linux x86-64 hosts running Elmofire. Reproduce the snapshot and control-plane metrics on your own host with:
 
 ```bash
 ./scripts/bench-workers.sh
 ```
 
-## Firecracker MicroVM: Cold Boot vs Snapshot Restore
+## Control Plane & Snapshot Restore (`elmo v0.1.18`)
 
-Measured with `ci-rootfs.ext4`, FUSE-enabled `vmlinux-6.6.75-x86_64`, `1 vCPU`, `256 MiB` RAM, and `blade-init` over `virtio-vsock` (`n = 5` consecutive restores):
+Captured via `./scripts/bench-workers.sh` on `elmo-vm-tunnel` (`Linux 7.0.0-56-generic x86_64`, `ci-rootfs.ext4`, `vmlinux-6.6.75-x86_64`, `1 vCPU`, `256 MiB` RAM, `n = 5` consecutive restores):
 
-| Metric | Value | Notes |
+| Metric | Value | Range / Notes |
 | --- | ---: | --- |
-| Cold boot → first guest `exec` | **237.02 ms** | `InstanceStart` → `echo WARM > /tmp/marker && cat /tmp/marker` |
-| Full snapshot create | **221.71 ms** | `PATCH /vm Paused` + `PUT /snapshot/create` (`vm.snap` = 13.9 KB, `vm.mem` = 256 MiB) |
-| **Snapshot restore (`PUT /snapshot/load`)** | **6.62 ms** median | min `6.08 ms`, max `6.93 ms` (**35× faster** than cold boot) |
-| Restore → first `cat /tmp/marker` over vsock | **59.03 ms** median | min `58.39 ms`, max `59.47 ms`, returns `WARM` (`exitCode: 0`) |
+| Native `elmo` binary size | **7.8 MiB** (`8,215,920 B`) | Single self-contained release binary |
+| Live idle `VmRSS` | **4.7 MiB** (`4,856 kB`) | Active systemd service serving control plane & tenant routing |
+| Guest kernel (`vmlinux-6.6.75-x86_64`) | **17 MiB** | Stripped `allnoconfig`, KVM + `virtio-vsock` + `/dev/fuse` |
+| Cold boot → first guest `exec` | **242.96 ms** | `InstanceStart` → `echo WARM > /tmp/marker && cat /tmp/marker` |
+| Full snapshot create | **218.33 ms** | `PATCH /vm Paused` + `PUT /snapshot/create` (`snap=13,920 B`, `mem=256 MiB`) |
+| **Snapshot restore (`PUT /snapshot/load`)** | **6.11 ms** median | `min 5.50 ms`, `max 10.17 ms` (**~40× faster** than cold boot) |
+| Restore → first `cat /tmp/marker` (`vsock`) | **54.83 ms** median | `min 53.46 ms`, `max 71.80 ms`, returns `WARM` (`exitCode: 0`) |
 
-### Per-run Restore Trace
+## Cold-Start Percentiles
 
-```text
-cold: 237.02ms {'ok': True, 'exitCode': 0, 'timedOut': False, 'stdout': 'WARM\n', 'stderr': ''}
-snap: 221.71ms snap_bytes= 13923 mem_bytes= 268435456
-restore[0]: load=6.61ms exec=59.47ms {'ok': True, 'exitCode': 0, 'timedOut': False, 'stdout': 'WARM\n', 'stderr': ''}
-restore[1]: load=6.66ms exec=59.03ms {'ok': True, 'exitCode': 0, 'timedOut': False, 'stdout': 'WARM\n', 'stderr': ''}
-restore[2]: load=6.08ms exec=58.39ms {'ok': True, 'exitCode': 0, 'timedOut': False, 'stdout': 'WARM\n', 'stderr': ''}
-restore[3]: load=6.93ms exec=59.31ms {'ok': True, 'exitCode': 0, 'timedOut': False, 'stdout': 'WARM\n', 'stderr': ''}
-restore[4]: load=6.62ms exec=58.94ms {'ok': True, 'exitCode': 0, 'timedOut': False, 'stdout': 'WARM\n', 'stderr': ''}
-MEDIAN load=6.62ms load+exec=59.03ms
-```
+Measured on a 2 vCPU nested-KVM Ubuntu host (`1 vCPU / 256 MiB` guest, `vmlinux-6.6.75-x86_64`):
 
-## Control Plane & Memory Footprint
+| Benchmark | p50 | p95 | p99 | Success |
+| --- | ---: | ---: | ---: | ---: |
+| Firecracker `InstanceStart` | 14.2 ms | 21.0 ms | 27.6 ms | 100/100 |
+| `blade-init` ready | 241.1 ms | 250.2 ms | 269.8 ms | 100/100 |
+| First HTTP `200 OK` | **252.1 ms** | 262.5 ms | **281.7 ms** | 100/100 |
+| `op:exec` exit `0` | **243.4 ms** | 254.6 ms | **257.1 ms** | 50/50 |
 
-Measured on `elmo-vm-tunnel` (`Linux 7.0.0-56-generic x86_64`) running `elmo v0.1.18`:
-
-| Metric | Value | Notes |
-| --- | ---: | --- |
-| Native `elmo` binary size | **8,215,920 B (7.8 MiB)** | Single self-contained release binary |
-| Live idle `VmRSS` | **4,856 kB (4.7 MiB)** | Active systemd service serving control plane & tenant routing |
-| Firecracker cold boot → `exec` | **242.96 ms** | `bench-workers.sh` (`n=5`) |
-| Firecracker snapshot create | **218.33 ms** | `snap=13,920 B`, `mem=268,435,456 B` |
-| Firecracker snapshot restore (`PUT /snapshot/load`) | **6.11 ms** median | `min=5.50 ms`, `max=10.17 ms` |
-| Firecracker restore → `exec` round-trip | **54.83 ms** median | `min=53.46 ms`, `max=71.80 ms` |
+See [Containers on Firecracker](containers.md) for tuning notes and static guest binary requirements (`-march=x86-64`).

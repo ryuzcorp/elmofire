@@ -64,7 +64,7 @@ jobs:
           blood build blud.main -o bin/blud
 
       - name: Install Ilha build dependencies
-        run: npm --prefix "$RUNNER_TEMP/ilha-deps" install --no-save --silent esbuild@0.28.2 ilha@0.17.4 effect@4.2.2 three@0.174.0 coatx@0.1.0-beta.3 @stylexjs/stylex@0.19.2 @stylexjs/babel-plugin@0.19.2 @babel/core@7.28.6 @babel/preset-typescript@7.28.5 @babel/plugin-syntax-jsx@7.28.6
+        run: npm --prefix "$RUNNER_TEMP/ilha-deps" install --no-save --silent esbuild@0.28.2 ilha@0.17.4 effect@4.2.2 three@0.174.0 coatx@0.1.0-beta.3 @stylexjs/stylex@0.19.2 @stylexjs/babel-plugin@0.19.2 @babel/core@7.28.6 @babel/preset-typescript@7.28.5 @babel/plugin-syntax-jsx@7.28.6 @tanstack/highlight@1.2.18
 
       - name: Build Elmofire site
         env:

@@ -1,5 +1,5 @@
 title = "Elmofire"
-description = "Run Cloudflare Workers, Durable Objects, SQLite, R2, and Firecracker microVM sandboxes on your own servers. 6.1 ms snapshot restore, 4.7 MiB idle RAM, zero Docker, and stock void CLI."
+description = "Run Cloudflare Workers, Durable Objects, SQLite, R2, and Firecracker microVM sandboxes on your own servers. 6.1 ms snapshot restore, 4.7 MiB idle RSS, 7.8 MiB binary, zero Docker, and stock void CLI."
 url = "https://elmofire.com"
 out = "site"
 

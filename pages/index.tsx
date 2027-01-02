@@ -8,6 +8,7 @@ import { theme } from "coatx/themes.stylex";
 import { fonts } from "coatx/tokens.stylex";
 import { CliPreview } from "./_components/CliPreview.tsx";
 import { ContainerInspector } from "./_components/ContainerInspector.tsx";
+import { GlowTracker } from "./_components/GlowTracker.tsx";
 import { HeroShip3D } from "./_components/HeroShip3D.tsx";
 import { InstallBar } from "./_components/InstallBar.tsx";
 import { cxSx, sx } from "./_components/sx.ts";
@@ -17,7 +18,7 @@ import type { BludPageProps } from "./_components/types.ts";
 export const meta = {
   title: "Elmofire — Self-Hosted Cloudflare Workers & Firecracker MicroVMs",
   description:
-    "Run Cloudflare Workers, Durable Objects, SQLite, R2, and Firecracker microVM sandboxes on your own servers. 6.1 ms snapshot restore, 4.7 MiB idle RAM, zero Docker, and stock void CLI.",
+    "Run Cloudflare Workers, Durable Objects, SQLite, R2, and Firecracker microVM sandboxes on your own servers. 6.1 ms snapshot restore, 4.7 MiB idle RSS, 7.8 MiB binary, zero Docker, and stock void CLI.",
   layout: "full",
   footer: true,
   markdown: `# Elmofire
@@ -26,10 +27,11 @@ Run Cloudflare Workers, Durable Objects, SQLite, R2, and Firecracker microVM san
 
 ## Measured Production Numbers
 
-- Firecracker snapshot restore (\`PUT /snapshot/load\`): **6.1 ms median** (\`5.5–10.2 ms\`)
-- Firecracker restore → guest \`exec\`: **54.8 ms median**
-- Firecracker cold boot → guest \`exec\`: **243 ms p50** (\`257 ms p99\`)
-- Native control plane: **7.8 MiB binary**, **4.7 MiB idle RSS**
+- Firecracker snapshot restore (\`PUT /snapshot/load\`, \`n=5\`): **6.11 ms median** (\`5.50–10.17 ms\`)
+- Firecracker restore → first guest \`exec\` (\`n=5\`): **54.83 ms median** (\`53.46–71.80 ms\`)
+- Firecracker cold boot → \`op:exec\` exit 0 (\`n=50/50\`): **243.4 ms p50** (\`257.1 ms p99\`)
+- Firecracker cold boot → HTTP \`200 OK\` (\`n=100/100\`): **252.1 ms p50** (\`281.7 ms p99\`)
+- Native control plane (\`elmo v0.1.18\`): **7.8 MiB binary** (\`8,215,920 B\`), **4.7 MiB idle RSS** (\`4,856 kB\`)
 - Custom KVM + FUSE guest kernel: **17 MiB** (\`vmlinux-6.6.75-x86_64\`)
 
 ## Quick Start
@@ -164,11 +166,31 @@ const DEPLOY_MODES = [
   },
 ];
 
+// Scaled directly to the 243.4 ms op:exec p50 baseline
 const BENCH_BARS = [
-  { label: "Snapshot restore (PUT /snapshot/load)", val: "6.1 ms", pct: "4%", accent: true },
-  { label: "Restore → first guest exec (vsock)", val: "54.8 ms", pct: "23%", accent: true },
-  { label: "Cold Firecracker boot → guest exec", val: "243 ms", pct: "100%", accent: false },
+  { label: "Snapshot restore (PUT /snapshot/load, n=5)", val: "6.11 ms", pct: "2.5%", accent: true },
+  { label: "Restore → first guest exec (vsock, n=5)", val: "54.8 ms", pct: "22.5%", accent: true },
+  { label: "Cold boot → op:exec p50 (n=50/50)", val: "243.4 ms", pct: "100%", accent: false },
 ];
+
+const GLOW_PSEUDO = {
+  content: '""',
+  position: "absolute",
+  inset: -1,
+  padding: 1,
+  borderRadius: "inherit",
+  pointerEvents: "none",
+  opacity: "var(--glow-op, 0)",
+  backgroundImage:
+    "radial-gradient(240px circle at var(--mx, -500px) var(--my, -500px), rgba(3, 223, 250, 0.85), rgba(3, 223, 250, 0.16) 44%, transparent 74%)",
+  WebkitMask: "linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0)",
+  WebkitMaskComposite: "xor",
+  mask: "linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0)",
+  maskComposite: "exclude",
+  transitionProperty: "opacity",
+  transitionDuration: "180ms",
+  zIndex: 3,
+} as const;
 
 const styles = stylex.create({
   page: {
@@ -196,12 +218,16 @@ const styles = stylex.create({
     borderBottomStyle: "solid",
     borderBottomColor: ef.line,
   },
+  glowBox: {
+    position: "relative",
+    "::before": GLOW_PSEUDO,
+  },
   tick: {
     position: "absolute",
     width: 11,
     height: 11,
     pointerEvents: "none",
-    zIndex: 2,
+    zIndex: 5,
     "::before": {
       content: '""',
       position: "absolute",
@@ -227,47 +253,52 @@ const styles = stylex.create({
   tickBR: { bottom: -6, right: -6 },
   hero: {
     position: "relative",
-    minHeight: "clamp(35rem, 72vh, 46rem)",
+    minHeight: "clamp(37rem, 74vh, 47rem)",
     display: "flex",
     flexDirection: "column",
     justifyContent: "center",
     paddingBlock: {
-      default: "5.25rem",
-      "@media (max-width: 44rem)": "3rem",
+      default: "5.5rem",
+      "@media (max-width: 44rem)": "3.25rem",
     },
     paddingInline: {
-      default: "2.75rem",
+      default: "3rem",
       "@media (max-width: 44rem)": "1.25rem",
     },
     backgroundColor: "#06090f",
-    overflow: "hidden",
   },
   heroContent: {
     position: "relative",
     zIndex: 1,
-    maxWidth: "40rem",
+    maxWidth: "41rem",
   },
   heroPill: {
     display: "inline-flex",
     alignItems: "center",
-    gap: "0.55rem",
-    paddingBlock: "0.34rem",
-    paddingInline: "0.85rem",
+    gap: "0.65rem",
+    paddingBlock: "0.42rem",
+    paddingInline: "0.95rem",
+    borderWidth: 1,
+    borderStyle: "solid",
     borderColor: "rgba(255, 255, 255, 0.14)",
-    backgroundColor: "rgba(11, 13, 18, 0.78)",
+    borderRadius: 9999,
+    backgroundColor: "rgba(11, 13, 18, 0.8)",
     backdropFilter: "blur(8px)",
     WebkitBackdropFilter: "blur(8px)",
     fontFamily: fonts.mono,
-    fontSize: "0.72rem",
-    letterSpacing: "0.08em",
+    fontSize: "0.71rem",
+    fontWeight: 500,
+    letterSpacing: "0.09em",
     textTransform: "uppercase",
+    whiteSpace: "nowrap",
     color: ef.fgBody,
-    marginBottom: "1.75rem",
+    marginBottom: "1.9rem",
   },
   spark: {
     display: "inline-block",
     width: 6,
     height: 6,
+    marginInline: 2,
     backgroundColor: ef.cyan,
     transform: "rotate(45deg)",
     boxShadow: "0 0 10px rgba(3, 223, 250, 0.75)",
@@ -275,8 +306,8 @@ const styles = stylex.create({
   },
   h1: {
     marginTop: 0,
-    marginBottom: "1.4rem",
-    fontSize: "clamp(2.55rem, 5.2vw, 4.15rem)",
+    marginBottom: "1.45rem",
+    fontSize: "clamp(2.55rem, 5.2vw, 4.2rem)",
     fontWeight: 600,
     lineHeight: 1.02,
     letterSpacing: "-0.048em",
@@ -287,11 +318,11 @@ const styles = stylex.create({
   },
   heroLead: {
     marginTop: 0,
-    marginBottom: "2.1rem",
+    marginBottom: "2.25rem",
     maxWidth: "37.5rem",
     fontSize: "1.08rem",
     lineHeight: 1.65,
-    color: "#c3c9d6",
+    color: "#c5cbd8",
   },
   strongText: {
     color: ef.fg,
@@ -301,25 +332,33 @@ const styles = stylex.create({
     display: "inline-flex",
     verticalAlign: "baseline",
     color: ef.fg,
-    backgroundColor: "rgba(21, 25, 35, 0.88)",
+    backgroundColor: "rgba(21, 25, 35, 0.92)",
     borderColor: ef.lineStrong,
     height: "auto",
-    paddingBlock: "0.1rem",
-    paddingInline: "0.38rem",
+    marginInline: "0.1rem",
+    paddingBlock: "0.12rem",
+    paddingInline: "0.44rem",
     fontSize: "0.86em",
   },
   ctaRow: {
     display: "flex",
     flexWrap: "wrap",
     alignItems: "center",
-    gap: "0.75rem",
-    marginBottom: "2.35rem",
+    gap: "0.85rem",
+    marginBottom: "2.25rem",
   },
   ctaRowCenter: {
     justifyContent: "center",
     marginBottom: 0,
   },
   btnPrimary: {
+    height: "2.75rem",
+    paddingBlock: "0.65rem",
+    paddingInline: "1.45rem",
+    gap: "0.55rem",
+    borderRadius: 6,
+    fontSize: "0.9rem",
+    fontWeight: 550,
     backgroundColor: {
       default: ef.fg,
       ":hover": ef.cyan,
@@ -332,12 +371,17 @@ const styles = stylex.create({
       default: "#06070a",
       ":hover": "#041016",
     },
-    fontWeight: 550,
-    paddingInline: "1.3rem",
     textDecoration: "none",
   },
   btnGhost: {
-    backgroundColor: "rgba(11, 13, 18, 0.84)",
+    height: "2.75rem",
+    paddingBlock: "0.65rem",
+    paddingInline: "1.45rem",
+    gap: "0.55rem",
+    borderRadius: 6,
+    fontSize: "0.9rem",
+    fontWeight: 500,
+    backgroundColor: "rgba(11, 14, 21, 0.84)",
     backdropFilter: "blur(8px)",
     WebkitBackdropFilter: "blur(8px)",
     borderColor: {
@@ -348,11 +392,29 @@ const styles = stylex.create({
       default: ef.fg,
       ":hover": ef.cyan,
     },
-    paddingInline: "1.3rem",
+    textDecoration: "none",
+  },
+  btnSecondary: {
+    height: "2.5rem",
+    paddingBlock: "0.55rem",
+    paddingInline: "1.2rem",
+    gap: "0.45rem",
+    borderRadius: 6,
+    fontSize: "0.86rem",
+    fontWeight: 500,
+    backgroundColor: "rgba(11, 14, 21, 0.84)",
+    borderColor: {
+      default: ef.lineStrong,
+      ":hover": ef.cyanBorder,
+    },
+    color: {
+      default: ef.fg,
+      ":hover": ef.cyan,
+    },
     textDecoration: "none",
   },
   heroInstall: {
-    maxWidth: "39rem",
+    maxWidth: "40rem",
   },
   metrics: {
     display: "grid",
@@ -362,8 +424,9 @@ const styles = stylex.create({
     },
   },
   metric: {
-    paddingBlock: "1.5rem",
-    paddingInline: "1.75rem",
+    position: "relative",
+    paddingBlock: "1.65rem",
+    paddingInline: "1.85rem",
     borderRightWidth: 1,
     borderRightStyle: "solid",
     borderRightColor: ef.line,
@@ -373,43 +436,55 @@ const styles = stylex.create({
     },
     borderBottomStyle: "solid",
     borderBottomColor: ef.line,
+    "::before": GLOW_PSEUDO,
+  },
+  metricEvenMobile: {
+    borderRightWidth: {
+      default: 1,
+      "@media (max-width: 64rem)": 0,
+    },
+  },
+  metricBottomRow: {
+    borderBottomWidth: 0,
   },
   metricLast: {
     borderRightWidth: 0,
+    borderBottomWidth: 0,
   },
   metricVal: {
     fontFamily: fonts.mono,
-    fontSize: "1.1rem",
+    fontSize: "1.12rem",
     fontWeight: 600,
     color: ef.fg,
-    marginBottom: "0.22rem",
+    marginBottom: "0.28rem",
     letterSpacing: "-0.02em",
   },
   metricLbl: {
     fontSize: "0.8rem",
+    lineHeight: 1.45,
     color: ef.fgMuted,
   },
   sectionPad: {
     paddingBlock: {
-      default: "5rem",
-      "@media (max-width: 44rem)": "3rem",
+      default: "5.25rem",
+      "@media (max-width: 44rem)": "3.25rem",
     },
     paddingInline: {
-      default: "2.75rem",
+      default: "3rem",
       "@media (max-width: 44rem)": "1.25rem",
     },
   },
   sectionTight: {
     paddingTop: {
-      default: "3.75rem",
-      "@media (max-width: 44rem)": "2.5rem",
+      default: "4rem",
+      "@media (max-width: 44rem)": "2.75rem",
     },
     paddingBottom: {
-      default: "2.5rem",
-      "@media (max-width: 44rem)": "1.75rem",
+      default: "2.75rem",
+      "@media (max-width: 44rem)": "1.9rem",
     },
     paddingInline: {
-      default: "2.75rem",
+      default: "3rem",
       "@media (max-width: 44rem)": "1.25rem",
     },
   },
@@ -428,7 +503,7 @@ const styles = stylex.create({
   },
   h2: {
     marginTop: 0,
-    marginBottom: "1rem",
+    marginBottom: "1.05rem",
     fontSize: "clamp(1.85rem, 3.2vw, 2.75rem)",
     fontWeight: 600,
     lineHeight: 1.07,
@@ -439,25 +514,27 @@ const styles = stylex.create({
     margin: 0,
     maxWidth: "42rem",
     fontSize: "1.03rem",
-    lineHeight: 1.65,
+    lineHeight: 1.66,
     color: ef.fgBody,
   },
   headCenter: {
     textAlign: "center",
     maxWidth: "44rem",
     marginInline: "auto",
-    marginBottom: "2.5rem",
+    marginBottom: "2.75rem",
   },
   leadCenter: {
     marginInline: "auto",
   },
   showcaseFrame: {
-    maxWidth: "54rem",
+    position: "relative",
+    maxWidth: "56rem",
     marginInline: "auto",
     padding: 1,
-    borderRadius: 7,
+    borderRadius: 8,
     backgroundImage:
       "linear-gradient(135deg, rgba(3, 223, 250, 0.34), rgba(27, 30, 39, 0.92) 45%, rgba(3, 223, 250, 0.16))",
+    "::before": GLOW_PSEUDO,
   },
   miniStrip: {
     display: "grid",
@@ -465,25 +542,25 @@ const styles = stylex.create({
       default: "repeat(3, minmax(0, 1fr))",
       "@media (max-width: 64rem)": "1fr",
     },
-    gap: "1.5rem",
-    marginTop: "2.5rem",
-    paddingTop: "2rem",
+    gap: "1.75rem",
+    marginTop: "2.75rem",
+    paddingTop: "2.25rem",
     borderTopWidth: 1,
     borderTopStyle: "solid",
     borderTopColor: ef.line,
   },
   miniTitle: {
     display: "block",
-    fontSize: "0.9rem",
+    fontSize: "0.92rem",
     fontWeight: 600,
     color: ef.fg,
-    marginBottom: "0.3rem",
+    marginBottom: "0.35rem",
     letterSpacing: "-0.015em",
   },
   miniDesc: {
     display: "block",
-    fontSize: "0.84rem",
-    lineHeight: 1.55,
+    fontSize: "0.85rem",
+    lineHeight: 1.58,
     color: ef.fgMuted,
   },
   headRow: {
@@ -496,20 +573,25 @@ const styles = stylex.create({
   split: {
     display: "grid",
     gridTemplateColumns: {
-      default: "minmax(0, 1.12fr) minmax(0, 0.88fr)",
+      default: "minmax(0, 1.15fr) minmax(0, 0.85fr)",
       "@media (max-width: 64rem)": "1fr",
     },
-    gap: "2rem",
-    marginTop: "2.5rem",
-    alignItems: "start",
+    gap: "1.75rem",
+    marginTop: "2.65rem",
+    alignItems: "stretch",
   },
   schematic: {
+    position: "relative",
+    display: "flex",
+    flexDirection: "column",
+    justifyContent: "space-between",
     borderWidth: 1,
     borderStyle: "solid",
     borderColor: ef.lineStrong,
-    borderRadius: 6,
-    backgroundColor: ef.surface,
-    padding: "1.6rem",
+    borderRadius: 8,
+    backgroundColor: "#0c0f16",
+    padding: "1.75rem",
+    "::before": GLOW_PSEUDO,
   },
   schTitle: {
     fontFamily: fonts.mono,
@@ -518,19 +600,19 @@ const styles = stylex.create({
     textTransform: "uppercase",
     color: ef.fgMuted,
     marginTop: 0,
-    marginBottom: "1.2rem",
+    marginBottom: "1.35rem",
   },
   benchList: {
     display: "grid",
-    gap: "1.15rem",
+    gap: "1.25rem",
   },
   benchMeta: {
     display: "flex",
     justifyContent: "space-between",
     alignItems: "baseline",
     gap: "1rem",
-    fontSize: "0.8rem",
-    marginBottom: "0.42rem",
+    fontSize: "0.81rem",
+    marginBottom: "0.48rem",
     color: ef.fgBody,
   },
   benchVal: {
@@ -541,32 +623,35 @@ const styles = stylex.create({
     whiteSpace: "nowrap",
   },
   benchTrack: {
-    height: 8,
-    backgroundColor: ef.surface2,
+    height: 7,
+    backgroundColor: "#141925",
     borderWidth: 1,
     borderStyle: "solid",
     borderColor: ef.line,
+    borderRadius: 999,
   },
   benchFillMuted: {
-    backgroundColor: "#3d4558",
-    minWidth: 10,
+    backgroundColor: "#434c5e",
+    minWidth: 6,
+    borderRadius: 999,
   },
   benchFillAccent: {
     backgroundImage: "linear-gradient(90deg, #06b6d4, #03dffa)",
     boxShadow: "0 0 12px rgba(3, 223, 250, 0.45)",
-    minWidth: 10,
+    minWidth: 6,
+    borderRadius: 999,
   },
   specList: {
     listStyle: "none",
-    marginTop: "1.4rem",
+    marginTop: "1.6rem",
     marginBottom: 0,
-    paddingTop: "1.1rem",
+    paddingTop: "1.25rem",
     paddingInline: 0,
     borderTopWidth: 1,
     borderTopStyle: "solid",
     borderTopColor: ef.line,
     display: "grid",
-    gap: "0.52rem",
+    gap: "0.62rem",
     fontFamily: fonts.mono,
     fontSize: "0.76rem",
     color: ef.fgBody,
@@ -609,12 +694,14 @@ const styles = stylex.create({
   },
   cell: {
     position: "relative",
+    display: "flex",
+    flexDirection: "column",
     paddingBlock: {
-      default: "2rem",
-      "@media (max-width: 44rem)": "1.5rem",
+      default: "2.15rem",
+      "@media (max-width: 44rem)": "1.55rem",
     },
     paddingInline: {
-      default: "2.25rem",
+      default: "2.35rem",
       "@media (max-width: 44rem)": "1.25rem",
     },
     borderRightWidth: {
@@ -633,9 +720,9 @@ const styles = stylex.create({
     transitionProperty: "background-color",
     transitionDuration: "140ms",
     transitionTimingFunction: "ease",
+    "::before": GLOW_PSEUDO,
   },
   cellLink: {
-    display: "block",
     color: "inherit",
     textDecoration: "none",
   },
@@ -649,25 +736,30 @@ const styles = stylex.create({
   },
   cellTitle: {
     marginTop: 0,
-    marginBottom: "0.55rem",
-    fontSize: "1.08rem",
+    marginBottom: "0.6rem",
+    fontSize: "1.1rem",
     fontWeight: 600,
     letterSpacing: "-0.02em",
     color: ef.fg,
   },
   cellDesc: {
     margin: 0,
-    fontSize: "0.9rem",
-    lineHeight: 1.6,
+    fontSize: "0.91rem",
+    lineHeight: 1.62,
     color: ef.fgBody,
   },
+  cellTagRow: {
+    marginTop: "auto",
+    paddingTop: "1.2rem",
+  },
   cellTag: {
-    marginTop: "1rem",
     fontFamily: fonts.mono,
     fontSize: "0.7rem",
     color: ef.fgMuted,
-    borderColor: ef.line,
+    borderColor: ef.lineStrong,
     borderRadius: 4,
+    paddingBlock: "0.2rem",
+    paddingInline: "0.55rem",
   },
   struck: {
     color: ef.red,
@@ -686,11 +778,11 @@ const styles = stylex.create({
   },
   bridgeCol: {
     paddingBlock: {
-      default: "2.25rem",
-      "@media (max-width: 44rem)": "1.75rem",
+      default: "2.5rem",
+      "@media (max-width: 44rem)": "1.85rem",
     },
     paddingInline: {
-      default: "2.75rem",
+      default: "3rem",
       "@media (max-width: 44rem)": "1.25rem",
     },
     borderRightWidth: {
@@ -711,7 +803,7 @@ const styles = stylex.create({
   },
   bridgeTitle: {
     marginTop: 0,
-    marginBottom: "1.1rem",
+    marginBottom: "1.2rem",
     fontFamily: fonts.mono,
     fontSize: "0.76rem",
     letterSpacing: "0.1em",
@@ -723,31 +815,30 @@ const styles = stylex.create({
     margin: 0,
     padding: 0,
     display: "grid",
-    gap: "0.55rem",
+    gap: "0.6rem",
   },
   docLink: {
+    position: "relative",
     display: "flex",
     justifyContent: "space-between",
     alignItems: "baseline",
     gap: "1rem",
-    paddingBlock: "0.62rem",
-    paddingInline: "0.85rem",
+    paddingBlock: "0.68rem",
+    paddingInline: "0.95rem",
     borderWidth: 1,
     borderStyle: "solid",
-    borderColor: {
-      default: ef.line,
-      ":hover": ef.cyanBorder,
-    },
-    borderRadius: 4,
-    backgroundColor: ef.surface,
+    borderColor: ef.line,
+    borderRadius: 6,
+    backgroundColor: "#0c0f16",
     color: {
       default: ef.fg,
       ":hover": ef.cyan,
     },
     fontSize: "0.88rem",
     textDecoration: "none",
-    transitionProperty: "border-color, color",
+    transitionProperty: "color",
     transitionDuration: "130ms",
+    "::before": GLOW_PSEUDO,
   },
   docGroup: {
     fontFamily: fonts.mono,
@@ -758,40 +849,39 @@ const styles = stylex.create({
   pkgChips: {
     display: "flex",
     flexWrap: "wrap",
-    gap: "0.5rem",
+    gap: "0.55rem",
   },
   pkgChip: {
+    position: "relative",
     fontFamily: fonts.mono,
     fontSize: "0.78rem",
     color: {
       default: ef.fgBody,
       ":hover": ef.cyan,
     },
-    backgroundColor: ef.surface,
-    borderColor: {
-      default: ef.line,
-      ":hover": ef.cyanBorder,
-    },
-    borderRadius: 4,
-    paddingBlock: "0.35rem",
-    paddingInline: "0.68rem",
+    backgroundColor: "#0c0f16",
+    borderColor: ef.line,
+    borderRadius: 5,
+    paddingBlock: "0.38rem",
+    paddingInline: "0.72rem",
     textDecoration: "none",
+    "::before": GLOW_PSEUDO,
   },
   finalCta: {
     textAlign: "center",
-    paddingBlock: "5.25rem",
+    paddingBlock: "5.5rem",
     paddingInline: "2rem",
     backgroundImage: "radial-gradient(520px 260px at 50% 45%, rgba(3, 223, 250, 0.08), transparent 72%)",
   },
   finalLogo: {
     width: "4rem",
     height: "auto",
-    marginBottom: "1.35rem",
+    marginBottom: "1.4rem",
     filter: "drop-shadow(0 0 18px rgba(3, 223, 250, 0.25))",
   },
   finalHeading: {
     marginTop: 0,
-    marginBottom: "0.85rem",
+    marginBottom: "0.9rem",
     fontSize: "clamp(1.8rem, 3.2vw, 2.55rem)",
     fontWeight: 600,
     letterSpacing: "-0.04em",
@@ -800,11 +890,11 @@ const styles = stylex.create({
   finalCopy: {
     marginTop: 0,
     marginInline: "auto",
-    marginBottom: "2rem",
-    maxWidth: "34rem",
+    marginBottom: "2.15rem",
+    maxWidth: "35rem",
     color: ef.fgBody,
     fontSize: "0.98rem",
-    lineHeight: 1.6,
+    lineHeight: 1.62,
   },
 });
 
@@ -825,15 +915,16 @@ export default function Home(props: BludPageProps) {
 
   return (
     <div {...cxSx(theme("dark"), elmofireColors, elmofireFonts, elmofireRadii, styles.page)}>
+      <GlowTracker />
       <div {...sx(styles.rail)}>
         {/* HERO — Full-bleed interactive 3D ship + fluid ocean */}
         <section {...sx(styles.band, styles.hero)}>
           <Ticks />
           <HeroShip3D posterSrc={`${props.root}media/ship-poster.webp`} />
           <div {...sx(styles.heroContent)}>
-            <div {...cxSx(badge({ variant: "outline" }), styles.heroPill)}>
+            <div {...sx(styles.heroPill)}>
               <span {...sx(styles.spark)} aria-hidden="true" />
-              <span>Open-Source · Apache-2.0 · v{props.version || "0.1"}</span>
+              <span>Open-Source · Apache-2.0</span>
             </div>
             <h1 {...sx(styles.h1)}>
               Workers and microVMs.
@@ -868,21 +959,21 @@ export default function Home(props: BludPageProps) {
 
         {/* MEASURED PRODUCTION METRICS BAR */}
         <section {...sx(styles.band, styles.metrics)} aria-label="Measured production benchmarks">
-          <div {...sx(styles.metric)}>
+          <div data-ef-glow="" {...sx(styles.metric)}>
             <div {...sx(styles.metricVal, styles.cyan)}>6.1 ms</div>
-            <div {...sx(styles.metricLbl)}>Firecracker snapshot restore (median)</div>
+            <div {...sx(styles.metricLbl)}>Snapshot restore median (n=5)</div>
           </div>
-          <div {...sx(styles.metric)}>
-            <div {...sx(styles.metricVal)}>243 ms</div>
-            <div {...sx(styles.metricLbl)}>Cold microVM boot to guest exec (p50)</div>
+          <div data-ef-glow="" {...sx(styles.metric, styles.metricEvenMobile)}>
+            <div {...sx(styles.metricVal)}>243.4 ms</div>
+            <div {...sx(styles.metricLbl)}>Cold op:exec p50 (p99 257.1 ms)</div>
           </div>
-          <div {...sx(styles.metric)}>
+          <div data-ef-glow="" {...sx(styles.metric, styles.metricBottomRow)}>
             <div {...sx(styles.metricVal)}>4.7 MiB</div>
-            <div {...sx(styles.metricLbl)}>Live control-plane RSS (7.8 MiB binary)</div>
+            <div {...sx(styles.metricLbl)}>Idle RSS · 7.8 MiB binary</div>
           </div>
-          <div {...sx(styles.metric, styles.metricLast)}>
+          <div data-ef-glow="" {...sx(styles.metric, styles.metricLast)}>
             <div {...sx(styles.metricVal)}>Zero Docker</div>
-            <div {...sx(styles.metricLbl)}>17 MiB KVM + /dev/fuse kernel, vsock</div>
+            <div {...sx(styles.metricLbl)}>17 MiB KVM + /dev/fuse kernel</div>
           </div>
         </section>
 
@@ -899,7 +990,7 @@ export default function Home(props: BludPageProps) {
               Point the stock <kbd {...cxSx(kbd(), styles.inlineCode)}>void</kbd> CLI at your instance to ship Workers, manage encrypted secrets, run Firecracker CI builds, and spin up agent sandboxes.
             </p>
           </div>
-          <div {...sx(styles.showcaseFrame)}>
+          <div data-ef-glow="" {...sx(styles.showcaseFrame)}>
             <CliPreview />
           </div>
           <div {...sx(styles.miniStrip)}>
@@ -946,7 +1037,7 @@ export default function Home(props: BludPageProps) {
             </div>
             <div>
               <a
-                {...cxSx(button({ variant: "outline", size: "default" }), styles.btnGhost)}
+                {...cxSx(button({ variant: "outline", size: "default" }), styles.btnSecondary)}
                 href={sandboxesHref}
               >
                 Sandbox API docs →
@@ -956,31 +1047,37 @@ export default function Home(props: BludPageProps) {
 
           <div {...sx(styles.split)}>
             <ContainerInspector />
-            <div {...sx(styles.schematic)}>
-              <p {...sx(styles.schTitle)}>Measured on Production KVM (n=5)</p>
-              <div {...sx(styles.benchList)}>
-                {BENCH_BARS.map((b) => (
-                  <div key={b.label}>
-                    <div {...sx(styles.benchMeta)}>
-                      <span>{b.label}</span>
-                      <strong {...sx(styles.benchVal, b.accent && styles.cyan)}>{b.val}</strong>
+            <div data-ef-glow="" {...sx(styles.schematic)}>
+              <div>
+                <p {...sx(styles.schTitle)}>Measured on Production KVM</p>
+                <div {...sx(styles.benchList)}>
+                  {BENCH_BARS.map((b) => (
+                    <div key={b.label}>
+                      <div {...sx(styles.benchMeta)}>
+                        <span>{b.label}</span>
+                        <strong {...sx(styles.benchVal, b.accent && styles.cyan)}>{b.val}</strong>
+                      </div>
+                      <div {...cxSx(progressTrack(), styles.benchTrack)}>
+                        <div
+                          {...cxSx(
+                            progressIndicator(),
+                            b.accent ? styles.benchFillAccent : styles.benchFillMuted,
+                          )}
+                          style={`width:${b.pct}`}
+                        />
+                      </div>
                     </div>
-                    <div {...cxSx(progressTrack(), styles.benchTrack)}>
-                      <div
-                        {...cxSx(
-                          progressIndicator(),
-                          b.accent ? styles.benchFillAccent : styles.benchFillMuted,
-                        )}
-                        style={`width:${b.pct}`}
-                      />
-                    </div>
-                  </div>
-                ))}
+                  ))}
+                </div>
               </div>
               <ul {...sx(styles.specList)}>
                 <li {...sx(styles.specRow)}>
-                  <span {...sx(styles.specKey)}>Hypervisor</span>
-                  <span {...sx(styles.cyan)}>Firecracker KVM</span>
+                  <span {...sx(styles.specKey)}>HTTP 200 cold start</span>
+                  <span>252.1 ms p50 · 281.7 ms p99</span>
+                </li>
+                <li {...sx(styles.specRow)}>
+                  <span {...sx(styles.specKey)}>Snapshot create</span>
+                  <span>218.3 ms (13.6 KiB state)</span>
                 </li>
                 <li {...sx(styles.specRow)}>
                   <span {...sx(styles.specKey)}>Host transport</span>
@@ -989,10 +1086,6 @@ export default function Home(props: BludPageProps) {
                 <li {...sx(styles.specRow)}>
                   <span {...sx(styles.specKey)}>Guest kernel</span>
                   <span>17 MiB vmlinux + /dev/fuse</span>
-                </li>
-                <li {...sx(styles.specRow)}>
-                  <span {...sx(styles.specKey)}>Filesystem</span>
-                  <span>RO rootfs + 256 MiB ext4 scratch</span>
                 </li>
                 <li {...sx(styles.specRow)}>
                   <span {...sx(styles.specKey)}>Reproduce</span>
@@ -1020,10 +1113,12 @@ export default function Home(props: BludPageProps) {
           </div>
           <div {...sx(styles.grid3)}>
             {WORKER_APIS.map((item) => (
-              <article key={item.title} {...sx(styles.cell)}>
+              <article key={item.title} data-ef-glow="" {...sx(styles.cell)}>
                 <h3 {...sx(styles.cellTitle)}>{item.title}</h3>
                 <p {...sx(styles.cellDesc)}>{item.desc}</p>
-                <span {...cxSx(badge({ variant: "outline" }), styles.cellTag)}>{item.tag}</span>
+                <div {...sx(styles.cellTagRow)}>
+                  <span {...cxSx(badge({ variant: "outline" }), styles.cellTag)}>{item.tag}</span>
+                </div>
               </article>
             ))}
           </div>
@@ -1043,6 +1138,7 @@ export default function Home(props: BludPageProps) {
             {PROVEN_APPS.map((item) => (
               <a
                 key={item.title}
+                data-ef-glow=""
                 {...sx(styles.cell, styles.cellLink)}
                 href={item.href.startsWith("http") ? item.href : `${props.root}${item.href}`}
                 rel={item.href.startsWith("http") ? "noopener" : undefined}
@@ -1050,7 +1146,9 @@ export default function Home(props: BludPageProps) {
                 <span {...sx(styles.cellBadge)}>{item.badge}</span>
                 <h3 {...sx(styles.cellTitle)}>{item.title} →</h3>
                 <p {...sx(styles.cellDesc)}>{item.desc}</p>
-                <span {...cxSx(badge({ variant: "outline" }), styles.cellTag)}>{item.tag}</span>
+                <div {...sx(styles.cellTagRow)}>
+                  <span {...cxSx(badge({ variant: "outline" }), styles.cellTag)}>{item.tag}</span>
+                </div>
               </a>
             ))}
           </div>
@@ -1071,13 +1169,15 @@ export default function Home(props: BludPageProps) {
           </div>
           <div {...sx(styles.grid2)}>
             {SECURITY_ITEMS.map((item) => (
-              <article key={item.title} {...sx(styles.cell)}>
+              <article key={item.title} data-ef-glow="" {...sx(styles.cell)}>
                 <h3 {...sx(styles.cellTitle)}>
                   {item.title}
                   {item.struck ? <span {...sx(styles.struck)}>{item.struck}</span> : null}
                 </h3>
                 <p {...sx(styles.cellDesc)}>{item.desc}</p>
-                <span {...cxSx(badge({ variant: "outline" }), styles.cellTag)}>{item.tag}</span>
+                <div {...sx(styles.cellTagRow)}>
+                  <span {...cxSx(badge({ variant: "outline" }), styles.cellTag)}>{item.tag}</span>
+                </div>
               </article>
             ))}
           </div>
@@ -1095,11 +1195,13 @@ export default function Home(props: BludPageProps) {
           </div>
           <div {...sx(styles.grid3)}>
             {DEPLOY_MODES.map((item) => (
-              <article key={item.title} {...sx(styles.cell)}>
+              <article key={item.title} data-ef-glow="" {...sx(styles.cell)}>
                 <span {...sx(styles.cellBadge)}>{item.label}</span>
                 <h3 {...sx(styles.cellTitle)}>{item.title}</h3>
                 <p {...sx(styles.cellDesc)}>{item.desc}</p>
-                <span {...cxSx(badge({ variant: "outline" }), styles.cellTag)}>{item.tag}</span>
+                <div {...sx(styles.cellTagRow)}>
+                  <span {...cxSx(badge({ variant: "outline" }), styles.cellTag)}>{item.tag}</span>
+                </div>
               </article>
             ))}
           </div>
@@ -1114,7 +1216,7 @@ export default function Home(props: BludPageProps) {
               <ul {...sx(styles.docList)}>
                 {props.guides.map((g) => (
                   <li key={g.href}>
-                    <a href={g.href} {...sx(styles.docLink)}>
+                    <a data-ef-glow="" href={g.href} {...sx(styles.docLink)}>
                       <span>{g.title}</span>
                       <small {...sx(styles.docGroup)}>{g.group} →</small>
                     </a>
@@ -1128,6 +1230,7 @@ export default function Home(props: BludPageProps) {
                 {props.namespaces.map((ns) => (
                   <a
                     key={ns.name}
+                    data-ef-glow=""
                     {...cxSx(badge({ variant: "outline" }), styles.pkgChip)}
                     href={ns.href}
                   >
