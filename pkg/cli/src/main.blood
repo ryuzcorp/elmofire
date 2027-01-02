@@ -608,8 +608,25 @@ priv fn run_builds_cli(args: [str], api_url: str) needs { std.sys.Env, std.sys.F
             try { let _ = std.sys.Process.run(nap)? } catch { _ => break }
             polls += 1
         }
+    } else if sub == "cancel" && args.len() >= 4 {
+        let proj = args[2].clone()
+        let bid = args[3].clone()
+        let cmd = std.sys.argv_command(["curl", "-sfS", "-K", cfg_path.clone(), "-X", "POST", "--", "${base}/projects/${proj}/builds/${bid}/cancel"])
+        cmd.stdout = .Capture
+        cmd.stderr = .Capture
+        cmd.timeout_ns = 15_000_000_000
+        try {
+            let out = std.sys.Process.run(cmd)?
+            if out.status == (.Code { code: 0 }) {
+                std.sys.Stdio.write_out("${out.stdout}\n")?
+            } else {
+                std.sys.Stdio.eprintln("elmo builds cancel: request failed")
+            }
+        } catch {
+            _ => std.sys.Stdio.eprintln("elmo builds cancel: request failed"),
+        }
     } else {
-        std.sys.Stdio.eprintln("usage: elmo builds <list <project> | drain <project> | logs <project> <build-id> [--follow]>")
+        std.sys.Stdio.eprintln("usage: elmo builds <list <project> | drain <project> | cancel <project> <build-id> | logs <project> <build-id> [--follow]>")
     }
 }
 
@@ -1121,6 +1138,8 @@ pub fn main() needs { bxum.server.Peers, std.sys.Clock } fails { bxum.server.Ser
             rootfsPath: (std.sys.Env.var("ELMO_BUILD_ROOTFS") ?? "").trim(),
             memMib: std.num.max(256, container_mem_mib),
             vcpus: container_vcpus,
+            globalMaxContainers: max_containers_global,
+            githubToken: (std.sys.Env.var("ELMO_GITHUB_TOKEN") ?? "").trim(),
         }
         provide { elmo.db.PersistSqlite(db_path), elmo.db.ProjectDbSqlite(data_dir), elmo.artifacts.FsBlobStore(artifacts_dir), AutoBuildTrigger(port, build_internal_secret.clone()) } {
             std.sys.Stdio.write_out("Elmofire v${elmo.core.PLATFORM_VERSION} listening on http://127.0.0.1:$port (VOID_API_URL=${platform.api_url})\n")?

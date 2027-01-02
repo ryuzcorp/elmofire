@@ -128,6 +128,71 @@ pub struct BuildSandboxConfig {
     pub rootfsPath: str = "",
     pub memMib: u64 = 512,
     pub vcpus: u64 = 1,
+    pub globalMaxContainers: u64 = 16,
+    pub githubToken: str = "",
+}
+
+/// Counts currently running `firecracker` processes on the host via `/proc`.
+pub fn count_active_firecracker_vms() -> u64 needs { std.sys.Fs } {
+    let count: u64 = 0
+    if (try std.sys.Fs.list("/proc")) is .Ok(entries) {
+        for ent in entries {
+            if ent.name.is_empty() || ent.name.byte(0) < '0' || ent.name.byte(0) > '9' { continue }
+            let comm = ((try std.sys.Fs.read_text("/proc/${ent.name}/comm")).ok() ?? "").trim()
+            if comm == "firecracker" {
+                count += 1
+            }
+        }
+    }
+    count
+}
+
+priv fn compute_build_cid(build_id: str, now_ms: u64) -> u64 {
+    let h: u64 = now_ms
+    let i: u64 = 0
+    while i < build_id.len() {
+        h = (h * 33 + build_id.byte(i).to_u64()) % 1000003
+        i += 1
+    }
+    200 + (h % 700)
+}
+
+/// Best-effort GitHub commit status report (`pending`, `success`, `failure`, `error`).
+/// Uses a `0600` temp curl config so `ELMO_GITHUB_TOKEN` never appears on argv or logs.
+priv fn post_github_status(
+    gh_token: str,
+    repo: str,
+    sha: str,
+    state: str,
+    description: str,
+) needs { std.sys.Fs, std.sys.Process } {
+    if gh_token.is_empty() || !is_safe_repo_name(repo.clone()) || sha.len() < 7 {
+        return
+    }
+    let cfg_path = "/tmp/elmo-gh-status-${sha[0..7].clone()}.cfg"
+    let escaped = curl_cfg_escape(gh_token)
+    let pre = std.sys.argv_command(["sh", "-c", "umask 077 && : > \"$1\" && chmod 600 \"$1\"", "_", cfg_path.clone()])
+    pre.stdout = .Capture
+    pre.stderr = .Capture
+    pre.timeout_ns = 2_000_000_000
+    try { let _ = std.sys.Process.run(pre)? } catch { _ => return }
+    if (try std.sys.Fs.write(cfg_path.clone(), std.bytes.of_str("header = \"Authorization: Bearer ${escaped}\"\n"))) is .Err(_) {
+        return
+    }
+    defer { let _ = try std.sys.Fs.remove(cfg_path.clone()) }
+    let desc_clipped = if description.len() > 140 { description[0..140].clone() } else { description }
+    let body = "{\"state\":${std.json.encode<str>(state)},\"context\":\"elmofire/ci\",\"description\":${std.json.encode<str>(desc_clipped)}}"
+    let url = "https://api.github.com/repos/${repo}/statuses/${sha}"
+    let cmd = std.sys.argv_command([
+        "curl", "-fsS", "-m", "5", "-X", "POST", "-K", cfg_path.clone(),
+        "-H", "Accept: application/vnd.github+json",
+        "-H", "Content-Type: application/json",
+        "-d", body, "--", url,
+    ])
+    cmd.stdout = .Capture
+    cmd.stderr = .Capture
+    cmd.timeout_ns = 7_000_000_000
+    try { let _ = std.sys.Process.run(cmd)? } catch { _ => () }
 }
 
 /// Reloads persisted `builds` rows from SQLite and their disk log files into
@@ -209,7 +274,12 @@ priv fn run_build_in_firecracker(
     aux: view std.sync.Mutex<elmo.api.ControlAux>,
     data_dir: str,
     build_id: str,
+    guest_cid: u64,
 ) -> Result<bool, str> needs { std.sys.Fs, std.sys.Process } {
+    let active = count_active_firecracker_vms()
+    if active >= sandbox.globalMaxContainers {
+        return .Err("global Firecracker container limit reached (${active}/${sandbox.globalMaxContainers})")
+    }
     let fc_bin = sandbox.firecrackerBin.trim()
     let fc_kernel = sandbox.kernelPath.trim()
     let build_rootfs = sandbox.rootfsPath.trim()
@@ -225,7 +295,7 @@ priv fn run_build_in_firecracker(
     }
     let script = r#"
 import json, os, shutil, socket, subprocess, sys, time
-fc_bin, kernel, rootfs, repo_dir, work_dir, build_cmd, mem_mib, vcpus = sys.argv[1:9]
+fc_bin, kernel, rootfs, repo_dir, work_dir, build_cmd, mem_mib, vcpus, guest_cid = sys.argv[1:10]
 scratch = os.path.join(work_dir, "ci-scratch.ext4")
 api_sock = os.path.join(work_dir, "fc-build.sock")
 uds_sock = os.path.join(work_dir, "fc-vsock.sock")
@@ -256,7 +326,7 @@ try:
     put("/machine-config", {"vcpu_count": max(1, int(vcpus)), "mem_size_mib": max(256, int(mem_mib)), "smt": False})
     put("/drives/rootfs", {"drive_id": "rootfs", "path_on_host": rootfs, "is_root_device": True, "is_read_only": True})
     put("/drives/scratch", {"drive_id": "scratch", "path_on_host": scratch, "is_root_device": False, "is_read_only": False})
-    put("/vsock", {"guest_cid": 201, "uds_path": uds_sock})
+    put("/vsock", {"guest_cid": int(guest_cid), "uds_path": uds_sock})
     put("/actions", {"action_type": "InstanceStart"})
     shell = f"mkdir -p /workspace && mount /dev/vdb /workspace 2>/dev/null || true; cd /workspace && ({build_cmd}) && echo __ELMO_BUILD_OK__; rc=$?; for f in dist/worker.js worker.js src/index.js; do if [ -f \"$f\" ]; then echo \"__ELMO_ART__:$f\"; base64 -w0 \"$f\"; echo; break; fi; done; exit $rc"
     payload = (json.dumps({"op": "exec", "cmd": ["/bin/sh", "-c", shell], "cwd": "/tmp", "timeoutMs": 170000}, separators=(",", ":")) + "\n").encode()
@@ -306,7 +376,7 @@ finally:
     let cmd = std.sys.argv_command([
         "python3", "-c", script,
         fc_bin, fc_kernel, build_rootfs, repo_dir.clone(), work_dir.clone(),
-        job.buildCommand.clone(), mem_mib, vcpus,
+        job.buildCommand.clone(), mem_mib, vcpus, "${guest_cid}",
     ])
     cmd.stdout = .Capture
     cmd.stderr = .Capture
@@ -392,13 +462,16 @@ pub fn execute_github_build(
         persist_build_row(db_path.clone(), job.clone(), elmo.builder.STATUS_FAILED.clone(), .None, .Some(started_ms), .Some(now_epoch_ms()), started_ms)
         return .Err(msg)
     }
-    if !((try std.sys.Fs.exists("/usr/bin/bwrap")).ok() ?? false) {
+    let sandbox_mode = std.text.lower(sandbox.mode.trim())
+    if sandbox_mode != "firecracker" && !((try std.sys.Fs.exists("/usr/bin/bwrap")).ok() ?? false) {
         let msg = "bubblewrap (/usr/bin/bwrap) is required for managed remote builds; refusing unsandboxed execution"
         append_bounded_log(aux, data_dir.clone(), bid.clone(), "stderr", msg.clone())
         let _ = aux.with { mut a => a.mark_build_status(bid.clone(), elmo.builder.STATUS_FAILED.clone()) }
         persist_build_row(db_path.clone(), job.clone(), elmo.builder.STATUS_FAILED.clone(), .None, .Some(started_ms), .Some(now_epoch_ms()), started_ms)
+        post_github_status(sandbox.githubToken.clone(), job.repoFullName.clone(), job.commitSha.clone(), "failure", msg.clone())
         return .Err(msg)
     }
+    post_github_status(sandbox.githubToken.clone(), job.repoFullName.clone(), job.commitSha.clone(), "pending", "Elmofire build ${bid} running")
 
     let builds_root = std.path.join(data_dir.clone(), "builds")
     let work_dir = std.path.join(builds_root, bid.clone())
@@ -414,10 +487,40 @@ pub fn execute_github_build(
     }
 
     let clone_url = "https://github.com/${job.repoFullName}.git"
-    let clone_cmd = std.sys.argv_command([
-        "env", "GIT_TERMINAL_PROMPT=0",
-        "git", "clone", "--depth", "1", "--branch", job.branch.clone(), "--", clone_url, repo_dir.clone(),
-    ])
+    let git_cfg_path = std.path.join(work_dir.clone(), "git.cfg")
+    let clone_argv: Vec<str> = ["env", "GIT_TERMINAL_PROMPT=0"]
+    if !sandbox.githubToken.is_empty() {
+        let b64_cmd = std.sys.argv_command(["sh", "-c", "printf 'x-access-token:%s' \"$1\" | base64 -w0", "_", sandbox.githubToken.clone()])
+        b64_cmd.stdout = .Capture
+        b64_cmd.stderr = .Capture
+        b64_cmd.timeout_ns = 2_000_000_000
+        let tok_b64 = try {
+            let o = std.sys.Process.run(b64_cmd)?
+            if o.status == (.Code { code: 0 }) { o.stdout.trim() } else { "" }
+        } catch {
+            _ => "",
+        }
+        if !tok_b64.is_empty() {
+            let pre = std.sys.argv_command(["sh", "-c", "umask 077 && : > \"$1\" && chmod 600 \"$1\"", "_", git_cfg_path.clone()])
+            pre.stdout = .Capture
+            pre.stderr = .Capture
+            pre.timeout_ns = 2_000_000_000
+            try { let _ = std.sys.Process.run(pre)? } catch { _ => () }
+            let cfg_txt = "[http \"https://github.com/\"]\n\textraheader = AUTHORIZATION: basic ${tok_b64}\n"
+            let _ = try std.sys.Fs.write(git_cfg_path.clone(), std.bytes.of_str(cfg_txt))
+            clone_argv.push("GIT_CONFIG_GLOBAL=${git_cfg_path}")
+        }
+    }
+    clone_argv.push("git")
+    clone_argv.push("clone")
+    clone_argv.push("--depth")
+    clone_argv.push("1")
+    clone_argv.push("--branch")
+    clone_argv.push(job.branch.clone())
+    clone_argv.push("--")
+    clone_argv.push(clone_url)
+    clone_argv.push(repo_dir.clone())
+    let clone_cmd = std.sys.argv_command(clone_argv)
     clone_cmd.stdout = .Capture
     clone_cmd.stderr = .Capture
     clone_cmd.timeout_ns = 120_000_000_000
@@ -434,13 +537,14 @@ pub fn execute_github_build(
         append_bounded_log(aux, data_dir.clone(), bid.clone(), "stderr", msg.clone())
         let _ = aux.with { mut a => a.mark_build_status(bid.clone(), elmo.builder.STATUS_FAILED.clone()) }
         persist_build_row(db_path.clone(), job.clone(), elmo.builder.STATUS_FAILED.clone(), .None, .Some(started_ms), .Some(now_epoch_ms()), started_ms)
+        post_github_status(sandbox.githubToken.clone(), job.repoFullName.clone(), job.commitSha.clone(), "failure", msg.clone())
         return .Err(msg)
     }
 
-    let sandbox_mode = std.text.lower(sandbox.mode.trim())
     let built = if sandbox_mode == "firecracker" {
-        append_bounded_log(aux, data_dir.clone(), bid.clone(), "stdout", "running build inside Firecracker microVM sandbox")
-        match run_build_in_firecracker(sandbox.clone(), job.clone(), repo_dir.clone(), work_dir.clone(), aux, data_dir.clone(), bid.clone()) {
+        let cid = compute_build_cid(bid.clone(), started_ms)
+        append_bounded_log(aux, data_dir.clone(), bid.clone(), "stdout", "running build inside Firecracker microVM sandbox (cid=${cid})")
+        match run_build_in_firecracker(sandbox.clone(), job.clone(), repo_dir.clone(), work_dir.clone(), aux, data_dir.clone(), bid.clone(), cid) {
             .Ok(ok) => ok,
             .Err(err) => {
                 append_bounded_log(aux, data_dir.clone(), bid.clone(), "stderr", err)
@@ -549,12 +653,14 @@ pub fn execute_github_build(
             append_bounded_log(aux, data_dir.clone(), bid.clone(), "stdout", "deployed ${dep.id} (${env_name}) -> ${dep.url}")
             let _ = aux.with { mut a => a.mark_build_status(bid.clone(), elmo.builder.STATUS_SUCCEEDED.clone()) }
             persist_build_row(db_path.clone(), job.clone(), elmo.builder.STATUS_SUCCEEDED.clone(), .Some(dep.id.clone()), .Some(started_ms), .Some(now_epoch_ms()), started_ms)
+            post_github_status(sandbox.githubToken.clone(), job.repoFullName.clone(), job.commitSha.clone(), "success", "Deployed ${dep.id} (${env_name})")
             .Ok(dep.id)
         },
         .Err(e) => {
             append_bounded_log(aux, data_dir.clone(), bid.clone(), "stderr", "failed to record deployment: ${e.message}")
             let _ = aux.with { mut a => a.mark_build_status(bid.clone(), elmo.builder.STATUS_FAILED.clone()) }
             persist_build_row(db_path.clone(), job.clone(), elmo.builder.STATUS_FAILED.clone(), .None, .Some(started_ms), .Some(now_epoch_ms()), started_ms)
+            post_github_status(sandbox.githubToken.clone(), job.repoFullName.clone(), job.commitSha.clone(), "failure", "Deployment failed: ${e.message}")
             .Err(e.message)
         },
     }
@@ -634,6 +740,32 @@ pub fn native_build_routes(
             .Ok(dep_id) => .Ok(bxum.Json { value: DrainBuildResponse { ran: true, status: "succeeded", buildId: job.id.clone(), deploymentId: dep_id } }),
             .Err(_) => .Ok(bxum.Json { value: DrainBuildResponse { ran: true, status: "failed", buildId: job.id.clone() } }),
         }
+    })
+
+    r.post2("/projects/{id}/builds/{buildId}/cancel", { (p: bxum.Path<BuildStreamPath>, req: bxum.Request) -> Result<bxum.Json<DrainBuildResponse>, elmo.core.ApiError> =>
+        let (proj, _) = elmo.api.require_project_access(req.headers.clone(), authn, aux, store, p.value.id.clone(), "developer", now_epoch_ms())?
+        let bid = p.value.buildId.clone()
+        let cur = aux.with { mut a => a.build_status(bid.clone()) }
+        if cur.is_empty() {
+            return .Err(elmo.core.ApiError.new(.NotFound, "Build '${bid}' was not found."))
+        }
+        if cur == elmo.builder.STATUS_SUCCEEDED || cur == elmo.builder.STATUS_FAILED || cur == elmo.builder.STATUS_CANCELED {
+            return .Err(elmo.core.ApiError.new(.DeploymentInProgress, "Build '${bid}' is already terminal (${cur})."))
+        }
+        let _ = aux.with { mut a => a.mark_build_status(bid.clone(), elmo.builder.STATUS_CANCELED.clone()) }
+        let ts = now_epoch_ms()
+        let stub_job = elmo.builder.BuildJob {
+            id: bid.clone(),
+            projectId: proj.id.clone(),
+            repoFullName: "",
+            branch: "",
+            commitSha: "",
+            buildCommand: "",
+            status: elmo.builder.STATUS_CANCELED.clone(),
+        }
+        persist_build_row(db_path.clone(), stub_job, elmo.builder.STATUS_CANCELED.clone(), .None, .None, .Some(ts), ts)
+        append_bounded_log(aux, data_dir.clone(), bid.clone(), "stderr", "build canceled by operator")
+        .Ok(bxum.Json { value: DrainBuildResponse { ran: false, status: "canceled", buildId: bid } })
     })
 
     r.get2("/projects/{id}/builds/{buildId}/logs/stream", { (p: bxum.Path<BuildStreamPath>, req: bxum.Request) -> Result<bxum.Response, elmo.core.ApiError> =>
