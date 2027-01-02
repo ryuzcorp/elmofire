@@ -613,23 +613,37 @@ function mountShip3D(container: HTMLElement): () => void {
     oceanPos.needsUpdate = true;
     oceanGeo.computeVertexNormals();
 
-    // Electric surge + crackling plasma arc cycling
-    const surge = 1.0 + 0.15 * Math.sin(t * 11.4) + 0.09 * Math.sin(t * 27.3);
-    const activeIdx = Math.floor(frame / 3) % fieldGroups.length;
-    for (let i = 0; i < fieldGroups.length; i++) {
-      fieldGroups[i].visible = i === activeIdx;
+    // St. Elmo's Fire lightning burst: ~1s strike once every 10s (calm glowing finials in between).
+    const cycleT = t % 10.0;
+    let boltAlpha = 0;
+    if (cycleT >= 0.8 && cycleT <= 1.85) {
+      const u = (cycleT - 0.8) / 1.05; // 0..1 across ~1.05s burst
+      if (u < 0.08) boltAlpha = u / 0.08;
+      else if (u < 0.28) boltAlpha = 1.0;
+      else if (u < 0.42) boltAlpha = 0.28 + 0.14 * Math.sin(t * 48.0); // brief dark gap before re-strike
+      else if (u < 0.66) boltAlpha = 0.96 + 0.14 * Math.sin(t * 53.0); // second bright peak
+      else boltAlpha = Math.max(0, Math.pow(1 - (u - 0.66) / 0.34, 1.6));
     }
-    coreLineMat.opacity = Math.min(1, 0.86 * surge);
-    haloLineMat.opacity = Math.min(0.65, 0.4 * surge);
+    const calmGlow = 0.24 + 0.04 * Math.sin(t * 2.1);
+    const surge = calmGlow + boltAlpha * (1.05 + 0.14 * Math.sin(t * 31.0));
+
+    const showBolts = boltAlpha > 0.04;
+    const activeIdx = Math.floor(frame / 2) % fieldGroups.length;
+    for (let i = 0; i < fieldGroups.length; i++) {
+      fieldGroups[i].visible = showBolts && i === activeIdx;
+    }
+    coreLineMat.opacity = Math.min(1, 0.96 * boltAlpha);
+    haloLineMat.opacity = Math.min(0.65, 0.48 * boltAlpha);
 
     for (let i = 0; i < mastTips.length; i++) {
       const tip = mastTips[i];
-      tip.light.intensity = (i === 1 ? 16 : 11.5) * tip.scale * surge;
-      tip.sprite.scale.setScalar((1.75 + 0.3 * surge) * tip.scale);
-      (tip.sprite.material as THREE.SpriteMaterial).opacity = Math.min(1, 0.78 * surge);
+      tip.light.intensity = (i === 1 ? 18 : 13) * tip.scale * surge;
+      tip.sprite.scale.setScalar((0.95 + 1.05 * surge) * tip.scale);
+      (tip.sprite.material as THREE.SpriteMaterial).opacity = Math.min(1, 0.32 + 0.68 * boltAlpha);
     }
 
-    // Drift plasma ions upward from the mast tips
+    // Drift plasma ions upward from the mast tips (subtle when calm, brighter during strikes)
+    particleMat.opacity = 0.26 + 0.52 * boltAlpha;
     const pa = particleGeo.attributes.position as THREE.BufferAttribute;
     for (let i = 0; i < particleCount; i++) {
       const cycle = (t * pSpeed[i] + i * 0.13) % 1;
@@ -686,7 +700,7 @@ function mountShip3D(container: HTMLElement): () => void {
 
   const ro = new ResizeObserver(() => {
     resize();
-    if (reduceMotion) renderAt(1.8);
+    if (reduceMotion) renderAt(1.25);
   });
   ro.observe(container);
 
@@ -704,7 +718,7 @@ function mountShip3D(container: HTMLElement): () => void {
   document.addEventListener("visibilitychange", onVisibility);
 
   resize();
-  renderAt(1.8);
+  renderAt(1.25); // Show iconic strike frame under prefers-reduced-motion; live loop starts at t=0
   if (!reduceMotion) kick();
 
   return () => {
