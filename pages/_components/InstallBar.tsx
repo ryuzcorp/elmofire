@@ -16,7 +16,7 @@ const COMMANDS: Record<Method, { label: string; cmd: string; note: string }> = {
   },
   vps: {
     label: "VPS",
-    cmd: "sudo ./scripts/setup-vps.sh --domain apps.example.com --caddy",
+    cmd: "curl -fsSL https://elmofire.com/install.sh | sudo bash -s -- --domain apps.example.com --caddy",
     note: "Installs elmo, blade, Firecracker kernel, systemd units, backups, and wildcard TLS.",
   },
   docker: {

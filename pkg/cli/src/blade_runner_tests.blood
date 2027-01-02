@@ -134,18 +134,3 @@ test "github build repo and ref validators block traversal and injection" {
     assert !is_safe_git_ref("main;id")
     assert !is_safe_git_ref("a..b")
 }
-
-test "sandbox id and guest path validators reject unsafe input" {
-    assert is_safe_sandbox_id("sbx_0123456789abcdef")
-    assert is_safe_sandbox_id("warm-snap_1")
-    assert !is_safe_sandbox_id("")
-    assert !is_safe_sandbox_id("../escape")
-    assert !is_safe_sandbox_id("a/b")
-    assert !is_safe_sandbox_id("a b")
-    assert is_safe_guest_path("/workspace/app.js")
-    assert is_safe_guest_path("/tmp/marker")
-    assert !is_safe_guest_path("")
-    assert !is_safe_guest_path("relative/path")
-    assert !is_safe_guest_path("/bad\npath")
-    assert !is_safe_guest_path("/bad\0path")
-}

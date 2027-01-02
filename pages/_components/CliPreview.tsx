@@ -19,15 +19,13 @@ npx void deploy`,
   },
   sandboxes: {
     label: "Sandboxes",
-    title: "elmo — firecracker sandboxes",
-    cmd: `elmo sandboxes create
-elmo sandboxes exec sbx_a91f4c02 /bin/sh -c "pytest -q"
-elmo sandboxes snapshot sbx_a91f4c02 warm
-elmo sandboxes restore sbx_a91f4c02 warm`,
-    out: `✓ Booted Firecracker microVM sbx_a91f4c02 (243 ms, 256 MiB)
-✓ 42 passed in 0.84s (exitCode: 0)
-✓ Snapshot "warm" saved (13.6 KiB state + 256 MiB RAM)
-✓ Restored sbx_a91f4c02 in 6.1 ms`,
+    title: "void/sandbox — firecracker",
+    cmd: `elmo containers push my-app ./sandbox.ext4 sandbox.ext4
+npx void deploy
+elmo containers logs my-app`,
+    out: `✓ Staged sandbox.ext4 into project container store
+✓ Deployed Worker with void/sandbox (ctx.container → Firecracker)
+✓ Cold boot 243 ms p50 · snapshot restore 6.1 ms median (zero Docker)`,
   },
   git: {
     label: "Git CI",

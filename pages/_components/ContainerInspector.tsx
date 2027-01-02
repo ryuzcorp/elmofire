@@ -9,34 +9,28 @@ type Tab = "sandbox" | "container" | "computer";
 
 const CODE: Record<Tab, { label: string; file: string; lang: CodeLang; body: string }> = {
   sandbox: {
-    label: "Sandbox API",
-    file: "agent.ts",
+    label: "void/sandbox",
+    file: "sandbox.ts",
     lang: "ts",
-    body: `const headers = {
-  Authorization: \`Bearer \${process.env.VOID_TOKEN}\`,
-  "Content-Type": "application/json",
-};
+    body: `import { defineHandler } from "void";
+import { getSandbox } from "void/sandbox";
 
-// 1. Boot an isolated Firecracker microVM (243 ms p50)
-const sbx = await fetch(\`\${api}/sandboxes\`, {
-  method: "POST", headers,
-  body: JSON.stringify({ memMib: 256, vcpus: 1 }),
-}).then(r => r.json());
+// Standard Void SDK — zero Elmofire-specific wrapper required
+export const POST = defineHandler(async (c) => {
+  const sandbox = await getSandbox(\`user-\${c.req.param("id")}\`, {
+    inactivityTimeoutMs: 10 * 60 * 1000,
+    enableInternet: false,
+  });
 
-// 2. Run commands over virtio-vsock & snapshot memory
-await fetch(\`\${api}/sandboxes/\${sbx.id}/exec\`, {
-  method: "POST", headers,
-  body: JSON.stringify({ cmd: ["python3", "run_agent.py"] }),
-});
-await fetch(\`\${api}/sandboxes/\${sbx.id}/snapshot\`, {
-  method: "POST", headers,
-  body: JSON.stringify({ name: "warm" }),
-});
+  // Executes inside an isolated Firecracker microVM over vsock
+  const result = await sandbox.run(["node", "--version"], {
+    signal: AbortSignal.timeout(5_000),
+  });
 
-// 3. Resume the exact VM state in 6.1 ms median
-await fetch(\`\${api}/sandboxes/\${sbx.id}/restore\`, {
-  method: "POST", headers,
-  body: JSON.stringify({ snapshotId: "warm" }),
+  return c.json({
+    exitCode: result.exitCode,
+    stdout: new TextDecoder().decode(result.stdout),
+  });
 });`,
   },
   container: {

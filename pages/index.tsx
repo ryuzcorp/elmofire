@@ -149,14 +149,14 @@ const DEPLOY_MODES = [
   {
     label: "SINGLE VPS",
     title: "One server. Full cloud.",
-    desc: "Run setup-vps.sh on any Linux KVM box to get automatic *.yourdomain.com TLS, nightly encrypted SQLite backups, and zero Docker overhead.",
-    tag: "setup-vps.sh · Caddy / Tunnel",
+    desc: "Run elmofire.com/install.sh on any Linux KVM box to get automatic *.yourdomain.com TLS, nightly encrypted SQLite backups, and zero Docker overhead.",
+    tag: "install.sh · Caddy / Tunnel",
   },
   {
     label: "AGENT INFRASTRUCTURE",
     title: "Sandboxes for every agent.",
-    desc: "Give coding agents, computer-use loops, and untrusted code execution a dedicated Linux microVM via REST API — snapshot and wake in 6.1 ms.",
-    tag: "POST /sandboxes · 6.1 ms wake",
+    desc: "Use the standard void/sandbox SDK and ctx.container backed by Firecracker microVMs on KVM — wake from snapshots in 6.1 ms.",
+    tag: "void/sandbox · 6.1 ms wake",
   },
   {
     label: "HEADLESS PAAS ENGINE",
@@ -1033,8 +1033,9 @@ export default function Home(props: BludPageProps) {
               </h2>
               <p {...sx(styles.lead)}>
                 Run untrusted code, AI agent loops, and{" "}
-                <kbd {...cxSx(kbd(), styles.inlineCode)}>@cloudflare/computer</kbd> workloads inside hardware-isolated Linux microVMs — with a clean REST API,{" "}
-                <kbd {...cxSx(kbd(), styles.inlineCode)}>ctx.container</kbd> bindings, and full memory snapshots.
+                <kbd {...cxSx(kbd(), styles.inlineCode)}>@cloudflare/computer</kbd> workloads inside hardware-isolated Linux microVMs — using the stock{" "}
+                <kbd {...cxSx(kbd(), styles.inlineCode)}>void/sandbox</kbd> SDK and{" "}
+                <kbd {...cxSx(kbd(), styles.inlineCode)}>ctx.container</kbd> bindings with zero custom wrappers.
               </p>
             </div>
             <div>

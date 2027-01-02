@@ -63,11 +63,12 @@ It validates `blade`, `bubblewrap`, `/dev/kvm`, `firecracker`, the guest kernel,
 
 ## Day-2 operations
 
-- **Deploy releases fast:** Run `./scripts/deploy-prod.sh v0.1.18 --with-kernel --with-blade v0.1.0-beta.28` to download the release archive, `vmlinux-6.6.75-x86_64`, `blade`, and `blade-init`, verify SHA-256 checksums, atomically swap `bin/elmo` and `ui/dist/client`, restart `elmo`, and probe health. Pass `--local` to build on your workstation instead.
+- **Zero-config VPS bootstrap:** On a fresh Linux KVM server, run `curl -fsSL https://elmofire.com/install.sh | sudo bash -s -- --domain apps.example.com --caddy` (source: `scripts/setup-vps.sh`).
+- **Deploy releases fast:** Run `./scripts/deploy-prod.sh v0.1.19 --with-kernel --with-blade v0.1.0-beta.28` to download the release archive, `vmlinux-6.6.75-x86_64`, `blade`, and `blade-init`, verify SHA-256 checksums, atomically swap `bin/elmo` and `ui/dist/client`, restart `elmo`, and probe health. Pass `--local` to build on your workstation instead.
 - **CI build management & live logs:** Run `elmo builds list <project>`, `elmo builds drain <project>`, `elmo builds cancel <project> <build-id>`, and `elmo builds logs <project> <build-id> --follow` (resumes via `Last-Event-ID`). GitHub pushes auto-drain via `/internal/builds/drain` when `ELMO_INTERNAL_SECRET` is configured.
 - **Reclaim disk space:** Run `elmo gc --dry-run` to preview unreferenced artifact blobs and stale build directories, then `elmo gc` to remove them.
 - **Watch container headroom:** Poll authenticated `GET /containers/metrics` for active VM count, RSS usage, available host RAM, and load average.
-- **Run backups (optional):** `scripts/backup-db.sh` supports off-box sync via `ELMO_BACKUP_REMOTE` (`r2:bucket` or `s3://bucket/prefix`) and `age` encryption via `ELMO_BACKUP_AGE_RECIPIENT`.
+- **Run backups:** Use `elmo backup create` / `elmo backup restore <file>` or `scripts/backup-db.sh`. Supports off-box sync via `ELMO_BACKUP_REMOTE` (`r2:bucket` or `s3://bucket/prefix`) encrypted with `ELMO_BACKUP_AGE_RECIPIENT` (`age`) or `ELMO_SECRET_KEY` (AES-256-CBC PBKDF2).
 
 ## Build a headless PaaS
 

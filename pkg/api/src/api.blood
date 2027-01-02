@@ -5816,8 +5816,27 @@ pub fn routes(
                 return .Err(elmo.core.ApiError.new(.Unauthorized, "Webhook signature mismatch."))
             }
             if pr.action == "closed" {
+                let removed = store.with { mut s =>
+                    let pid = link.projectId.clone()
+                    let list = s.deployments.lookup(pid.clone()) ?? []
+                    let kept: Vec<elmo.db.DeploymentRecord> = []
+                    let count: u64 = 0
+                    for d in list {
+                        let is_pr_preview = d.environment == "preview" && d.commitSha == .Some(pr.headSha.clone())
+                        if is_pr_preview {
+                            count += 1
+                        } else {
+                            kept.push(d.clone())
+                        }
+                    }
+                    if count > 0 {
+                        s.deployments.insert(pid.clone(), kept)
+                        let _ = try s.flush_deployments(pid)
+                    }
+                    count
+                }
                 return .Ok((bxum.StatusCode.Accepted, bxum.Json {
-                    value: GithubDelivery { status: "ignored", projectId: link.projectId.clone(), message: "PR #${pr.number} closed." },
+                    value: GithubDelivery { status: "cleaned", projectId: link.projectId.clone(), message: "PR #${pr.number} closed; removed ${removed} preview deployment(s)." },
                 }))
             }
             if pr.action != "opened" && pr.action != "synchronize" && pr.action != "reopened" {

@@ -351,6 +351,7 @@ priv fn post_github_status(
     sha: str,
     state: str,
     description: str,
+    target_url: str,
 ) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } {
     if gh_token.is_empty() || !is_safe_repo_name(repo.clone()) || sha.len() < 7 {
         return
@@ -366,7 +367,12 @@ priv fn post_github_status(
     }
     defer { let _ = try std.sys.Fs.remove(cfg_path.clone()) }
     let desc_clipped = if description.len() > 140 { description[0..140].clone() } else { description }
-    let body = "{\"state\":${std.json.encode<str>(state)},\"context\":\"elmofire/ci\",\"description\":${std.json.encode<str>(desc_clipped)}}"
+    let url_field = if !target_url.is_empty() && target_url.starts_with("https://") {
+        ",\"target_url\":${std.json.encode<str>(target_url)}"
+    } else {
+        ""
+    }
+    let body = "{\"state\":${std.json.encode<str>(state)},\"context\":\"elmofire/ci\",\"description\":${std.json.encode<str>(desc_clipped)}${url_field}}"
     let url = "https://api.github.com/repos/${repo}/statuses/${sha}"
     let cmd = std.sys.argv_command([
         "curl", "-fsS", "-m", "5", "-X", "POST", "-K", cfg_path.clone(),
@@ -778,10 +784,10 @@ pub fn execute_github_build(
         append_bounded_log(aux, data_dir.clone(), bid.clone(), "stderr", msg.clone())
         let _ = aux.with { mut a => a.mark_build_status(bid.clone(), elmo.builder.STATUS_FAILED.clone()) }
         persist_build_row(db_path.clone(), job.clone(), elmo.builder.STATUS_FAILED.clone(), .None, .Some(started_ms), .Some(now_epoch_ms()), started_ms)
-        post_github_status(sandbox.githubToken.clone(), job.repoFullName.clone(), job.commitSha.clone(), "failure", msg.clone())
+        post_github_status(sandbox.githubToken.clone(), job.repoFullName.clone(), job.commitSha.clone(), "failure", msg.clone(), "")
         return .Err(msg)
     }
-    post_github_status(sandbox.githubToken.clone(), job.repoFullName.clone(), job.commitSha.clone(), "pending", "Elmofire build ${bid} running")
+    post_github_status(sandbox.githubToken.clone(), job.repoFullName.clone(), job.commitSha.clone(), "pending", "Elmofire build ${bid} running", "")
 
     let builds_root = std.path.join(data_dir.clone(), "builds")
     let work_dir = std.path.join(builds_root, bid.clone())
@@ -847,7 +853,7 @@ pub fn execute_github_build(
         append_bounded_log(aux, data_dir.clone(), bid.clone(), "stderr", msg.clone())
         let _ = aux.with { mut a => a.mark_build_status(bid.clone(), elmo.builder.STATUS_FAILED.clone()) }
         persist_build_row(db_path.clone(), job.clone(), elmo.builder.STATUS_FAILED.clone(), .None, .Some(started_ms), .Some(now_epoch_ms()), started_ms)
-        post_github_status(sandbox.githubToken.clone(), job.repoFullName.clone(), job.commitSha.clone(), "failure", msg.clone())
+        post_github_status(sandbox.githubToken.clone(), job.repoFullName.clone(), job.commitSha.clone(), "failure", msg.clone(), "")
         return .Err(msg)
     }
 
@@ -1039,14 +1045,14 @@ sys.exit(rc)
             append_bounded_log(aux, data_dir.clone(), bid.clone(), "stdout", "deployed ${dep.id} (${env_name}) -> ${dep.url}")
             let _ = aux.with { mut a => a.mark_build_status(bid.clone(), elmo.builder.STATUS_SUCCEEDED.clone()) }
             persist_build_row(db_path.clone(), job.clone(), elmo.builder.STATUS_SUCCEEDED.clone(), .Some(dep.id.clone()), .Some(started_ms), .Some(now_epoch_ms()), started_ms)
-            post_github_status(sandbox.githubToken.clone(), job.repoFullName.clone(), job.commitSha.clone(), "success", "Deployed ${dep.id} (${env_name})")
+            post_github_status(sandbox.githubToken.clone(), job.repoFullName.clone(), job.commitSha.clone(), "success", "Deployed ${dep.id} (${env_name})", dep.url.clone())
             .Ok(dep.id)
         },
         .Err(e) => {
             append_bounded_log(aux, data_dir.clone(), bid.clone(), "stderr", "failed to record deployment: ${e.message}")
             let _ = aux.with { mut a => a.mark_build_status(bid.clone(), elmo.builder.STATUS_FAILED.clone()) }
             persist_build_row(db_path.clone(), job.clone(), elmo.builder.STATUS_FAILED.clone(), .None, .Some(started_ms), .Some(now_epoch_ms()), started_ms)
-            post_github_status(sandbox.githubToken.clone(), job.repoFullName.clone(), job.commitSha.clone(), "failure", "Deployment failed: ${e.message}")
+            post_github_status(sandbox.githubToken.clone(), job.repoFullName.clone(), job.commitSha.clone(), "failure", "Deployment failed: ${e.message}", "")
             .Err(e.message)
         },
     }

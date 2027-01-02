@@ -31,4 +31,15 @@ Measured on a 2 vCPU nested-KVM Ubuntu host (`1 vCPU / 256 MiB` guest, `vmlinux-
 | First HTTP `200 OK` | **252.1 ms** | 262.5 ms | **281.7 ms** | 100/100 |
 | `op:exec` exit `0` | **243.4 ms** | 254.6 ms | **257.1 ms** | 50/50 |
 
+## JS Worker vs Blood WASM Worker (Loopback)
+
+Measured directly on `elmo-vm-tunnel` loopback (`http://127.0.0.1:8787`, `n = 50` sequential `GET /` requests after 3 warmups through `elmo` → `blade`):
+
+| Runtime | App | Status | p50 | p95 | p99 | Min |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| JS Worker | `counter.elmofire.com` | `200` (16 B) | **33.33 ms** | 35.75 ms | 38.01 ms | 32.39 ms |
+| Blood WASM Worker | `blood-counter.elmofire.com` | `200` (26 B) | **34.36 ms** | 36.10 ms | 41.52 ms | 33.33 ms |
+
+Both runtimes sit within **~1 ms** of each other on the current `elmo` → `blade` loopback relay path.
+
 See [Containers on Firecracker](containers.md) for tuning notes and static guest binary requirements (`-march=x86-64`).
