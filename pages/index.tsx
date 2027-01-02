@@ -5,24 +5,23 @@ import { InstallBar } from "./_components/InstallBar.tsx";
 import type { BludPageProps } from "./_components/types.ts";
 
 export const meta = {
-  title: "Elmofire — Self-hosted Cloudflare Workers & Firecracker PaaS",
-  description: "Self-hosted Cloudflare Workers & Firecracker microVM PaaS written in Blood. Durable Objects, D1/SQLite, KV, R2, @cloudflare/computer, p99 282 ms cold starts, and stock void CLI — zero Docker.",
+  title: "Elmofire — Self-Hosted Cloudflare Workers & Firecracker MicroVMs",
+  description: "Run Cloudflare Workers, Durable Objects, SQLite, R2, and Firecracker microVM sandboxes on your own servers. 6.1 ms snapshot restore, 4.7 MiB idle RAM, zero Docker, and stock void CLI.",
   layout: "full",
   footer: true,
   markdown: `# Elmofire
 
-Self-hosted Cloudflare Workers & Firecracker microVM PaaS written in Blood.
-
-Elmofire runs Cloudflare Worker APIs (Workers, Durable Objects, SQLite/D1, KV, R2, Queues, Cron, Static Assets), \`@cloudflare/computer\` agent computers with real \`/dev/fuse\`, hardware-isolated Firecracker CI builds, and Cloudflare Containers on Firecracker microVMs without Docker — controlled by a headless Void-compatible API and the stock \`void\` CLI.
+Run Cloudflare Workers, Durable Objects, SQLite, R2, and Firecracker microVM sandboxes on your own servers — with zero Docker and stock \`void\` CLI compatibility.
 
 ## Measured Production Numbers
 
-- Firecracker HTTP 200 cold start: **252 ms p50 / 282 ms p99** (1 vCPU / 256 MiB, \`n=100/100\`)
-- Firecracker \`op:exec\` cold start: **243 ms p50 / 257 ms p99** (\`n=50/50\`)
+- Firecracker snapshot restore (\`PUT /snapshot/load\`): **6.1 ms median** (\`5.5–10.2 ms\`)
+- Firecracker restore → guest \`exec\`: **54.8 ms median**
+- Firecracker cold boot → guest \`exec\`: **243 ms p50** (\`257 ms p99\`)
+- Native control plane: **7.8 MiB binary**, **4.7 MiB idle RSS**
 - Custom KVM + FUSE guest kernel: **17 MiB** (\`vmlinux-6.6.75-x86_64\`)
-- Container daemon required: **None** (zero Docker)
 
-## Install
+## Quick Start
 
 \`\`\`sh
 mise use -g github:ryuzcorp/elmofire
@@ -31,14 +30,12 @@ mise use -g github:ryuzcorp/elmofire
 ## Documentation
 
 - [Getting Started](guide/getting-started.md)
+- [Firecracker Sandboxes API](guide/sandboxes.md)
 - [Cloudflare Worker APIs](guide/worker-apis.md)
 - [Containers on Firecracker](guide/containers.md)
 - [Agent Computers (@cloudflare/computer)](guide/agent-computers.md)
 - [Firecracker CI Builds & Logs](guide/ci-builds.md)
-- [Deploy cloudflare-os on Elmofire](guide/deploy-cloudflare-os.md)
-- [Elmofire vs Coolify, Dokku & Kamal](guide/elmofire-vs-docker-paas.md)
-- [Self-Hosted Agent Sandboxes (Firecracker vs Docker)](guide/firecracker-agent-sandboxes.md)
-- [Void CLI, Teams & Git](guide/void-cli.md)
+- [Benchmarks](guide/benchmarks.md)
 - [Security Model](guide/security.md)
 - [Self-Hosting](guide/self-hosting.md)
 `,
@@ -55,208 +52,323 @@ const Ticks = () => (
 
 const WORKER_APIS = [
   {
-    num: "01",
     title: "Workers",
-    desc: "Standard ES modules and fetch() handlers executed natively on BLADE, plus pure Blood Workers compiled to native code.",
-    tag: "fetch() · Web Streams · ESM",
+    desc: "Standard ES modules, fetch() handlers, and Web Streams executed natively via Blade — plus optional compiled Blood Workers.",
+    tag: "fetch() · Streams · ESM",
   },
   {
-    num: "02",
     title: "Durable Objects",
-    desc: "Strongly consistent stateful actors with WebSocket hibernation, alarms, and per-object transactional storage.",
-    tag: "ctx.storage · WebSockets · Alarms",
+    desc: "Strongly consistent stateful actors with WebSocket hibernation, alarms, and per-object transactional SQLite storage.",
+    tag: "ctx.storage · WebSockets",
   },
   {
-    num: "03",
-    title: "SQLite / D1",
-    desc: "Embedded relational databases bound directly to Workers with zero external database servers to manage.",
+    title: "D1 / SQLite",
+    desc: "Embedded WAL-mode SQLite databases bound directly to Workers with zero external database clusters to operate.",
     tag: "env.DB.prepare() · WAL",
   },
   {
-    num: "04",
-    title: "KV & R2",
-    desc: "Low-latency key-value reads and S3-style object buckets backed by content-addressed local storage.",
+    title: "KV & R2 Storage",
+    desc: "Low-latency key-value reads and S3-compatible object buckets backed by content-addressed local storage.",
     tag: "env.KV · env.BUCKET",
   },
   {
-    num: "05",
     title: "Queues & Cron",
-    desc: "Scheduled triggers and background job pipelines coordinated natively inside the control plane.",
+    desc: "Background job pipelines and scheduled triggers coordinated cleanly inside the single control plane.",
     tag: "scheduled() · queue()",
   },
   {
-    num: "06",
-    title: "Static Assets",
-    desc: "Immutable hashed client bundles, SPA fallbacks, and SSR apps like Astro / EmDash served directly from the edge.",
-    tag: "env.ASSETS · Passthrough",
-  },
-];
-
-const SECURITY_ITEMS = [
-  {
-    num: "01",
-    title: "Passkeys only",
-    struck: "passwords",
-    desc: "WebAuthn P-256 passkeys are the sole login credential. Email OTP never signs you in — it only authorizes passkey enrollment and key rotation.",
-    tag: "WebAuthn P-256 · bxum.auth",
-  },
-  {
-    num: "02",
-    title: "Fail-closed secrets",
-    struck: "",
-    desc: "ELMO_INTERNAL_SECRET and ELMO_BOOTSTRAP_SECRET reject unsigned uploads, internal routes, and owner claim whenever unset. Project secrets are AES-256-GCM sealed.",
-    tag: "AES-256-GCM · 0600 files",
-  },
-  {
-    num: "03",
-    title: "Zero Trust & RBAC",
-    struck: "",
-    desc: "Gate any project or preview deployment behind passkey sessions with one command, alongside team roles and scoped deploy tokens.",
-    tag: "void zero-trust · RBAC",
-  },
-  {
-    num: "04",
-    title: "KVM & bubblewrap isolation",
-    struck: "",
-    desc: "Remote Git builds execute inside bubblewrap jails while Cloudflare Containers run inside hardware-isolated Firecracker microVMs on KVM.",
-    tag: "bwrap · Firecracker KVM",
+    title: "Static Assets & SSR",
+    desc: "Immutable hashed bundles, SPA fallbacks, and full-stack SSR frameworks like Astro and EmDash served straight from the edge.",
+    tag: "env.ASSETS · Astro 7",
   },
 ];
 
 const PROVEN_APPS = [
   {
-    num: "LIVE APP",
+    badge: "LIVE DEPLOYMENT",
     title: "cloudflare-os",
-    desc: "Running on cloudflare-os.elmofire.com with Cap'n Web WebSocket RPC, SQLite Durable Objects, KV, R2, and bundled blueprints.",
-    tag: "WSS RPC · SQLite DO · R2/KV",
+    desc: "Running live on cloudflare-os.elmofire.com with Cap'n Web WebSocket RPC, SQLite Durable Objects, KV, and R2.",
+    tag: "WSS RPC · SQLite DO · R2",
     href: "https://cloudflare-os.elmofire.com",
   },
   {
-    num: "AGENT COMPUTERS",
+    badge: "AGENT COMPUTERS",
     title: "@cloudflare/computer",
-    desc: "Full Tier 3 computerd execution inside Firecracker microVMs with a custom 17 MiB KVM + real /dev/fuse kernel.",
+    desc: "Full Tier 3 computerd execution inside Firecracker microVMs backed by our 17 MiB KVM + real /dev/fuse kernel.",
     tag: "Tier 3 · /dev/fuse · vsock",
     href: "guide/agent-computers.html",
   },
   {
-    num: "HARDWARE CI",
-    title: "Firecracker CI Builds",
-    desc: "Isolate untrusted Git builds in ephemeral microVMs with SSE live logs, persistent flock-safe ext4 npm cache, and commit statuses.",
-    tag: "p99 257 ms exec · SSE logs",
+    badge: "HARDWARE CI",
+    title: "Firecracker Git CI",
+    desc: "Untrusted builds run in air-gapped microVMs with PR preview URLs, push-based SSE log streaming, and a shared ext4 cache.",
+    tag: "PR previews · SSE · ext4 cache",
     href: "guide/ci-builds.html",
   },
   {
-    num: "REAL-WORLD APPS",
+    badge: "FULL-STACK APPS",
     title: "EmDash & Ember",
-    desc: "Deploy Astro 7 SSR CMSs, real-time Durable Object apps, and static sites using the unmodified stock void@1.22.0 CLI.",
-    tag: "Astro 7 · void CLI · Zero Docker",
+    desc: "Astro 7 SSR CMSs and real-time Durable Object chat apps deployed unmodified with the stock void@1.22.0 CLI.",
+    tag: "Stock void CLI · Zero Docker",
     href: "guide/worker-apis.html",
   },
 ];
 
-const USE_CASES = [
+const SECURITY_ITEMS = [
   {
-    num: "01 / SELF-HOSTING",
-    title: "Ordinary self-hosting, upgraded",
-    desc: "Run CMSs (EmDash), real-time chat (Ember), personal APIs, and static sites on one VPS with automatic *.yourdomain.com wildcard routing.",
-    tag: "1 VPS · Wildcard HTTPS",
+    title: "Passkeys only",
+    struck: "passwords",
+    desc: "WebAuthn P-256 passkeys are the only login credential. Email OTP never signs you in — it only authorizes passkey enrollment and recovery.",
+    tag: "WebAuthn P-256",
   },
   {
-    num: "02 / HEADLESS PAAS",
-    title: "Build your own PaaS frontend",
-    desc: "Elmofire is headless-first with a complete Void-compatible HTTP API. Wrap it with your own dashboard, billing, onboarding, and domain.",
-    tag: "Headless API · Bring your UI",
+    title: "Fail-closed secrets",
+    struck: "",
+    desc: "Missing master secrets reject unsigned uploads, internal routes, and owner claim instead of falling back. Project secrets are AES-256-GCM sealed.",
+    tag: "AES-256-GCM · 0600",
   },
   {
-    num: "03 / TEAM CLOUD",
-    title: "Private team cloud on your hardware",
-    desc: "Give your team branch previews, RBAC, passkey authentication, Zero Trust protection, and live tail logs inside your own VPC or homelab.",
-    tag: "Teams · Previews · Tail logs",
+    title: "Edge Zero Trust & RBAC",
+    struck: "",
+    desc: "Gate any app or preview deployment behind passkey authentication in one command, with team roles and scoped deploy tokens.",
+    tag: "void zero-trust · RBAC",
   },
   {
-    num: "04 / EDGE + MICROVM",
-    title: "Edge Workers + Firecracker lab",
-    desc: "Pair millisecond Workers and Durable Objects with full Linux Firecracker microVMs for sandboxes, AI agents, and custom runtimes.",
-    tag: "Workers + KVM Containers",
+    title: "KVM hardware isolation",
+    struck: "",
+    desc: "Every sandbox, container, and Git CI build executes inside its own Firecracker microVM kernel over virtio-vsock — no shared host kernel.",
+    tag: "Firecracker KVM · vsock",
   },
+];
+
+const DEPLOY_MODES = [
+  {
+    label: "SINGLE VPS",
+    title: "One server. Full cloud.",
+    desc: "Run setup-vps.sh on any Linux KVM box to get automatic *.yourdomain.com TLS, nightly encrypted SQLite backups, and zero Docker overhead.",
+    tag: "setup-vps.sh · Caddy / Tunnel",
+  },
+  {
+    label: "AGENT INFRASTRUCTURE",
+    title: "Sandboxes for every agent.",
+    desc: "Give coding agents, computer-use loops, and untrusted code execution a dedicated Linux microVM via REST API — snapshot and wake in 6.1 ms.",
+    tag: "POST /sandboxes · 6.1 ms wake",
+  },
+  {
+    label: "HEADLESS PAAS ENGINE",
+    title: "Build your own platform.",
+    desc: "Wrap Elmofire's Void-compatible HTTP API with your own dashboard, billing, and domain — or run it straight from the CLI for your team.",
+    tag: "Headless API · Apache-2.0",
+  },
+];
+
+const BENCH_BARS = [
+  { label: "Snapshot restore (PUT /snapshot/load)", val: "6.1 ms", pct: 4, accent: true },
+  { label: "Restore → first guest exec (vsock)", val: "54.8 ms", pct: 23, accent: true },
+  { label: "Cold Firecracker boot → guest exec", val: "243 ms", pct: 100, accent: false },
 ];
 
 export default function Home(props: BludPageProps) {
   const startHref = props.guides[0]?.href ?? `${props.root}guide/getting-started.html`;
-  const refHref = props.namespaces[0]?.href ?? `${props.root}api/elmo.core/index.html`;
+  const sandboxesHref = `${props.root}guide/sandboxes.html`;
+  const benchHref = `${props.root}guide/benchmarks.html`;
   const repoHref = props.repository || "https://github.com/ryuzcorp/elmofire";
 
   return (
     <div class="ef-page">
       <div class="ef-rail">
-        {/* HERO — full-bleed interactive Three.js 3D Elmofire ship background */}
+        {/* HERO — Full-bleed interactive 3D ship + fluid ocean */}
         <section class="ef-band ef-hero ef-hero-full">
           <Ticks />
           <HeroShip3D posterSrc={`${props.root}media/ship-poster.webp`} />
           <div class="ef-hero-content">
             <div class="ef-hero-pill">
               <span class="ef-spark" aria-hidden="true" />
-              <span>
-                Elmofire {props.version || "0.1"} · Written in Blood · Apache-2.0
-              </span>
+              <span>Open-Source · Apache-2.0 · v{props.version || "0.1"}</span>
             </div>
             <h1 class="ef-h1">
-              Self-hosted edge PaaS,
+              Workers and microVMs.
               <br />
-              <span class="ef-cyan">written in Blood.</span>
+              <span class="ef-cyan">On your own servers.</span>
             </h1>
             <p class="ef-hero-lead">
-              Run Cloudflare Worker APIs, Durable Objects, SQLite/D1, KV, R2, and{" "}
-              <strong>Firecracker microVM Containers</strong> on your own servers — with zero Docker and full{" "}
+              Self-hosted Cloudflare Worker APIs, Durable Objects, SQLite, R2, and{" "}
+              <strong>Firecracker sandboxes</strong> — packed into a single 7.8 MiB binary with zero Docker and stock{" "}
               <code>void</code> CLI compatibility.
             </p>
             <div class="ef-cta-row">
               <a class="ef-btn ef-btn-primary" href={startHref}>
                 Get started →
               </a>
-              <a class="ef-btn ef-btn-ghost" href={refHref}>
-                API Reference
+              <a class="ef-btn ef-btn-ghost" href={repoHref} rel="noopener">
+                View on GitHub
               </a>
             </div>
             <div class="ef-hero-install">
               <InstallBar />
             </div>
           </div>
-          <div class="ef-hero-badge" aria-hidden="true">
-            <span>THREE.JS WEBGL · 17 MiB KERNEL</span>
-            <span class="ef-cyan">p99 282 ms</span>
+        </section>
+
+        {/* MEASURED PRODUCTION METRICS BAR */}
+        <section class="ef-band ef-metrics" aria-label="Measured production benchmarks">
+          <div class="ef-metric">
+            <div class="ef-metric-val">
+              <span class="ef-cyan">6.1 ms</span>
+            </div>
+            <div class="ef-metric-lbl">Firecracker snapshot restore (median)</div>
+          </div>
+          <div class="ef-metric">
+            <div class="ef-metric-val">243 ms</div>
+            <div class="ef-metric-lbl">Cold microVM boot to guest exec (p50)</div>
+          </div>
+          <div class="ef-metric">
+            <div class="ef-metric-val">4.7 MiB</div>
+            <div class="ef-metric-lbl">Live control-plane RSS (7.8 MiB binary)</div>
+          </div>
+          <div class="ef-metric">
+            <div class="ef-metric-val">Zero Docker</div>
+            <div class="ef-metric-lbl">17 MiB KVM + /dev/fuse kernel, vsock</div>
           </div>
         </section>
 
-        {/* METRICS STRIP */}
-        <section class="ef-band ef-metrics" aria-label="Platform benchmarks and highlights">
-          <div class="ef-metric">
-            <div class="ef-metric-val">252 ms p50</div>
-            <div class="ef-metric-lbl">Firecracker cold start (p99 282 ms)</div>
+        {/* DEPLOY WITH ONE COMMAND — Void.cloud inspired centered section */}
+        <section id="workflow" class="ef-band ef-section-pad">
+          <Ticks />
+          <div class="ef-head-center">
+            <p class="ef-eyebrow">
+              <span class="ef-spark" aria-hidden="true" />
+              <span>One Workflow</span>
+            </p>
+            <h2 class="ef-h2">Deploy with one command.</h2>
+            <p class="ef-lead">
+              Point the stock <code>void</code> CLI at your instance to ship Workers, manage encrypted secrets, run Firecracker CI builds, and spin up agent sandboxes.
+            </p>
           </div>
-          <div class="ef-metric">
-            <div class="ef-metric-val">17 MiB Kernel</div>
-            <div class="ef-metric-lbl">KVM + /dev/fuse, zero Docker</div>
+          <div class="ef-showcase-wrap">
+            <CliPreview />
           </div>
-          <div class="ef-metric">
-            <div class="ef-metric-val">1 Binary</div>
-            <div class="ef-metric-lbl">Control plane, proxy, WS relay</div>
-          </div>
-          <div class="ef-metric">
-            <div class="ef-metric-val">void@1.22.0</div>
-            <div class="ef-metric-lbl">Stock CLI, passkeys only</div>
+          <div class="ef-mini-strip">
+            <div>
+              <strong>Stock void@1.22.0 CLI</strong>
+              <span>Discovery, deploy, rollback, secrets, Zero Trust, and tail logs out of the box.</span>
+            </div>
+            <div>
+              <strong>Git PR Previews &amp; SSE Logs</strong>
+              <span>Automatic preview URLs on pull requests with live push-streamed Firecracker CI logs.</span>
+            </div>
+            <div>
+              <strong>Encrypted S3 / R2 Backups</strong>
+              <span>Online WAL SQLite snapshots with AES-256 encryption and one-command restore.</span>
+            </div>
           </div>
         </section>
 
-        {/* PROVEN WITH REAL APPS */}
+        {/* AGENT SANDBOXES & FIRECRACKER MICROVMS — E2B / Boat.dev energy */}
+        <section id="sandboxes" class="ef-band ef-section-pad">
+          <Ticks />
+          <div class="ef-head-row">
+            <div>
+              <p class="ef-eyebrow">
+                <span class="ef-spark" aria-hidden="true" />
+                <span>Firecracker MicroVMs</span>
+              </p>
+              <h2 class="ef-h2">
+                Every agent gets a machine.
+                <br />
+                <span class="ef-cyan">Wake it in 6 milliseconds.</span>
+              </h2>
+              <p class="ef-lead">
+                Run untrusted code, AI agent loops, and <code>@cloudflare/computer</code> workloads inside hardware-isolated Linux microVMs — with a clean REST API, <code>ctx.container</code> bindings, and full memory snapshots.
+              </p>
+            </div>
+            <div class="ef-head-actions">
+              <a class="ef-btn ef-btn-ghost" href={sandboxesHref}>
+                Sandbox API docs →
+              </a>
+            </div>
+          </div>
+
+          <div class="ef-split">
+            <ContainerInspector />
+            <div class="ef-schematic">
+              <p class="ef-sch-title">Measured on Production KVM (n=5)</p>
+              <div class="ef-bench-list">
+                {BENCH_BARS.map((b) => (
+                  <div key={b.label} class="ef-bench-row">
+                    <div class="ef-bench-meta">
+                      <span>{b.label}</span>
+                      <strong class={b.accent ? "ef-cyan" : ""}>{b.val}</strong>
+                    </div>
+                    <div class="ef-bench-track">
+                      <div
+                        class="ef-bench-fill"
+                        data-accent={b.accent ? "true" : "false"}
+                        style={`width:${b.pct}%`}
+                      />
+                    </div>
+                  </div>
+                ))}
+              </div>
+              <ul class="ef-spec-list">
+                <li>
+                  <span>Hypervisor</span>
+                  <span class="ef-cyan">Firecracker KVM</span>
+                </li>
+                <li>
+                  <span>Host transport</span>
+                  <span>virtio-vsock (zero TAP/bridge)</span>
+                </li>
+                <li>
+                  <span>Guest kernel</span>
+                  <span>17 MiB vmlinux + /dev/fuse</span>
+                </li>
+                <li>
+                  <span>Filesystem</span>
+                  <span>RO rootfs + 256 MiB ext4 scratch</span>
+                </li>
+                <li>
+                  <span>Reproduce</span>
+                  <a href={benchHref} class="ef-inline-link">./scripts/bench-workers.sh →</a>
+                </li>
+              </ul>
+            </div>
+          </div>
+        </section>
+
+        {/* CLOUDFLARE WORKER APIS */}
+        <section id="worker-apis" class="ef-band">
+          <Ticks />
+          <div class="ef-section-pad ef-section-tight">
+            <p class="ef-eyebrow">
+              <span class="ef-spark" aria-hidden="true" />
+              <span>Edge Primitives</span>
+            </p>
+            <h2 class="ef-h2">Standard Worker APIs. Zero lock-in.</h2>
+            <p class="ef-lead">
+              Keep the Cloudflare developer model you already know—Workers, Durable Objects, SQLite, KV, and R2—running natively on your own Linux servers. Compiled to a lean standalone binary in Blood alongside the Blade runtime.
+            </p>
+          </div>
+          <div class="ef-grid-3">
+            {WORKER_APIS.map((item) => (
+              <article key={item.title} class="ef-cell">
+                <h3>{item.title}</h3>
+                <p>{item.desc}</p>
+                <span class="ef-cell-tag">{item.tag}</span>
+              </article>
+            ))}
+          </div>
+        </section>
+
+        {/* PROVEN IN PRODUCTION */}
         <section id="proven" class="ef-band">
           <Ticks />
           <div class="ef-section-pad ef-section-tight">
             <p class="ef-eyebrow">
               <span class="ef-spark" aria-hidden="true" />
-              <span>00 // Proven in Production</span>
+              <span>Proven Workloads</span>
             </p>
-            <h2 class="ef-h2">Real Cloudflare workloads. Self-hosted today.</h2>
+            <h2 class="ef-h2">Real apps running on Elmofire today.</h2>
           </div>
           <div class="ef-grid-2 ef-proof-grid">
             {PROVEN_APPS.map((item) => (
@@ -266,7 +378,7 @@ export default function Home(props: BludPageProps) {
                 href={item.href.startsWith("http") ? item.href : `${props.root}${item.href}`}
                 rel={item.href.startsWith("http") ? "noopener" : undefined}
               >
-                <span class="ef-cell-num">{item.num}</span>
+                <span class="ef-cell-num">{item.badge}</span>
                 <h3>{item.title} →</h3>
                 <p>{item.desc}</p>
                 <span class="ef-cell-tag">{item.tag}</span>
@@ -275,189 +387,22 @@ export default function Home(props: BludPageProps) {
           </div>
         </section>
 
-        {/* CLOUDFLARE WORKER APIS */}
-        <section id="worker-apis" class="ef-band">
-          <Ticks />
-          <div class="ef-section-pad">
-            <p class="ef-eyebrow">
-              <span class="ef-spark" aria-hidden="true" />
-              <span>01 // Cloudflare Worker APIs</span>
-            </p>
-            <h2 class="ef-h2">Standard edge primitives. Local native speed.</h2>
-            <p class="ef-lead">
-              Deploy standard Cloudflare Workers apps — from Astro + EmDash CMS to real-time Durable Object apps like Ember — directly onto your own hardware via BLADE.
-            </p>
-          </div>
-          <div class="ef-grid-3">
-            {WORKER_APIS.map((item) => (
-              <article key={item.num} class="ef-cell">
-                <span class="ef-cell-num">{item.num}</span>
-                <h3>{item.title}</h3>
-                <p>{item.desc}</p>
-                <span class="ef-cell-tag">{item.tag}</span>
-              </article>
-            ))}
-          </div>
-        </section>
-
-        {/* CLOUDFLARE CONTAINERS ON FIRECRACKER */}
-        <section id="containers" class="ef-band ef-section-pad">
-          <Ticks />
-          <p class="ef-eyebrow">
-            <span class="ef-spark" aria-hidden="true" />
-            <span>02 // Cloudflare Containers on Firecracker</span>
-          </p>
-          <h2 class="ef-h2">
-            Real Linux microVMs. <span class="ef-cyan">Zero Docker daemon.</span>
-          </h2>
-          <p class="ef-lead">
-            Elmofire implements Cloudflare's <code>ctx.container</code> API on top of Firecracker microVMs over KVM — giving every container a dedicated kernel, writable ext4 scratch disk, and hardware isolation.
-          </p>
-
-          <div class="ef-split">
-            <ContainerInspector />
-            <div class="ef-schematic">
-              <p class="ef-sch-title">Request Isolation Path</p>
-              <div class="ef-stack-node">
-                <div class="ef-stack-name">elmo edge proxy</div>
-                <div class="ef-stack-sub">Wildcard *.domain TLS · Zero Trust check</div>
-              </div>
-              <div class="ef-stack-arrow">↓</div>
-              <div class="ef-stack-node">
-                <div class="ef-stack-name">BLADE Worker + Durable Object</div>
-                <div class="ef-stack-sub">ctx.container.start() · getTcpPort()</div>
-              </div>
-              <div class="ef-stack-arrow">↓</div>
-              <div class="ef-stack-node" data-accent="true">
-                <div class="ef-stack-name">Firecracker microVM (KVM)</div>
-                <div class="ef-stack-sub">vmlinux · rootfs · writable ext4 scratch</div>
-              </div>
-              <ul class="ef-spec-list">
-                <li>
-                  <span>Runtime</span>
-                  <span class="ef-cyan">Firecracker v1.19+</span>
-                </li>
-                <li>
-                  <span>Container daemon</span>
-                  <span>None required</span>
-                </li>
-                <li>
-                  <span>Filesystem</span>
-                  <span>Per-VM ext4 scratch</span>
-                </li>
-                <li>
-                  <span>Lifecycle</span>
-                  <span>Auto-sleep + cold wake</span>
-                </li>
-              </ul>
-            </div>
-          </div>
-        </section>
-
-        {/* WRITTEN IN BLOOD & SELF-HOSTING */}
-        <section id="self-hosting" class="ef-band ef-section-pad">
-          <Ticks />
-          <p class="ef-eyebrow">
-            <span class="ef-spark" aria-hidden="true" />
-            <span>03 // Written in Blood · Self-Hosting</span>
-          </p>
-          <h2 class="ef-h2">One native stack. Run it anywhere.</h2>
-          <p class="ef-lead">
-            Built end-to-end in Blood on <code>bxum</code> and <code>blade</code> — no JVM, no heavy orchestrator, no cloud lock-in. Install with <code>mise</code>, run via GHCR Docker, or drop a binary onto Linux amd64/arm64.
-          </p>
-
-          <div class="ef-flow">
-            <div class="ef-flow-card">
-              <span class="ef-cell-num">CONTROL PLANE</span>
-              <h3>elmo</h3>
-              <p>Single native Blood binary serving the Void API, SQLite state, artifact store, OAuth/passkeys, and tenant proxy.</p>
-            </div>
-            <div class="ef-flow-arrow" aria-hidden="true">
-              →
-            </div>
-            <div class="ef-flow-card" data-accent="true">
-              <span class="ef-cell-num">EXECUTION</span>
-              <h3>blade + kvm</h3>
-              <p>Per-project isolated Worker runtimes, Durable Objects, SQLite/D1, and Firecracker microVM Containers.</p>
-            </div>
-            <div class="ef-flow-arrow" aria-hidden="true">
-              →
-            </div>
-            <div class="ef-flow-card">
-              <span class="ef-cell-num">EDGE ROUTING</span>
-              <h3>*.yourdomain.com</h3>
-              <p>Automatic production, branch preview, and custom domain routing with WebSockets and asset passthrough.</p>
-            </div>
-          </div>
-        </section>
-
-        {/* VOID CLI, TEAMS & GIT */}
-        <section id="void-cli" class="ef-band ef-section-pad">
-          <Ticks />
-          <p class="ef-eyebrow">
-            <span class="ef-spark" aria-hidden="true" />
-            <span>04 // Void CLI · Teams · Git</span>
-          </p>
-          <h2 class="ef-h2">Stock Void CLI. Teams and Git built in.</h2>
-          <p class="ef-lead">
-            Point the unmodified <code>void@1.22.0</code> CLI at your instance with <code>VOID_API_URL</code>. Manage projects, encrypted secrets, custom domains, RBAC invitations, Zero Trust rules, and Git branch previews.
-          </p>
-
-          <div class="ef-split">
-            <CliPreview />
-            <div class="ef-schematic">
-              <p class="ef-sch-title">Verified Void Capabilities</p>
-              <ul class="ef-spec-list" style="margin-top:0;padding-top:0;border-top:0">
-                <li>
-                  <span>Discovery</span>
-                  <span class="ef-cyan">/.well-known/void-platform</span>
-                </li>
-                <li>
-                  <span>Auth</span>
-                  <span>Passkey + cross-machine CLI token</span>
-                </li>
-                <li>
-                  <span>Projects</span>
-                  <span>list · link · status · deploy · rollback</span>
-                </li>
-                <li>
-                  <span>Secrets</span>
-                  <span>put · list · delete (auto-restart)</span>
-                </li>
-                <li>
-                  <span>Teams</span>
-                  <span>invite · pending · RBAC roles</span>
-                </li>
-                <li>
-                  <span>Edge</span>
-                  <span>domains · zero-trust · purge-cache</span>
-                </li>
-                <li>
-                  <span>Observability</span>
-                  <span>tail logs · request summaries</span>
-                </li>
-              </ul>
-            </div>
-          </div>
-        </section>
-
-        {/* SECURITY MODEL */}
+        {/* SECURITY BUILT-IN */}
         <section id="security" class="ef-band">
           <Ticks />
-          <div class="ef-section-pad">
+          <div class="ef-section-pad ef-section-tight">
             <p class="ef-eyebrow">
               <span class="ef-spark" aria-hidden="true" />
-              <span>05 // Fail-Closed Security Model</span>
+              <span>Security Built-In</span>
             </p>
-            <h2 class="ef-h2">No passwords. No silent fallbacks.</h2>
+            <h2 class="ef-h2">Fail-closed by default.</h2>
             <p class="ef-lead">
-              Every security boundary in Elmofire fails closed when misconfigured — from required master secrets to passkey-only authentication and hardware VM isolation.
+              No passwords, no silent fallbacks, and no shared container daemons. Every control-plane and execution boundary fails closed when misconfigured.
             </p>
           </div>
           <div class="ef-grid-2">
             {SECURITY_ITEMS.map((item) => (
-              <article key={item.num} class="ef-cell">
-                <span class="ef-cell-num">{item.num}</span>
+              <article key={item.title} class="ef-cell">
                 <h3>
                   {item.title}
                   {item.struck ? <span class="ef-struck">{item.struck}</span> : null}
@@ -469,23 +414,20 @@ export default function Home(props: BludPageProps) {
           </div>
         </section>
 
-        {/* USE CASES */}
+        {/* BUILT FOR — 3 DEPLOYMENT MODES */}
         <section id="use-cases" class="ef-band">
           <Ticks />
-          <div class="ef-section-pad">
+          <div class="ef-section-pad ef-section-tight">
             <p class="ef-eyebrow">
               <span class="ef-spark" aria-hidden="true" />
-              <span>06 // Built For</span>
+              <span>Your Infrastructure</span>
             </p>
-            <h2 class="ef-h2">One engine. Four ways to run it.</h2>
-            <p class="ef-lead">
-              Use Elmofire out of the box as a personal cloud, or embed its headless API underneath your own platform product.
-            </p>
+            <h2 class="ef-h2">One engine. Three ways to run it.</h2>
           </div>
-          <div class="ef-grid-2">
-            {USE_CASES.map((item) => (
-              <article key={item.num} class="ef-cell">
-                <span class="ef-cell-num">{item.num}</span>
+          <div class="ef-grid-3">
+            {DEPLOY_MODES.map((item) => (
+              <article key={item.title} class="ef-cell">
+                <span class="ef-cell-num">{item.label}</span>
                 <h3>{item.title}</h3>
                 <p>{item.desc}</p>
                 <span class="ef-cell-tag">{item.tag}</span>
@@ -494,12 +436,12 @@ export default function Home(props: BludPageProps) {
           </div>
         </section>
 
-        {/* DOCS & BLOOD REFERENCE BRIDGE */}
+        {/* DOCS & REFERENCE */}
         <section class="ef-band">
           <Ticks />
           <div class="ef-bridge">
             <div class="ef-bridge-col">
-              <h3>Documentation Guides</h3>
+              <h3>Documentation</h3>
               <ul class="ef-doc-list">
                 {props.guides.map((g) => (
                   <li key={g.href}>
@@ -512,7 +454,7 @@ export default function Home(props: BludPageProps) {
               </ul>
             </div>
             <div class="ef-bridge-col">
-              <h3>Blood Packages ({props.namespaces.length})</h3>
+              <h3>Internal Packages ({props.namespaces.length})</h3>
               <div class="ef-pkg-chips">
                 {props.namespaces.map((ns) => (
                   <a key={ns.name} class="ef-pkg-chip" href={ns.href}>
@@ -527,18 +469,16 @@ export default function Home(props: BludPageProps) {
         {/* FINAL CTA */}
         <section class="ef-band ef-final">
           <Ticks />
-          <img src={`${props.root}media/logo-icon.webp`} alt="" width="72" height="72" loading="lazy" />
-          <h2>
-            Deploy on your own edge.
-          </h2>
+          <img src={`${props.root}media/logo-icon.webp`} alt="" width="64" height="64" loading="lazy" />
+          <h2>Own your edge. Set sail.</h2>
           <p>
-            Open-source under Apache-2.0. Install the CLI in seconds and own your Workers, Durable Objects, and Firecracker Containers.
+            Open-source under Apache-2.0. Bootstrap a VPS in minutes and run Workers, Durable Objects, and Firecracker sandboxes on your own terms.
           </p>
           <div class="ef-cta-row">
             <a class="ef-btn ef-btn-primary" href={startHref}>
               Read the docs →
             </a>
-            <a class="ef-btn ef-btn-ghost" href={repoHref}>
+            <a class="ef-btn ef-btn-ghost" href={repoHref} rel="noopener">
               GitHub Repository
             </a>
           </div>

@@ -1,54 +1,59 @@
 import { atom } from "ilha";
 
-type Flow = "deploy" | "security" | "teams" | "git";
+type Flow = "deploy" | "sandboxes" | "git" | "security";
 
-const FLOWS: Record<Flow, { label: string; cmd: string; out: string }> = {
+const FLOWS: Record<Flow, { label: string; title: string; cmd: string; out: string }> = {
   deploy: {
     label: "Deploy",
-    cmd: `$ npx void connect https://api.elmofire.com
-$ npx void project list
+    title: "void-cli — deploy",
+    cmd: `$ VOID_API_URL=https://api.elmofire.com npx void connect
 $ npx void deploy`,
-    out: `● Connected to Elmofire (void platform 1.22.0)
-● Projects: counter, blood-counter, emdash, ember, container-hello
-● Deployed → https://ember.elmofire.com (production · 42 ms)`,
+    out: `✓ Connected to Elmofire (void@1.22.0)
+✓ Bundled Worker + Durable Objects + static assets
+✓ Live → https://app.yourdomain.com (production)`,
   },
-  security: {
-    label: "Secrets & Zero Trust",
-    cmd: `$ npx void secret put DATABASE_KEY
-$ npx void zero-trust protect
-$ npx void token create --name ci-deploy`,
-    out: `● Secret DATABASE_KEY sealed with AES-256-GCM (synced 0600)
-● Zero Trust enabled · passkey session required on edge
-● Created scoped deploy token ef_tok_••••••••`,
-  },
-  teams: {
-    label: "Teams & RBAC",
-    cmd: `$ npx void team invite dev@studio.org --role developer
-$ npx void team list
-$ npx void logs --tail`,
-    out: `● Invitation issued (passkey enrollment link)
-● Members: owner (ryuzer), developer (dev@studio.org)
-● Streaming BLADE tail traces + HTTP status summaries...`,
+  sandboxes: {
+    label: "Sandboxes",
+    title: "elmo — firecracker sandboxes",
+    cmd: `$ elmo sandboxes create
+$ elmo sandboxes exec sbx_a91f4c02 /bin/sh -c "pytest -q"
+$ elmo sandboxes snapshot sbx_a91f4c02 warm
+$ elmo sandboxes restore sbx_a91f4c02 warm`,
+    out: `✓ Booted Firecracker microVM sbx_a91f4c02 (243 ms, 256 MiB)
+✓ 42 passed in 0.84s (exitCode: 0)
+✓ Snapshot "warm" saved (13.9 KB state + RAM)
+✓ Restored sbx_a91f4c02 in 6.1 ms`,
   },
   git: {
-    label: "Git & Previews",
-    cmd: `$ git push origin feat/firecracker-cache
-$ npx void status
-$ npx void purge-cache`,
-    out: `● Jailed bwrap build triggered for feat/firecracker-cache
-● Preview live → https://feat-firecracker-cache.ember.elmofire.com
-● Purged 14 cached responses across edge`,
+    label: "Git CI",
+    title: "github — firecracker builds",
+    cmd: `$ elmo github link my-app acme/my-app --branch main
+$ git push origin feat/agent-tools
+$ elmo builds logs my-app bld_14 --follow`,
+    out: `✓ Webhook HMAC verified · Firecracker CI sandbox started
+✓ Mounted flock-protected ext4 npm cache (/dev/vdc)
+✓ Streaming SSE build logs → preview live at pr-42.my-app.yourdomain.com`,
+  },
+  security: {
+    label: "Zero Trust",
+    title: "security — passkeys & secrets",
+    cmd: `$ npx void secret put OPENAI_API_KEY
+$ npx void zero-trust protect
+$ npx void team invite alex@acme.dev --role developer`,
+    out: `✓ Secret sealed with AES-256-GCM (0600, runtime reloaded)
+✓ Edge Zero Trust active · WebAuthn passkey required
+✓ Passkey invite issued for alex@acme.dev (developer)`,
   },
 };
 
-const ORDER: readonly Flow[] = ["deploy", "security", "teams", "git"];
+const ORDER: readonly Flow[] = ["deploy", "sandboxes", "git", "security"];
 
 export const CliPreview = () => {
   const flow = atom<Flow>("deploy");
   const cur = FLOWS[flow()];
 
   return (
-    <div class="ef-code-panel">
+    <div class="ef-code-panel ef-term-window">
       <div class="ef-install-head">
         <div class="ef-tabs" role="tablist">
           {ORDER.map((key) => (
@@ -65,6 +70,7 @@ export const CliPreview = () => {
             </button>
           ))}
         </div>
+        <span class="ef-term-title">{cur.title}</span>
       </div>
       <div class="ef-code-body">
         <pre>
