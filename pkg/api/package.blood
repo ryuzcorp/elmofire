@@ -19,7 +19,7 @@ Package {
         Dep { name: "elmo.tail", caps: [] }
         Dep { name: "elmo.email", caps: [] }
         Dep { name: "elmo.builder", caps: [] }
-        Dep { name: "oidc", source: .Git { url: "https://github.com/ryuzcorp/blade.git", tag: "v0.1.0-beta.22", path: "pkg/oidc" }, caps: [.Clock, .Fs, .Random] }
-        Dep { name: "worker", source: .Git { url: "https://github.com/ryuzcorp/blade.git", tag: "v0.1.0-beta.22", path: "pkg/worker" }, caps: [.Clock, .Fs, .Net, .Random, .Scheduler, .Stdio], allow_ffi: true }
+        Dep { name: "oidc", source: .Git { url: "https://github.com/ryuzcorp/blade.git", tag: "v0.1.0-beta.23", path: "pkg/oidc" }, caps: [.Clock, .Fs, .Random] }
+        Dep { name: "worker", source: .Git { url: "https://github.com/ryuzcorp/blade.git", tag: "v0.1.0-beta.23", path: "pkg/worker" }, caps: [.Clock, .Fs, .Net, .Random, .Scheduler, .Stdio], allow_ffi: true }
     ]
 }
