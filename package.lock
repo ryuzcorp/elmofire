@@ -3,10 +3,10 @@ Lock {
     LockedDep {
       name: "artifact"
       url: "https://github.com/ryuzcorp/blade.git"
-      version: "0.1.0-beta.28"
-      ref: "refs/tags/v0.1.0-beta.28"
-      commit: "89aa7e15e634248f6500ba9b9efbace8131124dd"
-      hash: "blake3:26fe65161435ea4bd4958933df9d9fefd2873fe0531b7da0d3240ce97337c816"
+      version: "0.1.0-beta.29"
+      ref: "refs/tags/v0.1.0-beta.29"
+      commit: "47586f8ef2b2cc6510ce1368af2c390b0e6fdb11"
+      hash: "blake3:2e404d5874807b95f5b1841ac5ce0434a1c429477973d811118c1b678a7868fa"
       path: "pkg/artifact"
     }
     LockedDep {
@@ -165,10 +165,10 @@ Lock {
     LockedDep {
       name: "oidc"
       url: "https://github.com/ryuzcorp/blade.git"
-      version: "0.1.0-beta.28"
-      ref: "refs/tags/v0.1.0-beta.28"
-      commit: "89aa7e15e634248f6500ba9b9efbace8131124dd"
-      hash: "blake3:8192cee6560fb266eb475755d170092d03b730b97b9fef4ffe2db62edfd1e84f"
+      version: "0.1.0-beta.29"
+      ref: "refs/tags/v0.1.0-beta.29"
+      commit: "47586f8ef2b2cc6510ce1368af2c390b0e6fdb11"
+      hash: "blake3:8dbfdecfc5792462d605571d078060b42b24c03de6bd55caa6c6fc41bc696844"
       path: "pkg/oidc"
       caps: [.Clock, .Fs, .Random]
     }
@@ -203,10 +203,10 @@ Lock {
     LockedDep {
       name: "worker"
       url: "https://github.com/ryuzcorp/blade.git"
-      version: "0.1.0-beta.28"
-      ref: "refs/tags/v0.1.0-beta.28"
-      commit: "89aa7e15e634248f6500ba9b9efbace8131124dd"
-      hash: "blake3:75ef68e0f38c4a5c9de6dee3dc10f62cbaf27e5b51bd6618f2ec18c74e18788d"
+      version: "0.1.0-beta.29"
+      ref: "refs/tags/v0.1.0-beta.29"
+      commit: "47586f8ef2b2cc6510ce1368af2c390b0e6fdb11"
+      hash: "blake3:dae837e5cb97f15f7c3d3ba943dacee3670808108836b0e22bee993a42760c29"
       path: "pkg/worker"
       caps: [.Clock, .Fs, .Net, .Random, .Scheduler, .Stdio]
       allow_ffi: true

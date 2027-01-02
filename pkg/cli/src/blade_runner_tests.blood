@@ -134,3 +134,15 @@ test "github build repo and ref validators block traversal and injection" {
     assert !is_safe_git_ref("main;id")
     assert !is_safe_git_ref("a..b")
 }
+
+test "decode_chunked_body decodes valid frames and rejects oversized bodies" {
+    let raw = std.bytes.of_str("5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n")
+    let .Ok(decoded) = decode_chunked_body(raw.view_of(), 64) else { assert false; return }
+    assert std.text.from_utf8_lossy(decoded.view_of()) == "hello world"
+
+    let too_big = decode_chunked_body(raw.view_of(), 8)
+    assert too_big is .Err
+
+    let bad = decode_chunked_body(std.bytes.of_str("zzz\r\n").view_of(), 64)
+    assert bad is .Err
+}

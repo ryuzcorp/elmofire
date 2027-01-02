@@ -12,6 +12,7 @@ import { readParam } from "../../lib/webauthn";
 interface CliApproveProps {
   clientId?: string;
   scope?: string;
+  resource?: string;
   redirectUri?: string;
   state?: string;
 }
@@ -59,10 +60,14 @@ const CliApprove = (props: CliApproveProps) => {
   const statusError = atom("");
   const clientId = readParam("client_id", props.clientId) || "void-cli";
   const scope = readParam("scope", props.scope) || "deploy";
+  const resource = readParam("resource", props.resource);
   const redirectUri = readParam("redirect_uri", props.redirectUri) || readParam("redirect");
   const state = readParam("state", props.state);
   const codeChallenge = readParam("code_challenge");
   const scopes = scope.split(/\s+/).filter(Boolean);
+  const isMcp =
+    resource.replace(/\/$/, "").endsWith("/mcp") ||
+    scopes.some((s) => s === "mcp:read" || s === "mcp:deploy" || s.startsWith("mcp:"));
   // Loopback callback target returned by `/auth/link/confirm` (secondary
   // action when the CLI runs on this same machine).
   const redirectTo = atom("");
@@ -128,6 +133,12 @@ const CliApprove = (props: CliApproveProps) => {
       // only flips the copy/loopback emphasis when the CLI's callback is
       // unreachable.
       const target = out.redirect_to ?? "";
+      // MCP OAuth clients listen on loopback and complete PKCE exchange right away —
+      // never mint a long-lived 30-day CLI token for them.
+      if (isMcp && target) {
+        window.location.href = target;
+        return;
+      }
       redirectTo.set(target);
       loopbackUnreachable.set(false);
       void fetchManualToken();

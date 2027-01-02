@@ -2,7 +2,15 @@
 
 Connect AI coding agents directly to Elmofire over **Streamable HTTP** (`POST /mcp`) with **OAuth 2.1 + PKCE (`S256`)** and RFC 9728 discovery.
 
-Endpoint:
+MCP is **opt-in (disabled by default)**. Enable it on your server with:
+
+```bash
+ELMO_MCP_ENABLED=true
+```
+
+When disabled, `/mcp`, `/.well-known/oauth-protected-resource*`, and `POST /oauth/register` return `404`, and `/.well-known/oauth-authorization-server` omits `registration_endpoint` and MCP scopes.
+
+Endpoint (when enabled):
 
 ```text
 https://api.elmofire.com/mcp

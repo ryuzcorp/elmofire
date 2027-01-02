@@ -18,6 +18,7 @@ Run Elmofire on a single Linux VM, homelab box, or bare-metal server. You need o
 | `ELMO_SECRET_KEY` | *(recommended)* | Persistent 32-byte key for AES-256-GCM sealing of project secrets |
 | `ELMO_INVITE_ONLY` | `false` | Restricts registration and OTP sends to invited or allowlisted emails |
 | `ELMO_ALLOWED_EMAILS` | *(empty)* | Comma-separated email allowlist when `ELMO_INVITE_ONLY=true` |
+| `ELMO_MCP_ENABLED` | `false` | Opt-in flag enabling `/mcp`, RFC 9728 metadata, and `POST /oauth/register` |
 | `ELMO_API_URL` | `http://127.0.0.1:8787` | Public control-plane origin (e.g. `https://api.elmofire.com`) |
 | `ELMO_APP_DOMAIN` | `apps.elmo.localhost` | Wildcard tenant domain (e.g. `elmofire.com`) |
 | `ELMO_PORT` | `8787` | Loopback HTTP listen port |

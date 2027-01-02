@@ -21,6 +21,7 @@ priv fn mcp_test_platform(api_url: str) -> elmo.core.PlatformConfig {
         app_domain: "apps.example.com",
         installation_id: "elmo-test-01",
         setup_pending: false,
+        mcp_enabled: true,
     }
 }
 
@@ -75,6 +76,57 @@ test "oauth metadata and form/scope/redaction helpers" {
     let (capped, was_trunc) = sanitize_mcp_logs("0123456789abcdef", 8)
     assert was_trunc
     assert capped.len() == 8
+
+    let disabled_meta = elmo.auth.OAuthServerMetadata.for_origin_with_mcp("https://api.elmofire.com", false)
+    assert disabled_meta.registration_endpoint.is_empty()
+    assert disabled_meta.scopes_supported.is_empty()
+}
+
+test "mcp disabled by default returns 404 on oauth register and caps dcr when enabled" {
+    provide { std.sys.Host, elmo.db.PersistNone, elmo.db.ProjectDbRecordOnly, elmo.artifacts.NoBlobStore, NoBuildTrigger, NoGithubLinkStore, LogOtpSender } {
+        let now = now_ms()
+        let authn = std.sync.Mutex.new(elmo.auth.AuthStore.new())
+        let aux = std.sync.Mutex.new(ControlAux.new())
+        let store = std.sync.Mutex.new(elmo.db.Repository.new())
+        let artifacts = std.sync.Mutex.new(elmo.artifacts.ArtifactIndex.new())
+        let inertia_cfg = bxum.inertia.Config.new(bxum.inertia.Assets.vite_dev("http://127.0.0.1:5173", "src/main.tsx"))
+        let off_platform = elmo.core.PlatformConfig {
+            display_name: "elmofire",
+            api_url: "http://127.0.0.1:8787",
+            proxy_url: "http://127.0.0.1:8787",
+            app_domain: "apps.example.com",
+            installation_id: "elmo-test-01",
+            setup_pending: false,
+            mcp_enabled: false,
+        }
+        let auth_cfg = AuthConfig {}
+        let ok: Option<()> = try {
+            let meta_resp = bxum.oneshot(
+                bxum.Request.new(.Get, "/.well-known/oauth-authorization-server"),
+                { mut r => routes(mut r, off_platform.clone(), inertia_cfg.clone(), store, artifacts, auth_cfg.clone(), aux, authn) },
+            )?
+            assert meta_resp.status == .Ok
+            assert !meta_resp.text().contains("/oauth/register")
+
+            let reg_req = bxum.Request.new(.Post, "/oauth/register").with_header("content-type", "application/json")
+            reg_req.body = .Ready { bytes: std.text.into_bytes(r#"{"client_name":"test","redirect_uris":["http://127.0.0.1:9999/cb"]}"#).into_vec() }
+            let reg_resp = bxum.oneshot(move reg_req, { mut r => routes(mut r, off_platform.clone(), inertia_cfg.clone(), store, artifacts, auth_cfg.clone(), aux, authn) })?
+            assert reg_resp.status == .NotFound
+
+            // DCR sliding window caps bursts at 10 / 10 min
+            let i: u64 = 0
+            while i < elmo.auth.DCR_MAX_PER_WINDOW {
+                assert authn.with { mut a => a.dcr_allowed(now + i) } is .Ok
+                i += 1
+            }
+            assert authn.with { mut a => a.dcr_allowed(now + 100) } is .Err
+        }
+        let _ = std.sync.Mutex.into_inner(move artifacts)
+        let _ = std.sync.Mutex.into_inner(move store)
+        let _ = std.sync.Mutex.into_inner(move aux)
+        let _ = std.sync.Mutex.into_inner(move authn)
+        assert ok is .Some
+    }
 }
 
 test "mcp auth gates, scope tiers, resources, prompts, diagnostics, and mutations" {

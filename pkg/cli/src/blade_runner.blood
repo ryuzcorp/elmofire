@@ -665,11 +665,58 @@ pub fn relay_websocket_to_blade(req: bxum.Request, mut out: bxum.Wire) needs { s
     std.sys.Net.close_quiet(move fd)
 }
 
+pub const MAX_BLADE_RESPONSE_BYTES: u64 = 16_777_216
+pub const MAX_BLADE_HEADER_BYTES: u64 = 65_536
+
+priv fn parse_hex_u64(raw: str) -> Option<u64> {
+    let s = raw.trim()
+    if s.is_empty() { return .None }
+    let val: u64 = 0
+    for b in std.bytes.of_str(s) {
+        if b == 0x3b { break }
+        let d: u64 = if b >= 0x30 && b <= 0x39 {
+            (b - 0x30).to_u64()
+        } else if b >= 0x41 && b <= 0x46 {
+            (b - 0x41 + 10).to_u64()
+        } else if b >= 0x61 && b <= 0x66 {
+            (b - 0x61 + 10).to_u64()
+        } else {
+            return .None
+        }
+        val = val * 16 + d
+    }
+    .Some(val)
+}
+
+/// Decodes an HTTP/1.1 `Transfer-Encoding: chunked` body with a hard size cap.
+pub fn decode_chunked_body(raw: [u8], max_bytes: u64) -> Result<Vec<u8>, str> {
+    let out: Vec<u8> = []
+    let pos: u64 = 0
+    let b = std.bytes.Bytes.new()
+    for ch in raw { b.push_byte(ch) }
+    while pos < b.len() {
+        let nl = std.bytes.find(b, pos, b.len(), "\r\n")
+        if nl >= b.len() { return .Err("incomplete chunk size") }
+        let size_text = std.text.from_utf8_lossy(b.view_range(pos, nl))
+        let .Some(sz) = parse_hex_u64(size_text) else {
+            return .Err("invalid chunk size")
+        }
+        pos = nl + 2
+        if sz == 0 { return .Ok(out) }
+        if out.len() + sz > max_bytes { return .Err("upstream response too large") }
+        if pos + sz + 2 > b.len() { return .Err("truncated chunk body") }
+        let chunk = b.view_range(pos, pos + sz)
+        for ch in chunk { out.push(ch) }
+        pos = pos + sz + 2
+    }
+    .Err("unterminated chunked response")
+}
+
 /// Proxies one full HTTP request (headers, cookies, binary body, query string)
-/// to `http://127.0.0.1:<port><path>[?<query>]` and preserves binary response
-/// bodies and all non-hop-by-hop headers (including multiple `Set-Cookie` and `Location`).
+/// directly over loopback TCP (`127.0.0.1:<port>`) without spawning `curl` or
+/// writing temp files, preserving binary bodies and multi-value headers.
 pub fn proxy_to_blade(
-    scratch_dir: str,
+    _scratch_dir: str,
     port: u16,
     method: str,
     req_path: str,
@@ -677,7 +724,7 @@ pub fn proxy_to_blade(
     raw_host: str,
     req_headers: bxum.HeaderMap,
     req_body: [u8],
-) -> Result<bxum.Response, str> needs { std.sys.Fs, std.sys.Process } {
+) -> Result<bxum.Response, str> needs { std.sys.Net } {
     if !allowed_proxy_method(method.clone()) {
         return .Err("unsupported HTTP method")
     }
@@ -687,51 +734,94 @@ pub fn proxy_to_blade(
         return .Err("invalid proxy target")
     }
     let full_target = if req_query.is_empty() { clean_path } else { "${clean_path}?${req_query}" }
-    let url = "http://127.0.0.1:${port}${full_target}"
-    let uniq = "${std.sys.Process.pid()}-${std.sync.next_unique_id()}"
-    let hdr_file = std.path.join(scratch_dir.clone(), "res-${uniq}.hdr")
-    let body_file = std.path.join(scratch_dir.clone(), "res-${uniq}.body")
-    let req_body_file = std.path.join(scratch_dir.clone(), "req-${uniq}.body")
-    defer {
-        let _ = try std.sys.Fs.remove(hdr_file.clone())
-        let _ = try std.sys.Fs.remove(body_file.clone())
-        let _ = try std.sys.Fs.remove(req_body_file.clone())
-    }
-    let args: Vec<str> = [
-        "curl", "-sS", "--max-time", "30",
-        "--proto", "=http",
-        "-X", method.clone(),
-        "-D", hdr_file.clone(),
-        "-o", body_file.clone(),
-        "-H", "Host: ${raw_host}",
-        "-H", "X-Forwarded-Host: ${raw_host}",
-        "-H", "X-Forwarded-Proto: https",
-    ].to_vec()
+    let head = "${method} ${full_target} HTTP/1.1\r\nHost: ${raw_host}\r\nX-Forwarded-Host: ${raw_host}\r\nX-Forwarded-Proto: https\r\nConnection: close\r\n"
     for f in req_headers.fields() {
-        if !is_hop_by_hop_header(f.name.clone()) && is_safe_header_pair(f.name.clone(), f.value.clone()) {
-            args.push("-H")
-            args.push("${f.name}: ${f.value}")
+        let low = std.text.lower(f.name.clone())
+        if low == "host" || low == "content-length" || is_hop_by_hop_header(f.name.clone()) {
+            continue
+        }
+        if is_safe_header_pair(f.name.clone(), f.value.clone()) {
+            head.push("${f.name}: ${f.value}\r\n")
         }
     }
     if req_body.len() > 0 {
-        if (try std.sys.Fs.write(req_body_file.clone(), req_body.to_vec())) is .Err(_) {
-            return .Err("failed to buffer request body")
+        head.push("Content-Length: ${req_body.len()}\r\n")
+    }
+    head.push("\r\n")
+
+    let .Ok(fd) = try std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .Some(std.os.Timespec { sec: 5, nsec: 0 })) else {
+        return .Err("failed to connect to blade")
+    }
+    let head_bytes = std.bytes.of_str(head)
+    if (try std.sys.Net.send(fd, head_bytes.view_of())) is .Err(_) {
+        std.sys.Net.close_quiet(move fd)
+        return .Err("failed to send request head to blade")
+    }
+    if req_body.len() > 0 {
+        if (try std.sys.Net.send(fd, req_body)) is .Err(_) {
+            std.sys.Net.close_quiet(move fd)
+            return .Err("failed to send request body to blade")
         }
-        args.push("--data-binary")
-        args.push("@${req_body_file}")
     }
-    args.push("--")
-    args.push(url)
-    let cmd = std.sys.argv_command(args)
-    cmd.stdout = .Capture
-    cmd.stderr = .Capture
-    cmd.timeout_ns = 32_000_000_000
-    try {
-        let _ = std.sys.Process.run(cmd)?
-    } catch {
-        _ => return .Err("upstream blade request failed"),
+
+    let buf = std.bytes.Bytes.new()
+    let head_end: u64 = 0
+    let ok_head = false
+    while true {
+        let at = std.bytes.find(buf, 0, buf.len(), "\r\n\r\n")
+        if at < buf.len() {
+            head_end = at
+            ok_head = true
+            break
+        }
+        if buf.len() > MAX_BLADE_HEADER_BYTES {
+            std.sys.Net.close_quiet(move fd)
+            return .Err("upstream response headers too large")
+        }
+        let n = std.sys.Net.recv_upto(fd, mut buf, 4096) ?? 0
+        if n == 0 { break }
     }
-    let hdr_bytes = (try std.sys.Fs.read(hdr_file)).ok() ?? []
-    let resp_body = (try std.sys.Fs.read(body_file)).ok() ?? []
-    parse_http_parts(std.text.from_utf8_lossy(hdr_bytes.view_of()), resp_body.view_of())
+    if !ok_head {
+        std.sys.Net.close_quiet(move fd)
+        return .Err("incomplete upstream response from blade")
+    }
+    let hdr_text = std.text.from_utf8_lossy(buf.view_range(0, head_end))
+    let content_length: Option<u64> = .None
+    let is_chunked = false
+    for line in hdr_text.split("\r\n") {
+        if (try line.find(":")) is .Ok(colon) {
+            let k = std.text.lower(line[0..colon].trim())
+            let v = line[colon + 1..line.len()].trim()
+            if k == "content-length" {
+                content_length = try std.num.parse_u64(v.clone())
+            } else if k == "transfer-encoding" && std.text.lower(v).contains("chunked") {
+                is_chunked = true
+            }
+        }
+    }
+    buf.consume(head_end + 4)
+    while true {
+        if content_length is .Some(cl) {
+            if buf.len() >= cl { break }
+        }
+        if buf.len() > MAX_BLADE_RESPONSE_BYTES {
+            std.sys.Net.close_quiet(move fd)
+            return .Err("upstream response too large")
+        }
+        let n = std.sys.Net.recv_upto(fd, mut buf, 16_384) ?? 0
+        if n == 0 { break }
+    }
+    std.sys.Net.close_quiet(move fd)
+    let raw_body: Vec<u8> = match content_length {
+        .Some(cl) => {
+            let take = if cl < buf.len() { cl } else { buf.len() }
+            buf.view_range(0, take).to_vec()
+        },
+        .None => buf.view_of().to_vec(),
+    }
+    if is_chunked {
+        let decoded = decode_chunked_body(raw_body.view_of(), MAX_BLADE_RESPONSE_BYTES)?
+        return parse_http_parts(hdr_text, decoded.view_of())
+    }
+    parse_http_parts(hdr_text, raw_body.view_of())
 }

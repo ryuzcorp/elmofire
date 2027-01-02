@@ -9,6 +9,7 @@ priv fn env_platform(port: u16) -> elmo.core.PlatformConfig needs { std.sys.Env 
         proxy_url: std.sys.Env.var("ELMO_PROXY_URL") ?? default_origin,
         app_domain: std.sys.Env.var("ELMO_APP_DOMAIN") ?? "apps.elmo.localhost",
         installation_id: std.sys.Env.var("ELMO_INSTALLATION_ID") ?? "elmo-local-01",
+        mcp_enabled: elmo.api.parse_env_bool(std.sys.Env.var("ELMO_MCP_ENABLED") ?? ""),
         setup_pending: true,
         github_enabled: !(std.sys.Env.var("ELMO_GITHUB_CLIENT_ID") ?? "").is_empty(),
         invite_only: elmo.api.parse_env_bool(std.sys.Env.var("ELMO_INVITE_ONLY") ?? ""),
@@ -191,7 +192,7 @@ priv fn tenant_host_guard(
     blade_rt: view std.sync.Mutex<BladeRuntime>,
     aux: view std.sync.Mutex<elmo.api.ControlAux>,
     authn: view std.sync.Mutex<elmo.auth.AuthStore>,
-) -> Result<(), bxum.Response> needs { std.sys.Clock, std.sys.Fs, std.sys.Process } {
+) -> Result<(), bxum.Response> needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Process } {
     // Strip internal WS relay headers so clients can never spoof a loopback blade port.
     let _ = req.headers.remove("x-elmo-ws-port")
     let _ = req.headers.remove("x-elmo-ws-host")
@@ -949,12 +950,12 @@ priv fn run_init_cli(args: [str]) needs { std.sys.Fs, std.sys.Stdio } fails { st
         let _ = try std.sys.Fs.write(std.path.join(dir.clone(), "worker.js"), std.bytes.of_str("export default {\n  async fetch(request) {\n    return new Response(JSON.stringify({ ok: true, runtime: \"blade-js\" }), {\n      headers: { \"content-type\": \"application/json\" },\n    });\n  },\n};\n"))
     } else if tmpl == "blood-api" {
         let _ = try std.sys.Fs.write(std.path.join(dir.clone(), "workspace.blood"), std.bytes.of_str("Workspace {\n    members: [\".\"]\n    toolchain: \"0.0.30\"\n    grants: []\n}\n"))
-        let _ = try std.sys.Fs.write(std.path.join(dir.clone(), "package.blood"), std.bytes.of_str("Package {\n    name: \"app\"\n    version: \"0.1.0\"\n    src: \"src\"\n    caps: [.Fs, .Net, .Scheduler]\n    deps: [\n        Dep { name: \"worker\", source: .Git { url: \"https://github.com/ryuzcorp/blade.git\", tag: \"v0.1.0-beta.28\", path: \"pkg/worker\" }, caps: [.Fs, .Net, .Scheduler], allow_ffi: true }\n    ]\n    ffi: Ffi { symbols: [\"worker\"] }\n}\n"))
+        let _ = try std.sys.Fs.write(std.path.join(dir.clone(), "package.blood"), std.bytes.of_str("Package {\n    name: \"app\"\n    version: \"0.1.0\"\n    src: \"src\"\n    caps: [.Fs, .Net, .Scheduler]\n    deps: [\n        Dep { name: \"worker\", source: .Git { url: \"https://github.com/ryuzcorp/blade.git\", tag: \"v0.1.0-beta.29\", path: \"pkg/worker\" }, caps: [.Fs, .Net, .Scheduler], allow_ffi: true }\n    ]\n    ffi: Ffi { symbols: [\"worker\"] }\n}\n"))
         let _ = try std.sys.Fs.write(std.path.join(dir.clone(), "wrangler.json"), std.bytes.of_str("{\n  \"name\": \"blood-api\",\n  \"main\": \"src/main.blood\",\n  \"compatibility_date\": \"2026-12-01\"\n}\n"))
         let _ = try std.sys.Fs.write(std.path.join(dir.clone(), "src/main.blood"), std.bytes.of_str("namespace app\n\n@export(\"worker\")\npub fn main() needs { worker.Host } {\n    provide { worker.Live } {\n        worker.run { mut w =>\n            w.fetch { _req =>\n                let r = worker.Response.new(200).with_header(\"content-type\", \"application/json\")\n                r.body = .Bytes { bytes: std.text.into_bytes(\"{\\\"ok\\\":true,\\\"runtime\\\":\\\"blood-wasm\\\"}\").into_vec() }\n                r\n            }\n        }\n    }\n}\n"))
     } else {
         let _ = try std.sys.Fs.write(std.path.join(dir.clone(), "workspace.blood"), std.bytes.of_str("Workspace {\n    members: [\".\"]\n    toolchain: \"0.0.30\"\n    grants: []\n}\n"))
-        let _ = try std.sys.Fs.write(std.path.join(dir.clone(), "package.blood"), std.bytes.of_str("Package {\n    name: \"app\"\n    version: \"0.1.0\"\n    src: \"src\"\n    caps: [.Fs, .Net, .Scheduler]\n    deps: [\n        Dep { name: \"worker\", source: .Git { url: \"https://github.com/ryuzcorp/blade.git\", tag: \"v0.1.0-beta.28\", path: \"pkg/worker\" }, caps: [.Fs, .Net, .Scheduler], allow_ffi: true }\n    ]\n    ffi: Ffi { symbols: [\"worker\"] }\n}\n"))
+        let _ = try std.sys.Fs.write(std.path.join(dir.clone(), "package.blood"), std.bytes.of_str("Package {\n    name: \"app\"\n    version: \"0.1.0\"\n    src: \"src\"\n    caps: [.Fs, .Net, .Scheduler]\n    deps: [\n        Dep { name: \"worker\", source: .Git { url: \"https://github.com/ryuzcorp/blade.git\", tag: \"v0.1.0-beta.29\", path: \"pkg/worker\" }, caps: [.Fs, .Net, .Scheduler], allow_ffi: true }\n    ]\n    ffi: Ffi { symbols: [\"worker\"] }\n}\n"))
         let _ = try std.sys.Fs.write(std.path.join(dir.clone(), "wrangler.json"), std.bytes.of_str("{\n  \"name\": \"blood-do\",\n  \"main\": \"src/main.blood\",\n  \"compatibility_date\": \"2026-12-01\",\n  \"durable_objects\": { \"bindings\": [{ \"name\": \"COUNTER\", \"class_name\": \"Counter\" }] },\n  \"migrations\": [{ \"tag\": \"v1\", \"new_sqlite_classes\": [\"Counter\"] }]\n}\n"))
         let _ = try std.sys.Fs.write(std.path.join(dir.clone(), "src/main.blood"), std.bytes.of_str(r#"namespace app
 
@@ -1415,18 +1416,93 @@ pub fn main() needs { bxum.server.Peers, std.sys.Clock } fails { bxum.server.Ser
             cacheDiskPath: (std.sys.Env.var("ELMO_BUILD_CACHE_DISK") ?? "").trim(),
             prefetch: elmo.api.parse_env_bool(std.sys.Env.var("ELMO_BUILD_PREFETCH") ?? ""),
         }
-        let mcp_server = match try elmo.api.new_mcp_server(platform.api_url.clone()) {
-            .Ok(s) => s,
-            .Err(e) => {
-                std.sys.Stdio.eprintln("elmo: failed to initialize MCP server: ${e.message}")
-                return
-            },
-        }
-        let serve_res = provide { elmo.db.PersistSqlite(db_path.clone()), elmo.db.ProjectDbSqlite(data_dir), elmo.artifacts.FsBlobStore(artifacts_dir), AutoBuildTrigger(port, build_internal_secret.clone()), GithubLinkStoreSqlite(db_path.clone()) } {
+        provide { elmo.db.PersistSqlite(db_path.clone()), elmo.db.ProjectDbSqlite(data_dir), elmo.artifacts.FsBlobStore(artifacts_dir), AutoBuildTrigger(port, build_internal_secret.clone()), GithubLinkStoreSqlite(db_path.clone()) } {
             let _ = try std.sys.Stdio.write_out("Elmofire v${elmo.core.PLATFORM_VERSION} listening on http://127.0.0.1:$port (VOID_API_URL=${platform.api_url})\n")
-            if use_cf_email {
+            if platform.mcp_enabled {
+                let mcp_server = match try elmo.api.new_mcp_server(platform.api_url.clone()) {
+                    .Ok(s) => {
+                        let _ = try std.sys.Stdio.write_out("elmofire: MCP server enabled at /mcp (ELMO_MCP_ENABLED=true)\n")
+                        s
+                    },
+                    .Err(e) => {
+                        std.sys.Stdio.eprintln("elmo: failed to initialize MCP server: ${e.message}")
+                        return
+                    },
+                }
+                let res = if use_cf_email {
+                    provide { CloudflareEmailSender(cf_account, cf_email_token, email_from, mail_dir) } {
+                        try bxum.server.serve(port, { mut r =>
+                            r.map_request({ mut req => tenant_host_guard(mut req, platform.api_url.clone(), platform.app_domain.clone(), store, artifact_idx, blade_rt, aux, authn) }) { mut r =>
+                                r.map_response({ mut res =>
+                                    res.headers.insert("x-content-type-options", "nosniff")
+                                    res.headers.insert("referrer-policy", "strict-origin-when-cross-origin")
+                                    res.headers.insert("x-frame-options", "DENY")
+                                    if platform.api_url.starts_with("https://") {
+                                        res.headers.insert("strict-transport-security", "max-age=31536000; includeSubDomains")
+                                    }
+                                    if res.headers.get("cache-control") is .None {
+                                        let ct = res.headers.get("content-type") ?? ""
+                                        if ct.starts_with("text/html") { res.headers.insert("cache-control", "no-store") }
+                                    }
+                                }) { mut r =>
+                                    if path_exists(assets_dir) {
+                                        r.map_response({ mut res => res.headers.insert("cache-control", "public, max-age=31536000, immutable") }) { mut r =>
+                                            bxum.layers.serve_dir(mut r, "/assets", assets_dir)
+                                        }
+                                    }
+                                    bxum.Router.respond(mut r, bxum.MethodFilter.GET, "/api", { (req: bxum.Request, mut out: bxum.Wire) -> () => relay_websocket_to_blade(req, mut out) })
+                                    bxum.Router.respond(mut r, bxum.MethodFilter.GET, "/api/{*rest}", { (req: bxum.Request, mut out: bxum.Wire) -> () => relay_websocket_to_blade(req, mut out) })
+                                    bxum.Router.respond(mut r, bxum.MethodFilter.GET, "/_emdash/{*rest}", { (req: bxum.Request, mut out: bxum.Wire) -> () => relay_websocket_to_blade(req, mut out) })
+                                    bxum.Router.respond(mut r, bxum.MethodFilter.GET, "/ws", { (req: bxum.Request, mut out: bxum.Wire) -> () => relay_websocket_to_blade(req, mut out) })
+                                    elmo.api.routes(mut r, platform, inertia_cfg, store, artifact_idx, auth_cfg, aux, authn)
+                                    native_verify_domain_routes(mut r, platform.clone(), store, authn, aux)
+                                    native_build_routes(mut r, build_data_dir.clone(), build_db_path.clone(), platform.app_domain.clone(), build_internal_secret.clone(), build_sandbox.clone(), store, artifact_idx, authn, aux)
+                                    elmo.api.container_routes(mut r, ct_runtime_dir.clone(), ct_status.clone(), store, authn, aux)
+                                    elmo.api.mcp_routes(mut r, platform.clone(), mcp_server, ct_runtime_dir.clone(), ct_status.clone(), store, artifact_idx, authn, aux)
+                                }
+                            }
+                        })
+                    }
+                } else {
+                    provide { elmo.api.LogOtpSender } {
+                        try bxum.server.serve(port, { mut r =>
+                            r.map_request({ mut req => tenant_host_guard(mut req, platform.api_url.clone(), platform.app_domain.clone(), store, artifact_idx, blade_rt, aux, authn) }) { mut r =>
+                                r.map_response({ mut res =>
+                                    res.headers.insert("x-content-type-options", "nosniff")
+                                    res.headers.insert("referrer-policy", "strict-origin-when-cross-origin")
+                                    res.headers.insert("x-frame-options", "DENY")
+                                    if platform.api_url.starts_with("https://") {
+                                        res.headers.insert("strict-transport-security", "max-age=31536000; includeSubDomains")
+                                    }
+                                    if res.headers.get("cache-control") is .None {
+                                        let ct = res.headers.get("content-type") ?? ""
+                                        if ct.starts_with("text/html") { res.headers.insert("cache-control", "no-store") }
+                                    }
+                                }) { mut r =>
+                                    if path_exists(assets_dir) {
+                                        r.map_response({ mut res => res.headers.insert("cache-control", "public, max-age=31536000, immutable") }) { mut r =>
+                                            bxum.layers.serve_dir(mut r, "/assets", assets_dir)
+                                        }
+                                    }
+                                    bxum.Router.respond(mut r, bxum.MethodFilter.GET, "/api", { (req: bxum.Request, mut out: bxum.Wire) -> () => relay_websocket_to_blade(req, mut out) })
+                                    bxum.Router.respond(mut r, bxum.MethodFilter.GET, "/api/{*rest}", { (req: bxum.Request, mut out: bxum.Wire) -> () => relay_websocket_to_blade(req, mut out) })
+                                    bxum.Router.respond(mut r, bxum.MethodFilter.GET, "/_emdash/{*rest}", { (req: bxum.Request, mut out: bxum.Wire) -> () => relay_websocket_to_blade(req, mut out) })
+                                    bxum.Router.respond(mut r, bxum.MethodFilter.GET, "/ws", { (req: bxum.Request, mut out: bxum.Wire) -> () => relay_websocket_to_blade(req, mut out) })
+                                    elmo.api.routes(mut r, platform, inertia_cfg, store, artifact_idx, auth_cfg, aux, authn)
+                                    native_verify_domain_routes(mut r, platform.clone(), store, authn, aux)
+                                    native_build_routes(mut r, build_data_dir.clone(), build_db_path.clone(), platform.app_domain.clone(), build_internal_secret.clone(), build_sandbox.clone(), store, artifact_idx, authn, aux)
+                                    elmo.api.container_routes(mut r, ct_runtime_dir.clone(), ct_status.clone(), store, authn, aux)
+                                    elmo.api.mcp_routes(mut r, platform.clone(), mcp_server, ct_runtime_dir.clone(), ct_status.clone(), store, artifact_idx, authn, aux)
+                                }
+                            }
+                        })
+                    }
+                }
+                mcp_server.close()
+                res?
+            } else if use_cf_email {
                 provide { CloudflareEmailSender(cf_account, cf_email_token, email_from, mail_dir) } {
-                    try bxum.server.serve(port, { mut r =>
+                    bxum.server.serve(port, { mut r =>
                         r.map_request({ mut req => tenant_host_guard(mut req, platform.api_url.clone(), platform.app_domain.clone(), store, artifact_idx, blade_rt, aux, authn) }) { mut r =>
                             r.map_response({ mut res =>
                                 res.headers.insert("x-content-type-options", "nosniff")
@@ -1437,15 +1513,11 @@ pub fn main() needs { bxum.server.Peers, std.sys.Clock } fails { bxum.server.Ser
                                 }
                                 if res.headers.get("cache-control") is .None {
                                     let ct = res.headers.get("content-type") ?? ""
-                                    if ct.starts_with("text/html") {
-                                        res.headers.insert("cache-control", "no-store")
-                                    }
+                                    if ct.starts_with("text/html") { res.headers.insert("cache-control", "no-store") }
                                 }
                             }) { mut r =>
                                 if path_exists(assets_dir) {
-                                    r.map_response({ mut res =>
-                                        res.headers.insert("cache-control", "public, max-age=31536000, immutable")
-                                    }) { mut r =>
+                                    r.map_response({ mut res => res.headers.insert("cache-control", "public, max-age=31536000, immutable") }) { mut r =>
                                         bxum.layers.serve_dir(mut r, "/assets", assets_dir)
                                     }
                                 }
@@ -1457,14 +1529,13 @@ pub fn main() needs { bxum.server.Peers, std.sys.Clock } fails { bxum.server.Ser
                                 native_verify_domain_routes(mut r, platform.clone(), store, authn, aux)
                                 native_build_routes(mut r, build_data_dir.clone(), build_db_path.clone(), platform.app_domain.clone(), build_internal_secret.clone(), build_sandbox.clone(), store, artifact_idx, authn, aux)
                                 elmo.api.container_routes(mut r, ct_runtime_dir.clone(), ct_status.clone(), store, authn, aux)
-                                elmo.api.mcp_routes(mut r, platform.clone(), mcp_server, ct_runtime_dir.clone(), ct_status.clone(), store, artifact_idx, authn, aux)
                             }
                         }
-                    })
+                    })?
                 }
             } else {
                 provide { elmo.api.LogOtpSender } {
-                    try bxum.server.serve(port, { mut r =>
+                    bxum.server.serve(port, { mut r =>
                         r.map_request({ mut req => tenant_host_guard(mut req, platform.api_url.clone(), platform.app_domain.clone(), store, artifact_idx, blade_rt, aux, authn) }) { mut r =>
                             r.map_response({ mut res =>
                                 res.headers.insert("x-content-type-options", "nosniff")
@@ -1475,15 +1546,11 @@ pub fn main() needs { bxum.server.Peers, std.sys.Clock } fails { bxum.server.Ser
                                 }
                                 if res.headers.get("cache-control") is .None {
                                     let ct = res.headers.get("content-type") ?? ""
-                                    if ct.starts_with("text/html") {
-                                        res.headers.insert("cache-control", "no-store")
-                                    }
+                                    if ct.starts_with("text/html") { res.headers.insert("cache-control", "no-store") }
                                 }
                             }) { mut r =>
                                 if path_exists(assets_dir) {
-                                    r.map_response({ mut res =>
-                                        res.headers.insert("cache-control", "public, max-age=31536000, immutable")
-                                    }) { mut r =>
+                                    r.map_response({ mut res => res.headers.insert("cache-control", "public, max-age=31536000, immutable") }) { mut r =>
                                         bxum.layers.serve_dir(mut r, "/assets", assets_dir)
                                     }
                                 }
@@ -1495,14 +1562,11 @@ pub fn main() needs { bxum.server.Peers, std.sys.Clock } fails { bxum.server.Ser
                                 native_verify_domain_routes(mut r, platform.clone(), store, authn, aux)
                                 native_build_routes(mut r, build_data_dir.clone(), build_db_path.clone(), platform.app_domain.clone(), build_internal_secret.clone(), build_sandbox.clone(), store, artifact_idx, authn, aux)
                                 elmo.api.container_routes(mut r, ct_runtime_dir.clone(), ct_status.clone(), store, authn, aux)
-                                elmo.api.mcp_routes(mut r, platform.clone(), mcp_server, ct_runtime_dir.clone(), ct_status.clone(), store, artifact_idx, authn, aux)
                             }
                         }
-                    })
+                    })?
                 }
             }
         }
-        mcp_server.close()
-        serve_res?
     }
 }

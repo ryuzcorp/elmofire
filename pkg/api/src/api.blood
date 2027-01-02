@@ -2381,6 +2381,8 @@ pub struct ControlAux {
     /// sliding window (`manual_token_allowed`); ephemeral like `dcvAttempts`,
     /// never restored from the repository mirror.
     manualTokenMints: Vec<ManualTokenMint> = [],
+    /// Sliding-window timestamps per user id for `/mcp` rate limiting.
+    mcpCalls: Map<str, Vec<u64>> = Map.new<str, Vec<u64>>(),
     paused: bool,
     nextSeq: u64,
     /// Soft-deleted projects (`DELETE /projects/:id`): hidden from every
@@ -3704,7 +3706,7 @@ pub fn routes(
     })
 
     r.get0("/.well-known/oauth-authorization-server", { =>
-        bxum.Json { value: elmo.auth.OAuthServerMetadata.for_origin(platform.api_url) }
+        bxum.Json { value: elmo.auth.OAuthServerMetadata.for_origin_with_mcp(platform.api_url, platform.mcp_enabled) }
     })
 
     r.get0("/capabilities", { =>
@@ -4051,6 +4053,9 @@ pub fn routes(
     // NOTE: `GET /oauth/authorize` is the `elmo.ui` Inertia approval page
     // (mounted below); API clients go straight to `POST /oauth/approve`.
     r.post("/oauth/register", { (body: bxum.Json<OAuthRegisterInput>) -> Result<(bxum.StatusCode, bxum.Json<OAuthRegisterOutput>), elmo.core.ApiError> =>
+        if !platform.mcp_enabled {
+            return .Err(elmo.core.ApiError.new(.NotFound, "MCP dynamic client registration is disabled."))
+        }
         let auth_method = body.value.token_endpoint_auth_method.trim()
         if !auth_method.is_empty() && auth_method != "none" {
             return .Err(elmo.core.ApiError.new(.InvalidRequest, "Only public PKCE clients (token_endpoint_auth_method=none) are supported."))
@@ -4064,6 +4069,10 @@ pub fn routes(
             }
         }
         let now = now_ms()
+        match authn.with({ mut a => a.dcr_allowed(now) }) {
+            .Ok(_) => {},
+            .Err(msg) => return .Err(elmo.core.ApiError.new(.RateLimited, msg)),
+        }
         let client = authn.with { mut a => try a.register_oauth_client(body.value.client_name.trim(), body.value.redirect_uris.clone(), now) }?
         flush_oauth_clients(authn)?
         .Ok((bxum.StatusCode.Created, bxum.Json {
@@ -4315,7 +4324,20 @@ pub fn routes(
         if body.value.redirect_uri.is_empty() {
             return .Err(elmo.core.ApiError.new(.InvalidRequest, "redirect_uri is required to confirm the CLI handoff."))
         }
-        if !is_allowed_redirect_uri(body.value.redirect_uri.clone(), platform.api_url.clone()) {
+        let cid = body.value.client_id.trim()
+        if cid.starts_with("ef_cid_") {
+            let registered = authn.with { mut a => a.lookup_oauth_client(cid.clone()) }
+            let .Some(client) = registered else {
+                return .Err(elmo.core.ApiError.new(.InvalidRequest, "Unknown OAuth client_id."))
+            }
+            let matched = false
+            for u in client.redirect_uris {
+                if u == body.value.redirect_uri { matched = true }
+            }
+            if !matched {
+                return .Err(elmo.core.ApiError.new(.InvalidRequest, "redirect_uri does not match registered client."))
+            }
+        } else if !is_allowed_redirect_uri(body.value.redirect_uri.clone(), platform.api_url.clone()) {
             return .Err(elmo.core.ApiError.new(.InvalidRequest, "This redirect_uri is not allowed for CLI handoff."))
         }
         if !body.value.approved {

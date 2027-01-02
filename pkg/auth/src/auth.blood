@@ -23,18 +23,23 @@ pub struct OAuthServerMetadata {
 }
 
 pub fn OAuthServerMetadata.for_origin(origin: str) -> OAuthServerMetadata {
+    OAuthServerMetadata.for_origin_with_mcp(origin, true)
+}
+
+/// Builds RFC 8414 metadata; omits `registration_endpoint` and MCP scopes when MCP is disabled.
+pub fn OAuthServerMetadata.for_origin_with_mcp(origin: str, mcp_enabled: bool) -> OAuthServerMetadata {
     OAuthServerMetadata {
         issuer: origin.clone(),
         authorization_endpoint: "${origin}/oauth/authorize",
         token_endpoint: "${origin}/oauth/token",
-        registration_endpoint: "${origin}/oauth/register",
+        registration_endpoint: if mcp_enabled { "${origin}/oauth/register" } else { "" },
         userinfo_endpoint: "${origin}/oauth/userinfo",
         revocation_endpoint: "${origin}/oauth/revoke",
         response_types_supported: ["code"].to_vec(),
         grant_types_supported: ["authorization_code"].to_vec(),
         code_challenge_methods_supported: ["S256"].to_vec(),
         token_endpoint_auth_methods_supported: ["none"].to_vec(),
-        scopes_supported: [MCP_SCOPE_READ, MCP_SCOPE_DEPLOY].to_vec(),
+        scopes_supported: if mcp_enabled { [MCP_SCOPE_READ, MCP_SCOPE_DEPLOY].to_vec() } else { [] },
     }
 }
 
@@ -869,6 +874,11 @@ pub fn parse_form_fields(body: str) -> Vec<(str, str)> {
     out
 }
 
+/// Hard caps guarding RFC 7591 dynamic client registration against DB bloat / spam.
+pub const MAX_OAUTH_CLIENTS: u64 = 64
+pub const DCR_MAX_PER_WINDOW: u64 = 10
+pub const DCR_WINDOW_MS: u64 = 600_000
+
 /// In-process PaaS auth state. Sessions, OTPs, challenges, and codes are
 /// short-lived by design; long-term identity lives in SQLite (`elmo.db`), and
 /// the `AuthChallengeStore` Durable Object mirrors these semantics for fleet.
@@ -883,8 +893,28 @@ pub struct AuthStore {
     pub webauthn: Map<str, WebauthnChallenge> = Map.new<str, WebauthnChallenge>(),
     pub codes: Map<str, CliAuthCode> = Map.new<str, CliAuthCode>(),
     pub oauthClients: Map<str, RegisteredOAuthClient> = Map.new<str, RegisteredOAuthClient>(),
+    pub dcrWindow: Vec<u64> = [],
     pub cookieSecret: Vec<u8> = [],
     pub nextUser: u64 = 1,
+}
+
+/// Checks table-size and sliding-window rate limits before registering a new OAuth client.
+pub fn AuthStore.dcr_allowed(mut auth: AuthStore, now_ms: u64) -> Result<(), str> {
+    if auth.oauthClients.len() >= MAX_OAUTH_CLIENTS {
+        return .Err("Maximum number of registered OAuth clients reached.")
+    }
+    let cutoff = if now_ms > DCR_WINDOW_MS { now_ms - DCR_WINDOW_MS } else { 0 }
+    let recent: Vec<u64> = []
+    for ts in auth.dcrWindow {
+        if ts >= cutoff { recent.push(ts) }
+    }
+    if recent.len() >= DCR_MAX_PER_WINDOW {
+        auth.dcrWindow = recent
+        return .Err("Too many OAuth client registrations. Try again later.")
+    }
+    recent.push(now_ms)
+    auth.dcrWindow = recent
+    .Ok(())
 }
 
 /// Registers a public PKCE OAuth client (RFC 7591).
