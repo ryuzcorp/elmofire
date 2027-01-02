@@ -2,9 +2,9 @@
 # Fast production deploy to elmo-vm-tunnel (~15s vs ~9.5m building on the VM).
 # Usage:
 #   ./scripts/deploy-prod.sh                # pull latest GitHub release binary (amd64)
-#   ./scripts/deploy-prod.sh v0.1.8              # pull specific GitHub release tag
-#   ./scripts/deploy-prod.sh v0.1.8 --with-kernel # also install release vmlinux (SHA-256 verified)
-#   ./scripts/deploy-prod.sh v0.1.8 --with-blade v0.1.0-beta.27 # also install blade + blade-init (SHA-256 verified)
+#   ./scripts/deploy-prod.sh v0.1.16              # pull specific GitHub release tag
+#   ./scripts/deploy-prod.sh v0.1.16 --with-kernel # also install release vmlinux (SHA-256 verified)
+#   ./scripts/deploy-prod.sh v0.1.16 --with-blade v0.1.0-beta.27 # also install blade + blade-init (SHA-256 verified)
 #   ./scripts/deploy-prod.sh --local             # build locally on this workstation and upload
 set -euo pipefail
 

@@ -368,13 +368,26 @@ priv fn bootstrap_ok(provided: str, secret: str) -> bool {
 
 /// Hook invoked whenever a verified GitHub webhook enqueues a build job.
 /// The default layer is a no-op (used by `elmo.worker`); `elmo.cli` provides
-/// `BwrapBuildTrigger` to execute queued builds inside a `bwrap` sandbox.
+/// `AutoBuildTrigger` to execute queued builds inside a sandbox.
 pub shareable service BuildTrigger default NoBuildTrigger {
     fn on_queued(job: elmo.builder.BuildJob)
 }
 
 pub layer NoBuildTrigger: BuildTrigger {
     fn on_queued(_job: elmo.builder.BuildJob) {}
+}
+
+/// Optional persistence hook for `project_github_links` (stores only sealed
+/// webhook secrets — never plaintext). Default is a no-op (`elmo.worker`/tests);
+/// `elmo.cli` provides `GithubLinkStoreSqlite`.
+pub shareable service GithubLinkStore default NoGithubLinkStore {
+    fn on_linked(link: GithubLink, sealed_b64u: str, nonce_b64u: str)
+    fn on_unlinked(project_id: str)
+}
+
+pub layer NoGithubLinkStore: GithubLinkStore {
+    fn on_linked(_link: GithubLink, _sealed_b64u: str, _nonce_b64u: str) {}
+    fn on_unlinked(_project_id: str) {}
 }
 
 /// Outbound Email OTP delivery service. The default layer logs metadata only
@@ -2534,6 +2547,22 @@ pub fn ControlAux.restore_build_job(mut aux: ControlAux, job: elmo.builder.Build
     aux.builds.restore_job(job)
 }
 
+pub fn ControlAux.restore_github_link(mut aux: ControlAux, link: GithubLink) {
+    if aux.github.byProject.lookup(link.projectId.clone()) is .Some(prev) {
+        aux.github.byRepo.remove(prev.repoFullName.clone())
+    }
+    aux.github.byRepo.insert(link.repoFullName.clone(), link.projectId.clone())
+    aux.github.byProject.insert(link.projectId.clone(), link.clone())
+}
+
+pub fn open_github_webhook_secret(key: [u8], project_id: str, sealed_b64u: str, nonce_b64u: str) -> Option<str> {
+    if key.len() != 32 || sealed_b64u.is_empty() || nonce_b64u.is_empty() { return .None }
+    let .Some(nonce) = oidc.b64u_decode(nonce_b64u) else { return .None }
+    let .Some(ct) = oidc.b64u_decode(sealed_b64u) else { return .None }
+    let .Ok(pt) = try open_value(key, project_id, "github_webhook_secret", ct.view_of(), nonce.view_of()) else { return .None }
+    .Some(std.text.from_utf8_lossy(pt.view_of()))
+}
+
 pub fn ControlAux.dcv_attempt_ok(mut aux: ControlAux, domain_id: str, now_ms: u64) -> bool {
     let last_attempt = aux.dcvAttempts.lookup(domain_id.clone()) ?? 0
     if now_ms >= last_attempt && now_ms < last_attempt + DCV_ATTEMPT_GAP_MS {
@@ -3593,7 +3622,7 @@ pub fn routes(
     auth_cfg: AuthConfig,
     aux: std.sync.Mutex<ControlAux>,
     authn: std.sync.Mutex<elmo.auth.AuthStore>,
-) needs { bxum.inertia.Rendering, elmo.artifacts.BlobStore, elmo.db.Persister, elmo.db.ProjectDb, BuildTrigger, OtpSender, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+) needs { bxum.inertia.Rendering, elmo.artifacts.BlobStore, elmo.db.Persister, elmo.db.ProjectDb, BuildTrigger, GithubLinkStore, OtpSender, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
     // NOTE: `aux`/`authn` are entrypoint-owned (like `store`): `routes`
     // returns right after registering handlers while the server keeps
     // using them, so shutdown `into_inner` lives in worker/CLI `main`.
@@ -4414,6 +4443,7 @@ pub fn routes(
                     idx.prod.remove(pid.clone())
                 }
                 aux.with { mut a => a.purge_project(pid.clone()) }
+                GithubLinkStore.on_unlinked(pid.clone())
                 bxum.Json { value: OkWarningsResponse { ok: true, id: deleted_id, warnings: [] } }
             } else {
                 let at = now_ms()
@@ -5265,13 +5295,26 @@ pub fn routes(
             let link = aux.with { mut a =>
                 a.github.link_with_command(project.id, body.value.repoFullName, body.value.prodBranch, body.value.previewBranches.view_of(), secret, body.value.installationId, body.value.buildCommand)
             }
+            let sealed_key = store.with { mut s => s.operator_seal_key.clone() }
+            let sealed_b64u = ""
+            let nonce_b64u = ""
+            if sealed_key.len() == 32 {
+                if (try { random_bytes(12)? }) is .Ok(nonce_bytes) {
+                    if (try seal_value(sealed_key.view_of(), project.id.clone(), "github_webhook_secret", std.bytes.of_str(link.webhookSecret.clone()).view_of(), nonce_bytes.view_of())) is .Ok(ct) {
+                        sealed_b64u = oidc.b64u_encode(ct.view_of())
+                        nonce_b64u = oidc.b64u_encode(nonce_bytes.view_of())
+                    }
+                }
+            }
+            GithubLinkStore.on_linked(link.clone(), sealed_b64u, nonce_b64u)
             .Ok(bxum.Json { value: link })
         })
 
         r.delete2("/{id}/github", { (id: bxum.Path<str>, req: bxum.Request) -> Result<bxum.StatusCode, elmo.core.ApiError> =>
-            let _ = require_project_access(req.headers.clone(), authn, aux, store, id.value.clone(), "developer", now_ms())?
-            let removed = aux.with { mut a => a.github.unlink(id.value) }
+            let (project, _) = require_project_access(req.headers.clone(), authn, aux, store, id.value.clone(), "developer", now_ms())?
+            let removed = aux.with { mut a => a.github.unlink(project.id.clone()) }
             if removed {
+                GithubLinkStore.on_unlinked(project.id.clone())
                 .Ok(.NoContent)
             } else {
                 .Err(elmo.core.ApiError.new(.NotFound, "Project '${id.value}' has no linked GitHub repository."))

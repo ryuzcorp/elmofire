@@ -1,6 +1,6 @@
 # Computer Agent Example
 
-Minimal `@cloudflare/computer`-compatible Worker example pairing Durable Object SQLite storage with a Firecracker container runtime on Elmofire (`v0.1.8` + Blade `v0.1.0-beta.23`).
+Minimal `@cloudflare/computer`-compatible Worker example pairing Durable Object SQLite storage with a Firecracker container runtime on Elmofire (`v0.1.16` + Blade `v0.1.0-beta.27`).
 
 ## What's verified on Elmofire `v0.1.8`
 

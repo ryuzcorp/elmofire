@@ -59,17 +59,22 @@ priv fn persist_build_row(
     let fin_val = match finished_at { .Some(v) => "${v}", .None => "" }
     let script = r#"
 import sqlite3, sys
-db_path, bid, pid, dep_id, status, sha, branch, started, finished, created = sys.argv[1:11]
+db_path, bid, pid, dep_id, status, sha, branch, build_cmd, started, finished, created = sys.argv[1:12]
 con = sqlite3.connect(db_path, timeout=5.0)
 try:
     with con:
+        try:
+            con.execute("ALTER TABLE builds ADD COLUMN build_command TEXT NOT NULL DEFAULT ''")
+        except sqlite3.OperationalError:
+            pass
         con.execute(
-            "INSERT INTO builds(id, project_id, deployment_id, status, commit_sha, branch, started_at, finished_at, created_at) "
-            "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?) "
+            "INSERT INTO builds(id, project_id, deployment_id, status, commit_sha, branch, build_command, started_at, finished_at, created_at) "
+            "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
             "ON CONFLICT(id) DO UPDATE SET deployment_id=COALESCE(NULLIF(excluded.deployment_id,''), builds.deployment_id), "
-            "status=excluded.status, started_at=COALESCE(NULLIF(excluded.started_at,0), builds.started_at), "
+            "status=excluded.status, build_command=COALESCE(NULLIF(excluded.build_command,''), builds.build_command), "
+            "started_at=COALESCE(NULLIF(excluded.started_at,0), builds.started_at), "
             "finished_at=COALESCE(NULLIF(excluded.finished_at,0), builds.finished_at)",
-            (bid, pid, dep_id or None, status, sha, branch, int(started) if started else None, int(finished) if finished else None, int(created)),
+            (bid, pid, dep_id or None, status, sha, branch, build_cmd, int(started) if started else None, int(finished) if finished else None, int(created)),
         )
 finally:
     con.close()
@@ -77,7 +82,7 @@ finally:
     let cmd = std.sys.argv_command([
         "python3", "-c", script,
         db_path.clone(), job.id.clone(), job.projectId.clone(), dep_val, status.clone(),
-        job.commitSha.clone(), job.branch.clone(), st_val, fin_val, "${now_ms}",
+        job.commitSha.clone(), job.branch.clone(), job.buildCommand.clone(), st_val, fin_val, "${now_ms}",
     ])
     cmd.stdout = .Capture
     cmd.stderr = .Capture
@@ -119,6 +124,184 @@ pub struct HydratedBuildRow {
     pub status: str,
     pub commitSha: str,
     pub branch: str,
+    pub buildCommand: str = "",
+}
+
+@derive(std.Json)
+pub struct HydratedGithubLinkRow {
+    pub projectId: str,
+    pub repoFullName: str,
+    pub prodBranch: str = "main",
+    pub previewBranches: Vec<str> = [],
+    pub installationId: str = "",
+    pub buildCommand: str = "",
+    pub sealedB64u: str = "",
+    pub nonceB64u: str = "",
+}
+
+/// Creates a unique `0600` temp curl config file via `mktemp` so concurrent
+/// CLI or build-runner invocations never collide on `/tmp`.
+pub fn make_private_tmp_cfg(prefix: str) -> Option<str> needs { std.sys.Process } {
+    let tmpl = "/tmp/${prefix}-XXXXXX.cfg"
+    let cmd = std.sys.argv_command(["mktemp", tmpl])
+    cmd.stdout = .Capture
+    cmd.stderr = .Capture
+    cmd.timeout_ns = 2_000_000_000
+    let path = try {
+        let out = std.sys.Process.run(cmd)?
+        if out.status == (.Code { code: 0 }) { out.stdout.trim() } else { "" }
+    } catch {
+        _ => "",
+    }
+    if path.is_empty() { return .None }
+    let chmod_cmd = std.sys.argv_command(["chmod", "600", path.clone()])
+    chmod_cmd.stdout = .Capture
+    chmod_cmd.stderr = .Capture
+    chmod_cmd.timeout_ns = 2_000_000_000
+    try { let _ = std.sys.Process.run(chmod_cmd)? } catch { _ => return .None }
+    .Some(path)
+}
+
+/// Persists linked GitHub repos (including `build_command` and sealed webhook
+/// secrets — never plaintext) in `project_github_links`.
+pub layer GithubLinkStoreSqlite(db_path: str): elmo.api.GithubLinkStore needs { std.sys.Process, std.sys.Stdio } {
+    fn on_linked(link: elmo.api.GithubLink, sealed_b64u: str, nonce_b64u: str) {
+        let previews_json = std.json.encode<Vec<str>>(link.previewBranches.clone())
+        let script = r#"
+import sqlite3, sys, time
+db_path, pid, inst, repo, prod, previews, bcmd, sealed, nonce = sys.argv[1:10]
+con = sqlite3.connect(db_path, timeout=5.0)
+try:
+    with con:
+        for col in ("webhook_secret_enc", "webhook_secret_nonce"):
+            try:
+                con.execute(f"ALTER TABLE project_github_links ADD COLUMN {col} TEXT NOT NULL DEFAULT ''")
+            except sqlite3.OperationalError:
+                pass
+        inst_id = int(inst) if inst.isdigit() else 0
+        now_ms = int(time.time() * 1000)
+        con.execute(
+            "INSERT INTO project_github_links(project_id, installation_id, repo_full_name, prod_branch, preview_branches, build_command, root_dir, updated_at, webhook_secret_enc, webhook_secret_nonce) "
+            "VALUES(?, ?, ?, ?, ?, ?, '.', ?, ?, ?) "
+            "ON CONFLICT(project_id) DO UPDATE SET installation_id=excluded.installation_id, "
+            "repo_full_name=excluded.repo_full_name, prod_branch=excluded.prod_branch, "
+            "preview_branches=excluded.preview_branches, build_command=excluded.build_command, "
+            "updated_at=excluded.updated_at, webhook_secret_enc=excluded.webhook_secret_enc, "
+            "webhook_secret_nonce=excluded.webhook_secret_nonce",
+            (pid, inst_id, repo, prod, previews, bcmd, now_ms, sealed, nonce),
+        )
+finally:
+    con.close()
+"#
+        let cmd = std.sys.argv_command([
+            "python3", "-c", script, db_path.clone(),
+            link.projectId.clone(), link.installationId.clone(), link.repoFullName.clone(),
+            link.prodBranch.clone(), previews_json, link.buildCommand.clone(),
+            sealed_b64u.clone(), nonce_b64u.clone(),
+        ])
+        cmd.stdout = .Capture
+        cmd.stderr = .Capture
+        cmd.timeout_ns = 5_000_000_000
+        try {
+            let out = std.sys.Process.run(cmd)?
+            if out.status != (.Code { code: 0 }) {
+                std.sys.Stdio.eprintln("elmofire: warning: failed to persist GitHub link for ${link.projectId}")
+            }
+        } catch {
+            _ => std.sys.Stdio.eprintln("elmofire: warning: failed to persist GitHub link for ${link.projectId}"),
+        }
+    }
+
+    fn on_unlinked(project_id: str) {
+        let script = "import sqlite3, sys; c=sqlite3.connect(sys.argv[1], timeout=5.0); c.execute('DELETE FROM project_github_links WHERE project_id = ?', (sys.argv[2],)); c.commit(); c.close()"
+        let cmd = std.sys.argv_command(["python3", "-c", script, db_path.clone(), project_id.clone()])
+        cmd.stdout = .Capture
+        cmd.stderr = .Capture
+        cmd.timeout_ns = 5_000_000_000
+        try {
+            let _ = std.sys.Process.run(cmd)?
+        } catch {
+            _ => std.sys.Stdio.eprintln("elmofire: warning: failed to remove GitHub link for ${project_id}"),
+        }
+    }
+}
+
+/// Reloads persisted `project_github_links` rows from SQLite and decrypts
+/// sealed webhook secrets using `seal_key` (if 32 bytes).
+pub fn hydrate_github_links_from_sqlite(
+    db_path: str,
+    seal_key: [u8],
+    aux: std.sync.Mutex<elmo.api.ControlAux>,
+) -> u64 needs { std.sys.Process } {
+    let script = r#"
+import json, sqlite3, sys
+con = sqlite3.connect(sys.argv[1], timeout=5.0)
+try:
+    cols = {r[1] for r in con.execute("PRAGMA table_info(project_github_links)").fetchall()}
+    if not cols:
+        print("[]")
+        sys.exit(0)
+    has_enc = "webhook_secret_enc" in cols and "webhook_secret_nonce" in cols
+    sel = "project_id, repo_full_name, prod_branch, preview_branches, installation_id, build_command"
+    if has_enc:
+        sel += ", webhook_secret_enc, webhook_secret_nonce"
+    out = []
+    for r in con.execute(f"SELECT {sel} FROM project_github_links").fetchall():
+        raw_pb = r[3] or "[]"
+        try:
+            pb = json.loads(raw_pb)
+            if not isinstance(pb, list): pb = []
+        except Exception:
+            pb = [x.strip() for x in raw_pb.split(",") if x.strip() and x.strip() != "*"]
+        out.append({
+            "projectId": r[0],
+            "repoFullName": r[1],
+            "prodBranch": r[2] or "main",
+            "previewBranches": pb,
+            "installationId": "" if not r[4] else str(r[4]),
+            "buildCommand": r[5] or "",
+            "sealedB64u": (r[6] or "") if has_enc else "",
+            "nonceB64u": (r[7] or "") if has_enc else "",
+        })
+    print(json.dumps(out))
+finally:
+    con.close()
+"#
+    let cmd = std.sys.argv_command(["python3", "-c", script, db_path.clone()])
+    cmd.stdout = .Capture
+    cmd.stderr = .Capture
+    cmd.timeout_ns = 5_000_000_000
+    let raw = try {
+        let out = std.sys.Process.run(cmd)?
+        if out.status == (.Code { code: 0 }) { out.stdout } else { "" }
+    } catch {
+        _ => return 0,
+    }
+    if raw.is_empty() { return 0 }
+    let rows: Vec<HydratedGithubLinkRow> = match try std.json.decode<Vec<HydratedGithubLinkRow>>(raw.trim()) {
+        .Ok(v) => v,
+        .Err(_) => return 0,
+    }
+    let count: u64 = 0
+    for item in rows {
+        let secret = match elmo.api.open_github_webhook_secret(seal_key, item.projectId.clone(), item.sealedB64u.clone(), item.nonceB64u.clone()) {
+            .Some(s) => s,
+            .None => "",
+        }
+        if secret.is_empty() { continue }
+        let link = elmo.api.GithubLink {
+            projectId: item.projectId.clone(),
+            repoFullName: item.repoFullName.clone(),
+            prodBranch: item.prodBranch.clone(),
+            previewBranches: item.previewBranches.clone(),
+            webhookSecret: secret,
+            installationId: item.installationId.clone(),
+            buildCommand: item.buildCommand.clone(),
+        }
+        aux.with { mut a => a.restore_github_link(link) }
+        count += 1
+    }
+    count
 }
 
 pub struct BuildSandboxConfig {
@@ -167,18 +350,17 @@ priv fn post_github_status(
     sha: str,
     state: str,
     description: str,
-) needs { std.sys.Fs, std.sys.Process } {
+) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } {
     if gh_token.is_empty() || !is_safe_repo_name(repo.clone()) || sha.len() < 7 {
         return
     }
-    let cfg_path = "/tmp/elmo-gh-status-${sha[0..7].clone()}.cfg"
+    let .Some(cfg_path) = make_private_tmp_cfg("elmo-gh-status") else {
+        std.sys.Stdio.eprintln("elmofire: warning: failed to create temp config for GitHub status")
+        return
+    }
     let escaped = curl_cfg_escape(gh_token)
-    let pre = std.sys.argv_command(["sh", "-c", "umask 077 && : > \"$1\" && chmod 600 \"$1\"", "_", cfg_path.clone()])
-    pre.stdout = .Capture
-    pre.stderr = .Capture
-    pre.timeout_ns = 2_000_000_000
-    try { let _ = std.sys.Process.run(pre)? } catch { _ => return }
     if (try std.sys.Fs.write(cfg_path.clone(), std.bytes.of_str("header = \"Authorization: Bearer ${escaped}\"\n"))) is .Err(_) {
+        let _ = try std.sys.Fs.remove(cfg_path.clone())
         return
     }
     defer { let _ = try std.sys.Fs.remove(cfg_path.clone()) }
@@ -194,7 +376,14 @@ priv fn post_github_status(
     cmd.stdout = .Capture
     cmd.stderr = .Capture
     cmd.timeout_ns = 7_000_000_000
-    try { let _ = std.sys.Process.run(cmd)? } catch { _ => () }
+    try {
+        let out = std.sys.Process.run(cmd)?
+        if out.status != (.Code { code: 0 }) {
+            std.sys.Stdio.eprintln("elmofire: warning: GitHub status update failed for ${repo}@${sha[0..7].clone()}")
+        }
+    } catch {
+        _ => std.sys.Stdio.eprintln("elmofire: warning: GitHub status update error for ${repo}@${sha[0..7].clone()}"),
+    }
 }
 
 /// Reloads persisted `builds` rows from SQLite and their disk log files into
@@ -209,10 +398,11 @@ pub fn hydrate_builds_from_sqlite(
 import json, sqlite3, sys
 con = sqlite3.connect(sys.argv[1], timeout=5.0)
 try:
-    rows = con.execute(
-        "SELECT id, project_id, status, commit_sha, branch FROM builds ORDER BY created_at ASC"
-    ).fetchall()
-    out = [{"id": r[0], "projectId": r[1], "status": r[2], "commitSha": r[3], "branch": r[4]} for r in rows]
+    cols = {r[1] for r in con.execute("PRAGMA table_info(builds)").fetchall()}
+    has_cmd = "build_command" in cols
+    sel = "id, project_id, status, commit_sha, branch" + (", build_command" if has_cmd else "")
+    rows = con.execute(f"SELECT {sel} FROM builds ORDER BY created_at ASC").fetchall()
+    out = [{"id": r[0], "projectId": r[1], "status": r[2], "commitSha": r[3], "branch": r[4], "buildCommand": (r[5] if has_cmd and r[5] else "")} for r in rows]
     print(json.dumps(out))
 finally:
     con.close()
@@ -246,7 +436,7 @@ finally:
             repoFullName: "",
             branch: item.branch.clone(),
             commitSha: item.commitSha.clone(),
-            buildCommand: elmo.builder.BUILD_CMD_DEFAULT.clone(),
+            buildCommand: if item.buildCommand.is_empty() { elmo.builder.BUILD_CMD_DEFAULT.clone() } else { item.buildCommand.clone() },
             status: final_status,
         }
         aux.with { mut a => a.restore_build_job(job.clone()) }
@@ -438,7 +628,9 @@ try:
         time.sleep(0.01)
     if res is None:
         print("firecracker build exec timed out", file=sys.stderr); sys.exit(1)
-    sys.exit(0 if res.get("ok") and res.get("exitCode") == 0 else 1)
+    rc = 0 if (res.get("ok") and res.get("exitCode") == 0) else (res.get("exitCode") if isinstance(res.get("exitCode"), int) else 1)
+    print(f"__ELMO_FC_EXIT__:{rc}")
+    sys.exit(0)
 finally:
     p.kill(); p.wait(timeout=5)
     if cache_lock_f is not None:
@@ -462,7 +654,25 @@ finally:
         if !out.stderr.trim().is_empty() {
             append_bounded_log(aux, data_dir.clone(), build_id.clone(), "stderr", out.stderr)
         }
-        .Ok(out.status == (.Code { code: 0 }))
+        let guest_ok = false
+        let saw_marker = false
+        for line in out.stdout.split("\n") {
+            let t = line.trim()
+            if t.starts_with("__ELMO_FC_EXIT__:") {
+                saw_marker = true
+                let code_s = t[17..t.len()].trim()
+                if code_s == "0" {
+                    guest_ok = true
+                } else {
+                    append_bounded_log(aux, data_dir.clone(), build_id.clone(), "stderr", "build command exited with status ${code_s}")
+                }
+            }
+        }
+        if saw_marker {
+            .Ok(guest_ok)
+        } else {
+            .Ok(out.status == (.Code { code: 0 }))
+        }
     } catch {
         _ => .Err("Firecracker build runner failed to execute"),
     }
@@ -487,17 +697,16 @@ finally:
 /// Real `elmo.api.BuildTrigger` layer that asynchronously notifies this
 /// instance's HMAC-authenticated `/internal/builds/drain` endpoint so
 /// `POST /webhooks/github` returns `202` immediately while builds drain.
-pub layer AutoBuildTrigger(port: u16, internal_secret: str): elmo.api.BuildTrigger needs { std.sys.Fs, std.sys.Process } {
+pub layer AutoBuildTrigger(port: u16, internal_secret: str): elmo.api.BuildTrigger needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } {
     fn on_queued(job: elmo.builder.BuildJob) {
         if internal_secret.is_empty() { return }
-        let cfg_path = "/tmp/elmo-drain-${job.id}.cfg"
+        let .Some(cfg_path) = make_private_tmp_cfg("elmo-drain") else {
+            std.sys.Stdio.eprintln("elmofire: warning: failed to create drain temp config for ${job.id}")
+            return
+        }
         let escaped = curl_cfg_escape(internal_secret.clone())
-        let pre = std.sys.argv_command(["sh", "-c", "umask 077 && : > \"$1\" && chmod 600 \"$1\"", "_", cfg_path.clone()])
-        pre.stdout = .Capture
-        pre.stderr = .Capture
-        pre.timeout_ns = 2_000_000_000
-        try { let _ = std.sys.Process.run(pre)? } catch { _ => return }
         if (try std.sys.Fs.write(cfg_path.clone(), std.bytes.of_str("header = \"x-elmo-internal: ${escaped}\"\n"))) is .Err(_) {
+            let _ = try std.sys.Fs.remove(cfg_path.clone())
             return
         }
         let sh = "(sleep 0.1; curl -fsS -m 180 -X POST -K \"$1\" \"http://127.0.0.1:$2/internal/builds/drain\" >/dev/null 2>&1; rm -f \"$1\") >/dev/null 2>&1 &"
@@ -505,7 +714,14 @@ pub layer AutoBuildTrigger(port: u16, internal_secret: str): elmo.api.BuildTrigg
         kick.stdout = .Capture
         kick.stderr = .Capture
         kick.timeout_ns = 2_000_000_000
-        try { let _ = std.sys.Process.run(kick)? } catch { _ => () }
+        try {
+            let out = std.sys.Process.run(kick)?
+            if out.status != (.Code { code: 0 }) {
+                std.sys.Stdio.eprintln("elmofire: warning: failed to kick build drain for ${job.id}")
+            }
+        } catch {
+            _ => std.sys.Stdio.eprintln("elmofire: warning: failed to kick build drain for ${job.id}"),
+        }
     }
 }
 

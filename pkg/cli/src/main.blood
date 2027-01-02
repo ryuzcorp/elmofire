@@ -415,19 +415,7 @@ priv fn run_containers_cli(args: [str], api_url: str) needs { std.sys.Env, std.s
         std.sys.Stdio.eprintln("elmo containers: VOID_TOKEN is required for '${sub}'")
         return
     }
-    let nonce = std.enc.hex_32(std.crypto.sha256(std.bytes.of_str("${base}:${sub}").view_of()))[0..12].clone()
-    let cfg_path = "/tmp/elmo-cli-${nonce}.cfg"
-    let pre = std.sys.argv_command(["sh", "-c", "umask 077 && : > \"$1\" && chmod 600 \"$1\"", "_", cfg_path.clone()])
-    pre.stdout = .Capture
-    pre.stderr = .Capture
-    pre.timeout_ns = 2_000_000_000
-    let pre_ok = try {
-        let _ = std.sys.Process.run(pre)?
-        true
-    } catch {
-        _ => false,
-    }
-    if !pre_ok {
+    let .Some(cfg_path) = make_private_tmp_cfg("elmo-cli") else {
         std.sys.Stdio.eprintln("elmo containers: failed to prepare auth config")
         return
     }
@@ -506,19 +494,7 @@ priv fn run_builds_cli(args: [str], api_url: str) needs { std.sys.Env, std.sys.F
         std.sys.Stdio.eprintln("elmo builds: VOID_TOKEN is required for '${sub}'")
         return
     }
-    let nonce = std.enc.hex_32(std.crypto.sha256(std.bytes.of_str("${base}:builds:${sub}").view_of()))[0..12].clone()
-    let cfg_path = "/tmp/elmo-cli-${nonce}.cfg"
-    let pre = std.sys.argv_command(["sh", "-c", "umask 077 && : > \"$1\" && chmod 600 \"$1\"", "_", cfg_path.clone()])
-    pre.stdout = .Capture
-    pre.stderr = .Capture
-    pre.timeout_ns = 2_000_000_000
-    let pre_ok = try {
-        let _ = std.sys.Process.run(pre)?
-        true
-    } catch {
-        _ => false,
-    }
-    if !pre_ok {
+    let .Some(cfg_path) = make_private_tmp_cfg("elmo-cli") else {
         std.sys.Stdio.eprintln("elmo builds: failed to prepare auth config")
         return
     }
@@ -627,6 +603,98 @@ priv fn run_builds_cli(args: [str], api_url: str) needs { std.sys.Env, std.sys.F
         }
     } else {
         std.sys.Stdio.eprintln("usage: elmo builds <list <project> | drain <project> | cancel <project> <build-id> | logs <project> <build-id> [--follow]>")
+    }
+}
+
+priv fn run_github_cli(args: [str], api_url: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    let sub = if args.len() >= 2 { args[1].clone() } else { "status" }
+    let base = if api_url.ends_with("/") { api_url[0..api_url.len() - 1].clone() } else { api_url.clone() }
+    let token = (std.sys.Env.var("VOID_TOKEN") ?? "").trim()
+    if token.is_empty() {
+        std.sys.Stdio.eprintln("elmo github: VOID_TOKEN is required for '${sub}'")
+        return
+    }
+    let .Some(cfg_path) = make_private_tmp_cfg("elmo-cli") else {
+        std.sys.Stdio.eprintln("elmo github: failed to prepare auth config")
+        return
+    }
+    let escaped = curl_cfg_escape(token)
+    if (try std.sys.Fs.write(cfg_path.clone(), std.bytes.of_str("header = \"Authorization: Bearer ${escaped}\"\n"))) is .Err(_) {
+        let _ = try std.sys.Fs.remove(cfg_path.clone())
+        std.sys.Stdio.eprintln("elmo github: failed to write auth config")
+        return
+    }
+    defer { let _ = try std.sys.Fs.remove(cfg_path.clone()) }
+    if sub == "status" && args.len() >= 3 {
+        let proj = args[2].clone()
+        let cmd = std.sys.argv_command(["curl", "-sfS", "-K", cfg_path.clone(), "--", "${base}/projects/${proj}/github"])
+        cmd.stdout = .Capture
+        cmd.stderr = .Capture
+        cmd.timeout_ns = 15_000_000_000
+        try {
+            let out = std.sys.Process.run(cmd)?
+            if out.status == (.Code { code: 0 }) {
+                std.sys.Stdio.write_out("${out.stdout}\n")?
+            } else {
+                std.sys.Stdio.eprintln("elmo github status: request failed")
+            }
+        } catch {
+            _ => std.sys.Stdio.eprintln("elmo github status: request failed"),
+        }
+    } else if sub == "unlink" && args.len() >= 3 {
+        let proj = args[2].clone()
+        let cmd = std.sys.argv_command(["curl", "-sfS", "-K", cfg_path.clone(), "-X", "DELETE", "--", "${base}/projects/${proj}/github"])
+        cmd.stdout = .Capture
+        cmd.stderr = .Capture
+        cmd.timeout_ns = 15_000_000_000
+        try {
+            let out = std.sys.Process.run(cmd)?
+            if out.status == (.Code { code: 0 }) {
+                std.sys.Stdio.write_out("ok: unlinked ${proj}\n")?
+            } else {
+                std.sys.Stdio.eprintln("elmo github unlink: request failed")
+            }
+        } catch {
+            _ => std.sys.Stdio.eprintln("elmo github unlink: request failed"),
+        }
+    } else if sub == "link" && args.len() >= 4 {
+        let proj = args[2].clone()
+        let repo = args[3].clone()
+        let branch = "main"
+        let build_cmd = ""
+        let i: u64 = 4
+        while i + 1 < args.len() {
+            if args[i] == "--branch" {
+                branch = args[i + 1].clone()
+                i += 2
+            } else if args[i] == "--build-command" {
+                build_cmd = args[i + 1].clone()
+                i += 2
+            } else {
+                i += 1
+            }
+        }
+        let body = "{\"repoFullName\":${std.json.encode<str>(repo)},\"prodBranch\":${std.json.encode<str>(branch)},\"previewBranches\":[],\"buildCommand\":${std.json.encode<str>(build_cmd)}}"
+        let cmd = std.sys.argv_command([
+            "curl", "-sfS", "-K", cfg_path.clone(), "-X", "POST",
+            "-H", "Content-Type: application/json",
+            "-d", body, "--", "${base}/projects/${proj}/github",
+        ])
+        cmd.stdout = .Capture
+        cmd.stderr = .Capture
+        cmd.timeout_ns = 15_000_000_000
+        try {
+            let out = std.sys.Process.run(cmd)?
+            if out.status == (.Code { code: 0 }) {
+                std.sys.Stdio.write_out("${out.stdout}\n")?
+            } else {
+                std.sys.Stdio.eprintln("elmo github link: request failed")
+            }
+        } catch {
+            _ => std.sys.Stdio.eprintln("elmo github link: request failed"),
+        }
+    } else {
+        std.sys.Stdio.eprintln("usage: elmo github <link <project> <owner/repo> [--branch main] [--build-command \"...\"] | status <project> | unlink <project>>")
     }
 }
 
@@ -807,8 +875,28 @@ if os.path.isdir(builds_dir):
             stale_builds += 1
             if not dry:
                 shutil.rmtree(p, ignore_errors=True)
+live_build_ids = set()
+if os.path.isfile(db_path):
+    con = sqlite3.connect(db_path, timeout=5.0)
+    try:
+        live_build_ids = {r[0] for r in con.execute("SELECT id FROM builds").fetchall()}
+    except Exception:
+        pass
+    finally:
+        con.close()
+logs_dir = os.path.join(data_dir, "builds-logs")
+removed_logs = 0
+if os.path.isdir(logs_dir):
+    for name in sorted(os.listdir(logs_dir)):
+        if name.endswith(".log") and name[:-4] not in live_build_ids:
+            removed_logs += 1
+            if not dry:
+                try:
+                    os.remove(os.path.join(logs_dir, name))
+                except OSError:
+                    pass
 action = "would remove" if dry else "removed"
-print(json.dumps({"dryRun": dry, "keptBlobs": kept, "removedBlobs": removed, "reclaimedBytes": reclaimed, "staleBuildDirs": stale_builds, "action": action}))
+print(json.dumps({"dryRun": dry, "keptBlobs": kept, "removedBlobs": removed, "reclaimedBytes": reclaimed, "staleBuildDirs": stale_builds, "removedBuildLogs": removed_logs, "action": action}))
 "#
     let cmd = std.sys.argv_command(["python3", "-c", script, data_dir.clone(), db_path.clone(), mode_flag])
     cmd.stdout = .Capture
@@ -833,7 +921,8 @@ priv fn print_usage() needs { std.sys.Stdio } fails { std.sys.IoError } {
     std.sys.Stdio.write_out("  elmo info        Print the Void Platform discovery document (JSON)\n")?
     std.sys.Stdio.write_out("  elmo doctor      Check runtime dependencies and required secret configuration\n")?
     std.sys.Stdio.write_out("  elmo gc          Remove unreferenced artifact blobs and stale build dirs (--dry-run)\n")?
-    std.sys.Stdio.write_out("  elmo builds      Manage remote CI builds & SSE logs (list|drain|logs)\n")?
+    std.sys.Stdio.write_out("  elmo builds      Manage remote CI builds & SSE logs (list|drain|cancel|logs)\n")?
+    std.sys.Stdio.write_out("  elmo github      Manage project GitHub repo links (link|status|unlink)\n")?
     std.sys.Stdio.write_out("  elmo containers  Manage Firecracker container images & logs (status|list|push|delete|logs)\n")?
     std.sys.Stdio.write_out("  elmo version     Print the Elmofire version\n")?
     std.sys.Stdio.write_out("  elmo help        Show this help message\n")?
@@ -890,6 +979,12 @@ pub fn main() needs { bxum.server.Peers, std.sys.Clock } fails { bxum.server.Ser
             return
         }
 
+        if cmd == "github" {
+            let api = std.sys.Env.var("VOID_API_URL") ?? platform.api_url.clone()
+            run_github_cli(args, api)?
+            return
+        }
+
         let data_dir = std.sys.Env.var("ELMO_DATA_DIR") ?? "data"
         let db_path = std.path.join(data_dir.clone(), "control.sqlite")
 
@@ -907,6 +1002,12 @@ pub fn main() needs { bxum.server.Peers, std.sys.Clock } fails { bxum.server.Ser
             let has_fc = path_exists(fc_bin.clone())
             let fc_kernel = std.sys.Env.var("ELMO_CONTAINER_KERNEL") ?? ""
             let has_kernel = !fc_kernel.is_empty() && path_exists(fc_kernel.clone())
+            let build_sandbox = (std.sys.Env.var("ELMO_BUILD_SANDBOX") ?? "bwrap").trim()
+            let has_mkfs = path_exists("/usr/sbin/mkfs.ext4") || path_exists("/sbin/mkfs.ext4")
+            let build_rootfs = (std.sys.Env.var("ELMO_BUILD_ROOTFS") ?? "").trim()
+            let has_build_rootfs = !build_rootfs.is_empty() && path_exists(build_rootfs.clone())
+            let cache_disk = (std.sys.Env.var("ELMO_BUILD_CACHE_DISK") ?? "").trim()
+            let has_cache_disk = !cache_disk.is_empty() && path_exists(cache_disk.clone())
             let has_internal = !(std.sys.Env.var("ELMO_INTERNAL_SECRET") ?? "").is_empty()
             let has_bootstrap = !(std.sys.Env.var("ELMO_BOOTSTRAP_SECRET") ?? "").trim().is_empty()
             let has_seal_key = !(std.sys.Env.var("ELMO_SECRET_KEY") ?? "").trim().is_empty()
@@ -922,6 +1023,10 @@ pub fn main() needs { bxum.server.Peers, std.sys.Clock } fails { bxum.server.Ser
             std.sys.Stdio.write_out("  /dev/kvm:                 $has_kvm\n")?
             std.sys.Stdio.write_out("  firecracker:              $has_fc (${fc_bin})\n")?
             std.sys.Stdio.write_out("  container kernel:         $has_kernel\n")?
+            std.sys.Stdio.write_out("  ELMO_BUILD_SANDBOX:       ${build_sandbox}\n")?
+            std.sys.Stdio.write_out("  mkfs.ext4:                $has_mkfs\n")?
+            std.sys.Stdio.write_out("  ELMO_BUILD_ROOTFS:        $has_build_rootfs\n")?
+            std.sys.Stdio.write_out("  ELMO_BUILD_CACHE_DISK:    $has_cache_disk\n")?
             std.sys.Stdio.write_out("  ELMO_INTERNAL_SECRET:     $has_internal\n")?
             std.sys.Stdio.write_out("  ELMO_BOOTSTRAP_SECRET:    $has_bootstrap\n")?
             std.sys.Stdio.write_out("  ELMO_INVITE_ONLY:         $invite_only\n")?
@@ -1010,6 +1115,10 @@ pub fn main() needs { bxum.server.Peers, std.sys.Clock } fails { bxum.server.Ser
         let hydrated_builds = hydrate_builds_from_sqlite(db_path.clone(), data_dir.clone(), aux)
         if hydrated_builds > 0 {
             std.sys.Stdio.write_out("elmofire: hydrated ${hydrated_builds} persisted build(s) from ${db_path}\n")?
+        }
+        let hydrated_links = hydrate_github_links_from_sqlite(db_path.clone(), seal_key_bytes.view_of(), aux)
+        if hydrated_links > 0 {
+            std.sys.Stdio.write_out("elmofire: hydrated ${hydrated_links} persisted GitHub link(s) from ${db_path}\n")?
         }
         let authn = std.sync.Mutex.new(elmo.auth.AuthStore.new())
         defer { let _ = std.sync.Mutex.into_inner(move authn) }
@@ -1145,7 +1254,7 @@ pub fn main() needs { bxum.server.Peers, std.sys.Clock } fails { bxum.server.Ser
             cacheDir: (std.sys.Env.var("ELMO_BUILD_CACHE_DIR") ?? "").trim(),
             cacheDiskPath: (std.sys.Env.var("ELMO_BUILD_CACHE_DISK") ?? "").trim(),
         }
-        provide { elmo.db.PersistSqlite(db_path), elmo.db.ProjectDbSqlite(data_dir), elmo.artifacts.FsBlobStore(artifacts_dir), AutoBuildTrigger(port, build_internal_secret.clone()) } {
+        provide { elmo.db.PersistSqlite(db_path.clone()), elmo.db.ProjectDbSqlite(data_dir), elmo.artifacts.FsBlobStore(artifacts_dir), AutoBuildTrigger(port, build_internal_secret.clone()), GithubLinkStoreSqlite(db_path.clone()) } {
             std.sys.Stdio.write_out("Elmofire v${elmo.core.PLATFORM_VERSION} listening on http://127.0.0.1:$port (VOID_API_URL=${platform.api_url})\n")?
             if use_cf_email {
                 provide { CloudflareEmailSender(cf_account, cf_email_token, email_from, mail_dir) } {
