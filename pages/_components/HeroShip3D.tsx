@@ -393,40 +393,46 @@ function mountShip3D(container: HTMLElement): () => void {
 
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.18;
+  renderer.toneMappingExposure = 1.48;
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.domElement.className = "ef-hero-3d-gl";
   container.appendChild(renderer.domElement);
 
   const scene = new THREE.Scene();
-  scene.background = new THREE.Color(0x06090f);
-  scene.fog = new THREE.FogExp2(0x06090f, 0.044);
+  scene.background = new THREE.Color(0x09111d);
+  scene.fog = new THREE.FogExp2(0x09111d, 0.028);
 
   const camera = new THREE.PerspectiveCamera(34, 16 / 9, 0.1, 80);
 
-  // Materials matching video/elmofire_ship.blood
+  // Moonlit high-contrast materials so hull, rigging, and sails read clearly between lightning strikes
   const hullMat = new THREE.MeshStandardMaterial({
-    color: 0x0c1119,
-    metalness: 0.62,
-    roughness: 0.28,
-  });
-  const riggingMat = new THREE.MeshStandardMaterial({
-    color: 0x2a3647,
-    metalness: 0.86,
-    roughness: 0.22,
-  });
-  const sailMat = new THREE.MeshStandardMaterial({
-    color: 0x2b3a50,
-    metalness: 0.08,
-    roughness: 0.42,
-    side: THREE.DoubleSide,
-    emissive: new THREE.Color(0x032230),
+    color: 0x2a3b52,
+    metalness: 0.45,
+    roughness: 0.36,
+    emissive: new THREE.Color(0x0a1a2e),
     emissiveIntensity: 0.55,
   });
-  const oceanMat = new THREE.MeshStandardMaterial({
-    color: 0x060d18,
+  const riggingMat = new THREE.MeshStandardMaterial({
+    color: 0x627c9c,
     metalness: 0.55,
-    roughness: 0.08,
+    roughness: 0.28,
+    emissive: new THREE.Color(0x10283d),
+    emissiveIntensity: 0.42,
+  });
+  const sailMat = new THREE.MeshStandardMaterial({
+    color: 0x6e8fb3,
+    metalness: 0.05,
+    roughness: 0.48,
+    side: THREE.DoubleSide,
+    emissive: new THREE.Color(0x0d3a52),
+    emissiveIntensity: 0.72,
+  });
+  const oceanMat = new THREE.MeshStandardMaterial({
+    color: 0x102238,
+    metalness: 0.48,
+    roughness: 0.14,
+    emissive: new THREE.Color(0x04101c),
+    emissiveIntensity: 0.45,
   });
 
   // Ship root
@@ -544,15 +550,18 @@ function mountShip3D(container: HTMLElement): () => void {
   });
   ship.add(new THREE.Points(particleGeo, particleMat));
 
-  // Moonlight rim key + subtle front fill matching the Bloodshot lighting rig
-  const hemi = new THREE.HemisphereLight(0x284e6e, 0x050912, 0.85);
+  // Moonlight rim key + bright front fill so the ship stands out clearly even between lightning strikes
+  const hemi = new THREE.HemisphereLight(0x6aa8dc, 0x162840, 1.75);
   scene.add(hemi);
-  const rimLight = new THREE.DirectionalLight(0x69a7db, 2.3);
+  const rimLight = new THREE.DirectionalLight(0xa6d8ff, 3.4);
   rimLight.position.set(-7.5, 6.0, -6.2);
   scene.add(rimLight);
-  const fillLight = new THREE.DirectionalLight(0x3a648a, 1.15);
-  fillLight.position.set(6.5, 3.0, 6.2);
+  const fillLight = new THREE.DirectionalLight(0x7ec2f0, 2.2);
+  fillLight.position.set(6.5, 3.4, 7.2);
   scene.add(fillLight);
+  const deckGlow = new THREE.PointLight(0x0ee2ff, 8, 18, 1.4);
+  deckGlow.position.set(0.2, 1.8, 3.4);
+  ship.add(deckGlow);
 
   let width = 1280;
   let height = 720;
@@ -624,7 +633,7 @@ function mountShip3D(container: HTMLElement): () => void {
       else if (u < 0.66) boltAlpha = 0.96 + 0.14 * Math.sin(t * 53.0); // second bright peak
       else boltAlpha = Math.max(0, Math.pow(1 - (u - 0.66) / 0.34, 1.6));
     }
-    const calmGlow = 0.24 + 0.04 * Math.sin(t * 2.1);
+    const calmGlow = 0.52 + 0.08 * Math.sin(t * 2.1);
     const surge = calmGlow + boltAlpha * (1.05 + 0.14 * Math.sin(t * 31.0));
 
     const showBolts = boltAlpha > 0.04;
@@ -637,9 +646,9 @@ function mountShip3D(container: HTMLElement): () => void {
 
     for (let i = 0; i < mastTips.length; i++) {
       const tip = mastTips[i];
-      tip.light.intensity = (i === 1 ? 18 : 13) * tip.scale * surge;
-      tip.sprite.scale.setScalar((0.95 + 1.05 * surge) * tip.scale);
-      (tip.sprite.material as THREE.SpriteMaterial).opacity = Math.min(1, 0.32 + 0.68 * boltAlpha);
+      tip.light.intensity = (i === 1 ? 22 : 16) * tip.scale * surge;
+      tip.sprite.scale.setScalar((1.05 + 1.05 * surge) * tip.scale);
+      (tip.sprite.material as THREE.SpriteMaterial).opacity = Math.min(1, 0.58 + 0.42 * boltAlpha);
     }
 
     // Drift plasma ions upward from the mast tips (subtle when calm, brighter during strikes)

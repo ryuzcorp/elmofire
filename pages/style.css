@@ -337,9 +337,9 @@ body {
   position: absolute;
   inset: 0;
   background:
-    linear-gradient(90deg, rgba(6, 7, 10, 0.92) 0%, rgba(6, 7, 10, 0.72) 38%, rgba(6, 7, 10, 0.20) 70%, rgba(6, 7, 10, 0.35) 100%),
-    linear-gradient(180deg, rgba(6, 7, 10, 0.45) 0%, transparent 22%, transparent 74%, rgba(6, 7, 10, 0.94) 100%),
-    radial-gradient(620px 380px at 78% 38%, rgba(3, 223, 250, 0.08), transparent 72%);
+    linear-gradient(90deg, rgba(6, 7, 10, 0.82) 0%, rgba(6, 7, 10, 0.48) 36%, rgba(6, 7, 10, 0.04) 64%, rgba(6, 7, 10, 0.08) 100%),
+    linear-gradient(180deg, rgba(6, 7, 10, 0.28) 0%, transparent 18%, transparent 78%, rgba(6, 7, 10, 0.88) 100%),
+    radial-gradient(680px 420px at 74% 38%, rgba(3, 223, 250, 0.14), transparent 72%);
 }
 
 .ef-hero-content {
@@ -377,7 +377,7 @@ body {
 @media (max-width: 56rem) {
   .ef-hero-3d-scrim {
     background:
-      linear-gradient(180deg, rgba(6, 7, 10, 0.68) 0%, rgba(6, 7, 10, 0.82) 50%, rgba(6, 7, 10, 0.96) 100%);
+      linear-gradient(180deg, rgba(6, 7, 10, 0.36) 0%, rgba(6, 7, 10, 0.50) 52%, rgba(6, 7, 10, 0.88) 100%);
   }
 
   .ef-hero-badge {
