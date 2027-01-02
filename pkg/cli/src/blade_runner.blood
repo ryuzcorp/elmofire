@@ -279,18 +279,13 @@ pub fn materialize_worker_app(
     .Ok(app_dir)
 }
 
-priv fn port_accepts_http(port: u16) -> bool needs { std.sys.Process } {
-    // Pure TCP connect check avoids executing heavy SSR routes during readiness polling.
-    let cmd = std.sys.argv_command(["python3", "-c", "import socket,sys; s=socket.create_connection(('127.0.0.1',int(sys.argv[1])),0.25); s.close()", "${port}"])
-    cmd.stdout = .Capture
-    cmd.stderr = .Capture
-    cmd.timeout_ns = 1_500_000_000
-    try {
-        let _ = std.sys.Process.run(cmd)?
-        true
-    } catch {
-        _ => false,
+priv fn port_accepts_http(port: u16) -> bool needs { std.sys.Net } {
+    // Pure in-process TCP connect check (zero subprocess fork/exec on hot path).
+    let .Ok(fd) = try std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .Some(std.os.Timespec { sec: 0, nsec: 250_000_000 })) else {
+        return false
     }
+    std.sys.Net.close_quiet(move fd)
+    true
 }
 
 priv fn wait_briefly() needs { std.sys.Process } {
@@ -318,7 +313,7 @@ pub fn ensure_blade_running(
     proj_id: str,
     dep: elmo.db.DeploymentRecord,
     artifact_idx: view std.sync.Mutex<elmo.artifacts.ArtifactIndex>,
-) -> Result<u16, str> needs { std.sys.Fs, std.sys.Process } {
+) -> Result<u16, str> needs { std.sys.Fs, std.sys.Net, std.sys.Process } {
     let sec_epoch = store.with { mut s => s.secret_epoch(proj_id.clone()) }
     let key = blade_instance_key(proj_id.clone(), dep.id.clone(), sec_epoch)
     let existing = runtime.with { mut rt => rt.ports.lookup(key.clone()) }
