@@ -9,7 +9,7 @@ Use Elmofire as a self-hosted runtime for AI agent sandboxes compatible with [`@
 
 ## Execution tiers
 
-Elmofire and Blade (`v0.1.0-beta.24`) support all three `@cloudflare/computer` execution tiers:
+Elmofire and Blade (`v0.1.0-beta.27`) support all three `@cloudflare/computer` execution tiers:
 
 | Tier | Workload | How Elmofire runs it | Verified |
 | --- | --- | --- | :---: |
@@ -19,15 +19,25 @@ Elmofire and Blade (`v0.1.0-beta.24`) support all three `@cloudflare/computer` e
 
 ## Package a `computerd` rootfs
 
-Build a minimal `ext4` rootfs containing `blade-init` and `computerd` with [scripts/build-computerd-rootfs.sh](../scripts/build-computerd-rootfs.sh):
+`computerd` (`ghcr.io/cloudflare/computer-computerd-linux-x64:0.11.6`) dynamically links `libfuse 3.17+`, so package it on `debian:trixie-slim` with `fuse3` and static `blade-init`:
 
-```sh
-./scripts/build-computerd-rootfs.sh /usr/local/bin/blade-init ./computerd computerd-rootfs.ext4 384
+```dockerfile
+FROM ghcr.io/cloudflare/computer-computerd-linux-x64:0.11.6 AS computerd
+FROM debian:trixie-slim
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends fuse3 ca-certificates \
+ && rm -rf /var/lib/apt/lists/* \
+ && mkdir -p /workspace /data /proc /sys /dev /tmp
+COPY --from=computerd /usr/local/bin/computerd /usr/local/bin/computerd
+COPY blade-init /sbin/blade-init
+RUN chmod 755 /sbin/blade-init /usr/local/bin/computerd
 ```
+
+Export the image filesystem and create a sparse `512M` ext4 rootfs (`mkfs.ext4 -i 8192 -d rootfs computerd-rootfs.ext4`).
 
 Boot the image on `vmlinux-6.6.75-x86_64` with `init=/sbin/blade-init`. Because the kernel enables `CONFIG_DEVTMPFS_MOUNT=y` and `CONFIG_FUSE_FS=y`, `/dev/fuse` is ready before `computerd` starts (`FUSE_MOUNT=auto` selects `backend=fuse`, and `computerd` listens on port `45678`).
 
-On a 2 vCPU nested-KVM host, `computerd 0.11.6` spawns in `337 ms`, mounts `/dev/fuse` at `/workspace`, and serves `GET /health` (`200 OK`) in `1.25 s`.
+On a 2 vCPU nested-KVM host (`elmo-vm-tunnel`), the Firecracker microVM reaches `blade-init` in `316 ms`, exposes `/dev/fuse` + `fusermount3 3.17.2`, and serves `GET /health` (`200 OK`) + `GET /__computerd/info` (`"backend":{"kind":"fuse"}`) in `858 ms`.
 
 > **FUSE passthrough note:** The shipped `6.6.75` kernel supports full FUSE 2/3 mounts on `/dev/fuse`. Local-only FUSE passthrough requires Linux `6.9+`.
 

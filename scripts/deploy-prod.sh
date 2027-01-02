@@ -4,24 +4,29 @@
 #   ./scripts/deploy-prod.sh                # pull latest GitHub release binary (amd64)
 #   ./scripts/deploy-prod.sh v0.1.8              # pull specific GitHub release tag
 #   ./scripts/deploy-prod.sh v0.1.8 --with-kernel # also install release vmlinux (SHA-256 verified)
+#   ./scripts/deploy-prod.sh v0.1.8 --with-blade v0.1.0-beta.27 # also install blade + blade-init (SHA-256 verified)
 #   ./scripts/deploy-prod.sh --local             # build locally on this workstation and upload
 set -euo pipefail
 
 HOST="${ELMO_PROD_HOST:-elmo-vm-tunnel}"
 REMOTE_DIR="${ELMO_PROD_DIR:-/home/ryuz/elmo}"
 REPO="${ELMO_GITHUB_REPO:-ryuzcorp/elmofire}"
+BLADE_REPO="${ELMO_BLADE_REPO:-ryuzcorp/blade}"
 KERNEL_ASSET="${ELMO_KERNEL_ASSET:-vmlinux-6.6.75-x86_64}"
 KERNEL_DEST="${ELMO_CONTAINER_KERNEL:-/var/lib/elmo/containers/vmlinux}"
 MODE="release"
 WITH_KERNEL=0
+BLADE_TAG=""
 TAG=""
 
-for arg in "$@"; do
-  case "$arg" in
+while [[ $# -gt 0 ]]; do
+  case "$1" in
     --local) MODE="local" ;;
     --with-kernel) WITH_KERNEL=1 ;;
-    *) TAG="$arg" ;;
+    --with-blade) shift; BLADE_TAG="${1:?--with-blade requires a tag}" ;;
+    *) TAG="$1" ;;
   esac
+  shift
 done
 
 STAGE="$(mktemp -d)"
@@ -74,6 +79,25 @@ if [[ "$WITH_KERNEL" -eq 1 && -f "$STAGE/$KERNEL_ASSET" ]]; then
     fi
     sudo install -m 0644 /tmp/elmo-vmlinux.new '${KERNEL_DEST}'
     rm -f /tmp/elmo-vmlinux.new"
+fi
+
+if [[ -n "$BLADE_TAG" ]]; then
+  BVER="${BLADE_TAG#v}"
+  BARCH="blade-${BVER}-linux-amd64.tar.gz"
+  BINIT="blade-init-${BVER}-linux-amd64"
+  echo "   Downloading Blade ${BLADE_TAG} (${BARCH} + ${BINIT}) from ${BLADE_REPO}..."
+  mkdir -p "$STAGE/blade"
+  gh release download "$BLADE_TAG" --repo "$BLADE_REPO" --dir "$STAGE/blade" \
+    --pattern "$BARCH" --pattern "$BINIT" --pattern "SHA256SUMS"
+  (cd "$STAGE/blade" && grep -E " (${BARCH}|${BINIT})\$" SHA256SUMS | sha256sum -c -)
+  tar -xzf "$STAGE/blade/$BARCH" -C "$STAGE/blade"
+  scp -q "$STAGE/blade/blade" "${HOST}:/tmp/blade.new"
+  scp -q "$STAGE/blade/$BINIT" "${HOST}:/tmp/blade-init.new"
+  ssh "$HOST" "set -euo pipefail
+    sudo install -m 0755 /tmp/blade.new /usr/local/bin/blade
+    sudo install -m 0755 /tmp/blade-init.new /usr/local/bin/blade-init
+    rm -f /tmp/blade.new /tmp/blade-init.new
+    /usr/local/bin/blade --version"
 fi
 
 echo "4. Atomically swapping & restarting elmo..."

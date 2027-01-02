@@ -6,9 +6,9 @@ on:
   workflow_dispatch:
     inputs:
       blade_version:
-        description: "Blade release version providing blade-init (e.g. 0.1.0-beta.26)"
+        description: "Blade release version providing blade-init (e.g. 0.1.0-beta.27)"
         required: true
-        default: "0.1.0-beta.26"
+        default: "0.1.0-beta.27"
       size_mb:
         description: "ext4 image size in MiB"
         required: true
