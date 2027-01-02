@@ -47,6 +47,10 @@ test "webhook chain verifies hmac parses push and enqueues idempotently" {
     let dup = ledger.enqueue("prj_1", push.repoFullName, push.branch, push.commitSha)
     assert first.id == dup.id
     assert ledger.list_for_project("prj_1").len() == 1
+    assert ledger.append_log(first.id.clone(), "stdout", "line-1") is .Some(c1) && c1.seq == 1
+    assert ledger.append_log(first.id.clone(), "stderr", "line-2") is .Some(c2) && c2.seq == 2
+    assert ledger.logs_since(first.id.clone(), 0).len() == 2
+    assert ledger.logs_since(first.id.clone(), 1).len() == 1
     assert ledger.mark(first.id, "succeeded")
     assert ledger.find(first.id) is .Some(done) && done.status == "succeeded"
 }

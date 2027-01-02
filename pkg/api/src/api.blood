@@ -1984,8 +1984,11 @@ pub fn BuildLedger.list_for_project(ledger: BuildLedger, project_id: str) -> Vec
 }
 
 pub fn BuildLedger.append_log(mut ledger: BuildLedger, build_id: str, stream: str, text: str) -> Option<elmo.builder.BuildLogChunk> {
-    let .Some(log) = ledger.logs.lookup(build_id) else { return .None }
-    .Some(log.push(stream, text))
+    let .Some(log) = ledger.logs.lookup(build_id.clone()) else { return .None }
+    let updated = log.clone()
+    let chunk = updated.push(stream, text)
+    ledger.logs.insert(build_id.clone(), move updated)
+    .Some(chunk)
 }
 
 pub fn BuildLedger.logs_since(ledger: BuildLedger, build_id: str, since_seq: u64) -> Vec<elmo.builder.BuildLogChunk> {

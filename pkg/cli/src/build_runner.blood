@@ -310,8 +310,9 @@ os.makedirs(os.path.dirname(build_log_path), exist_ok=True)
 scratch = os.path.join(work_dir, "ci-scratch.ext4")
 api_sock = os.path.join(work_dir, "fc-build.sock")
 uds_sock = os.path.join(work_dir, "fc-vsock.sock")
+mkfs_bin = shutil.which("mkfs.ext4") or ("/usr/sbin/mkfs.ext4" if os.path.exists("/usr/sbin/mkfs.ext4") else "/sbin/mkfs.ext4")
 subprocess.run(["truncate", "-s", "256M", scratch], check=True)
-subprocess.run(["mkfs.ext4", "-q", "-F", "-d", repo_dir, scratch], check=True)
+subprocess.run([mkfs_bin, "-q", "-F", "-d", repo_dir, scratch], check=True)
 def put(path, body):
     for i in range(50):
         try:
