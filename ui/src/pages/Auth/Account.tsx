@@ -41,6 +41,20 @@ interface ContainerStatus {
   firecracker: boolean;
   kernel: boolean;
   maxInstances: number;
+  maxContainersGlobal?: number;
+  memMib?: number;
+  vcpus?: number;
+}
+
+interface ContainerMetrics {
+  activeVms: number;
+  maxContainersGlobal: number;
+  memMibPerVm: number;
+  vcpusPerVm: number;
+  hostMemTotalMib: number;
+  hostMemAvailableMib: number;
+  totalRssMib: number;
+  loadAvg1m: string;
 }
 
 const formatTime = (ms: number): string => {
@@ -62,6 +76,7 @@ const Account = () => {
   const sessions = atom<SessionItem[]>([]);
   const passkeys = atom<PasskeyItem[]>([]);
   const containers = atom<ContainerStatus | null>(null);
+  const containerMetrics = atom<ContainerMetrics | null>(null);
   const busy = atom(false);
   const statusError = atom("");
   const statusOk = atom("");
@@ -75,11 +90,12 @@ const Account = () => {
     loading.set(true);
     statusError.set("");
     try {
-      const [meRes, sessRes, pkRes, ctRes] = await Promise.all([
+      const [meRes, sessRes, pkRes, ctRes, cmRes] = await Promise.all([
         fetch("/me"),
         fetch("/me/sessions"),
         fetch("/me/passkeys"),
         fetch("/containers/status"),
+        fetch("/containers/metrics"),
       ]);
       if (meRes.status === 401 || sessRes.status === 401 || pkRes.status === 401) {
         unauthenticated.set(true);
@@ -99,6 +115,9 @@ const Account = () => {
       }
       if (ctRes.ok) {
         containers.set((await ctRes.json()) as ContainerStatus);
+      }
+      if (cmRes.ok) {
+        containerMetrics.set((await cmRes.json()) as ContainerMetrics);
       }
       unauthenticated.set(false);
     } catch {
@@ -450,6 +469,7 @@ const Account = () => {
 
                 {() => {
                   const cs = containers();
+                  const cm = containerMetrics();
                   if (!cs) return null;
                   return (
                     <div class="elmo-stack">
@@ -463,6 +483,13 @@ const Account = () => {
                         KVM: {cs.kvm ? "ready" : "missing"} · Firecracker: {cs.firecracker ? "ready" : "missing"} ·
                         Kernel: {cs.kernel ? "ready" : "missing"} · Max instances: {cs.maxInstances}
                       </p>
+                      {cm ? (
+                        <p class="elmo-muted">
+                          Active VMs: {cm.activeVms}/{cm.maxContainersGlobal} · VM spec: {cm.vcpusPerVm} vCPU /{" "}
+                          {cm.memMibPerVm} MiB · Host RAM avail: {cm.hostMemAvailableMib}/{cm.hostMemTotalMib} MiB ·
+                          VM RSS: {cm.totalRssMib} MiB · Load (1m): {cm.loadAvg1m}
+                        </p>
+                      ) : null}
                     </div>
                   );
                 }}

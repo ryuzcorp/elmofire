@@ -53,6 +53,12 @@ test "webhook chain verifies hmac parses push and enqueues idempotently" {
     assert ledger.logs_since(first.id.clone(), 1).len() == 1
     assert ledger.mark(first.id, "succeeded")
     assert ledger.find(first.id) is .Some(done) && done.status == "succeeded"
+    let custom = ledger.enqueue_with_command("prj_1", push.repoFullName, push.branch, "deadbeef", "npm run build")
+    assert custom.buildCommand == "npm run build"
+    let purged = ledger.purge_project("prj_1")
+    assert purged.len() == 2
+    assert ledger.list_for_project("prj_1").len() == 0
+    assert ledger.logs_since(custom.id, 0).len() == 0
 }
 
 test "project tokens enforce scopes across projects and expiry" {

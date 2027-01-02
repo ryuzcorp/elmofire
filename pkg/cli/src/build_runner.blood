@@ -233,10 +233,12 @@ finally:
         .Err(_) => return 0,
     }
     let count: u64 = 0
+    let active_ids: Vec<str> = []
     for item in rows {
         let id = item.id.clone()
         let pid = item.projectId.clone()
         if id.is_empty() || pid.is_empty() { continue }
+        active_ids.push(id.clone())
         let final_status = if item.status == elmo.builder.STATUS_RUNNING { elmo.builder.STATUS_FAILED.clone() } else { item.status.clone() }
         let job = elmo.builder.BuildJob {
             id: id.clone(),
@@ -260,6 +262,15 @@ finally:
         }
         count += 1
     }
+    // Prune orphaned builds-logs/*.log files for deleted builds/projects.
+    let prune_py = "import json, os, sys; d = sys.argv[1]; keep = set(json.loads(sys.argv[2])); os.path.isdir(d) and [os.unlink(os.path.join(d, f)) for f in os.listdir(d) if f.endswith('.log') and f[:-4] not in keep]"
+    let keep_json = std.json.encode<Vec<str>>(active_ids)
+    let logs_dir = std.path.join(data_dir.clone(), "builds-logs")
+    let pcmd = std.sys.argv_command(["python3", "-c", prune_py, logs_dir, keep_json])
+    pcmd.stdout = .Capture
+    pcmd.stderr = .Capture
+    pcmd.timeout_ns = 5_000_000_000
+    try { let _ = std.sys.Process.run(pcmd)? } catch { _ => () }
     count
 }
 
@@ -446,28 +457,31 @@ finally:
     cmd.stdout = .Capture
     cmd.stderr = .Capture
     cmd.timeout_ns = 190_000_000_000
-    try {
+    let run_res: Result<bool, str> = try {
         let out = std.sys.Process.run(cmd)?
         if !out.stderr.trim().is_empty() {
             append_bounded_log(aux, data_dir.clone(), build_id.clone(), "stderr", out.stderr)
-        }
-        let streamed_opt: Option<str> = (try std.sys.Fs.read_text(build_log_path)).ok()
-        if streamed_opt is .Some(txt) {
-            let idx: u64 = 0
-            for line in txt.split("\n") {
-                let t = line.trim()
-                if !t.is_empty() {
-                    if idx >= existing_log_lines {
-                        let _ = aux.with { mut a => a.append_build_log_line(build_id.clone(), "stdout", t) }
-                    }
-                    idx += 1
-                }
-            }
         }
         .Ok(out.status == (.Code { code: 0 }))
     } catch {
         _ => .Err("Firecracker build runner failed to execute"),
     }
+    // Always mirror newly streamed guest lines into the in-memory log ring,
+    // even when the Firecracker exec exited non-zero or returned an error.
+    let streamed_opt: Option<str> = (try std.sys.Fs.read_text(build_log_path)).ok()
+    if streamed_opt is .Some(txt) {
+        let idx: u64 = 0
+        for line in txt.split("\n") {
+            let t = line.trim()
+            if !t.is_empty() {
+                if idx >= existing_log_lines {
+                    let _ = aux.with { mut a => a.append_build_log_line(build_id.clone(), "stdout", t) }
+                }
+                idx += 1
+            }
+        }
+    }
+    run_res
 }
 
 /// Real `elmo.api.BuildTrigger` layer that asynchronously notifies this

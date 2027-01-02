@@ -47,6 +47,8 @@ export ELMO_BUILD_CACHE_DISK=/var/lib/elmo/containers/ci-cache.ext4 # optional: 
 
 Each Firecracker CI build gets a unique guest CID (`200..899`), enforces `ELMO_GLOBAL_MAX_CONTAINERS` before booting, runs with `HOME=/tmp` on a read-only rootfs, and extracts `dist/worker.js`, `worker.js`, or `src/index.js` back to the host. When `ELMO_BUILD_CACHE_DISK` is set, Elmofire attaches the ext4 image at `/dev/vdc` (mounted at `/tmp/npm-cache` as `npm_config_cache`) under a non-blocking `flock` lock and unmounts it cleanly on exit; concurrent builds skip the disk safely instead of risking corruption. If any required binary, kernel, or rootfs file is missing, the build fails closed.
 
+> **Air-gapped guest VM:** Both `bwrap` and Firecracker CI sandboxes run without outbound network access. Pass a custom `buildCommand` when linking a repo via `POST /projects/{id}/github` (for example, `npm run build` with pre-populated `ci-cache.ext4` or `npm ci --offline && npm run build`) so builds never stall retrying `registry.npmjs.org`.
+
 ## Manage builds and tail live logs
 
 Use `elmo builds` with `VOID_TOKEN` and `VOID_API_URL` (tokens pass through a `0600` temp curl config, never on argv):
