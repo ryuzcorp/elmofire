@@ -1,63 +1,71 @@
 ---
 title: Getting Started
-description: Install the elmo CLI, configure required secrets, and connect the stock void CLI in under two minutes.
+description: Install Elmofire, configure required secrets, and deploy your first Worker with the stock void CLI.
 group: Start
 order: 1
 ---
 
-Elmofire ships as a single native binary (`elmo`) written in Blood. It hosts the Void-compatible control plane, SQLite metadata store, content-addressed artifact storage, WebSocket relay, and wildcard tenant proxy.
+Elmofire runs a Void-compatible edge PaaS in a single native binary (`elmo`) written in Blood. You get the control plane, SQLite metadata store, content-addressed artifact storage, WebSocket relay, and wildcard tenant proxy with no external database or Docker daemon.
 
-## Install with mise
+## 1. Install `elmo`
 
-The fastest way to install `elmo` on Linux (`amd64` or `arm64`) is via [mise](https://mise.jdx.dev):
+Install the prebuilt Linux binary (`amd64` or `arm64`) with [mise](https://mise.jdx.dev):
 
 ```sh
 mise use -g github:ryuzcorp/elmofire
 ```
 
-You can also run the prebuilt multi-arch OCI image from GHCR:
+Prefer containers for the control plane? Run the multi-arch image from GHCR:
 
 ```sh
 docker run --rm -p 127.0.0.1:8787:8787 \
   -e ELMO_INTERNAL_SECRET="$(openssl rand -hex 32)" \
   -e ELMO_BOOTSTRAP_SECRET="$(openssl rand -hex 32)" \
+  -e ELMO_SECRET_KEY="$(openssl rand -hex 32)" \
   -v elmo-data:/data \
   ghcr.io/ryuzcorp/elmofire:latest
 ```
 
-## Configure required secrets
+## 2. Configure required secrets
 
-Elmofire fails closed whenever its required secrets are unset:
+Elmofire fails closed when required secrets are unset. Generate and export them before you start the server:
 
 ```sh
 export ELMO_INTERNAL_SECRET="$(openssl rand -hex 32)"
 export ELMO_BOOTSTRAP_SECRET="$(openssl rand -hex 32)"
+export ELMO_SECRET_KEY="$(openssl rand -hex 32)"
 ```
 
-Verify your environment (BLADE binary, `bubblewrap`, Firecracker/KVM availability, and required secrets):
+- `ELMO_INTERNAL_SECRET` signs artifact upload URLs and authenticates `/internal/*` routes (including automatic CI build draining).
+- `ELMO_BOOTSTRAP_SECRET` protects the one-time owner claim at `/auth/bootstrap`.
+- `ELMO_SECRET_KEY` seals project secrets at rest with AES-256-GCM across restarts.
+
+## 3. Check your environment
+
+Run `elmo doctor` to verify Blade, `bubblewrap`, KVM, Firecracker, the guest kernel, and secret configuration. It prints booleans only — never secret values:
 
 ```sh
 elmo doctor
 ```
 
-## Start the control plane
+## 4. Start the control plane
 
 ```sh
 elmo serve
 ```
 
-By default, `elmo serve` listens on `127.0.0.1:8787` and stores state in `./data`.
+By default, `elmo serve` listens on `127.0.0.1:8787`, runs SQLite migrations, hydrates persisted state and builds, and stores files in `./data`.
 
-## Connect the stock Void CLI
+## 5. Connect the stock `void` CLI
 
-Point the stock `void@1.22.0` CLI at your Elmofire instance:
+Point the unmodified `void@1.22.0` CLI at your instance:
 
 ```sh
 export VOID_API_URL=http://127.0.0.1:8787
 npx void connect http://127.0.0.1:8787
 ```
 
-Once connected, enroll your owner passkey at `/auth/bootstrap`, approve a CLI token, and check your session:
+Open `/auth/bootstrap` in your browser, enter your bootstrap secret, and enroll your owner passkey. Then verify your session from the terminal:
 
 ```sh
 npx void auth status
@@ -66,6 +74,8 @@ npx void project list
 
 ## Next steps
 
-- Learn about [Cloudflare Worker APIs](worker-apis.md) supported on BLADE
-- Run [Cloudflare Containers on Firecracker](containers.md) without Docker
-- Review the [fail-closed security model](security.md) before exposing an instance to the internet
+- Explore the [Cloudflare Worker APIs](worker-apis.md) running on Blade.
+- Boot hardware-isolated [Containers on Firecracker](containers.md).
+- Run [`@cloudflare/computer` agent computers](agent-computers.md) with real `/dev/fuse` and host-scoped egress secrets.
+- Wire automatic [CI builds and live SSE logs](ci-builds.md).
+- Harden your deployment with the [Security Model](security.md) and [Self-Hosting](self-hosting.md) guides.

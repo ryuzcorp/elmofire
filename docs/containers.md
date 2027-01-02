@@ -1,19 +1,20 @@
 ---
 title: Containers on Firecracker
-description: Run Cloudflare Containers inside hardware-isolated Firecracker microVMs on KVM with zero Docker daemon.
+description: Run Cloudflare Containers in hardware-isolated Firecracker microVMs over Linux KVM with zero Docker daemon.
 group: Platform
 order: 3
 ---
 
-Elmofire supports the [Cloudflare Containers](https://developers.cloudflare.com/containers/) programming model (`ctx.container`) backed by **Firecracker microVMs** over Linux KVM — no Docker daemon, no containerd, and no shared host kernel between untrusted workloads.
+Elmofire implements the [Cloudflare Containers](https://developers.cloudflare.com/containers/) model (`ctx.container`) directly on **Firecracker microVMs** over Linux KVM. You get hardware isolation and sub-300 ms cold starts with no Docker or containerd daemon.
 
-## How it works
+## Architecture
 
-1. A Worker or Durable Object calls `this.ctx.container.start()` and proxies traffic via `container.getTcpPort(port).fetch(request)`.
-2. BLADE boots a dedicated Firecracker microVM (`v1.19+`) with its own Linux `vmlinux` kernel, read-only rootfs image, and per-instance writable `ext4` scratch disk.
-3. Network egress is controlled per container (`enableInternet`), and idle microVMs automatically sleep and wake cleanly on the next request.
+1. Your Worker or Durable Object calls `this.ctx.container.start(...)` and sends HTTP traffic through `container.getTcpPort(port).fetch(request)`.
+2. Blade boots a Firecracker microVM (`v1.19+`) with a dedicated Linux kernel (`vmlinux`), read-only rootfs image, and writable per-instance `ext4` scratch disk.
+3. Host-to-guest control, HTTP proxying, `op:exec`, and outbound egress all flow over `virtio-vsock` through `blade-init` (static PID 1).
+4. Idle microVMs shut down automatically and wake on the next request.
 
-## Example Worker
+## Use containers in a Durable Object
 
 ```ts
 export class Sandbox extends DurableObject {
@@ -27,7 +28,7 @@ export class Sandbox extends DurableObject {
 }
 ```
 
-## Example `wrangler.json`
+Declare the container binding in `wrangler.json`:
 
 ```json
 {
@@ -47,36 +48,72 @@ export class Sandbox extends DurableObject {
 }
 ```
 
-## Host requirements & published kernel
+## Install the published FUSE kernel
 
-- Linux host with `/dev/kvm` available (bare metal or nested virtualization VM)
-- `firecracker` installed on the host (`elmo doctor` verifies KVM and Firecracker readiness)
-- Zero Docker or containerd services required at runtime
-- Each Elmofire release publishes a stripped ~17 MiB `vmlinux-6.6.75-x86_64` kernel built with `allnoconfig` + KVM paravirt + `CONFIG_FUSE_FS=y` (required by `@cloudflare/computer`'s `computerd`). Install it automatically during deploy:
+Each Elmofire release publishes `vmlinux-6.6.75-x86_64` — a stripped ~17 MiB kernel built with `allnoconfig`, KVM paravirtualization, `virtio-vsock`, and `CONFIG_FUSE_FS=y`.
+
+Install it automatically (SHA-256 verified) during deploy:
 
 ```sh
 ./scripts/deploy-prod.sh v0.1.8 --with-kernel
 ```
 
-You can also build the kernel from source with `./scripts/build-fc-kernel.sh` or package a `computerd` rootfs with `./scripts/build-computerd-rootfs.sh`.
+`deploy-prod.sh` preserves any existing kernel as `vmlinux.stock` before installing the new image. To build the kernel yourself from source, run:
 
-## Resource limits & metrics
+```sh
+./scripts/build-fc-kernel.sh
+```
+
+> **Static guest binaries:** Compile guest C binaries such as `blade-init` with `-march=x86-64` (or build directly on the target host). Host-tuned AVX-512 instructions can fault with `SIGILL` inside older Xeon VM CPUs.
+
+## Cold-start performance
+
+Measured on a 2 vCPU nested-KVM Ubuntu host (`1 vCPU / 256 MiB` guest, `vmlinux-6.6.75-x86_64`):
+
+| Benchmark | p50 | p95 | p99 | Success |
+| --- | ---: | ---: | ---: | ---: |
+| Firecracker `InstanceStart` | 14.2 ms | 21.0 ms | 27.6 ms | 100/100 |
+| `blade-init` ready | 241.1 ms | 250.2 ms | 269.8 ms | 100/100 |
+| First HTTP `200 OK` | **252.1 ms** | 262.5 ms | **281.7 ms** | 100/100 |
+| `op:exec` exit `0` | **243.4 ms** | 254.6 ms | **257.1 ms** | 50/50 |
+
+## Manage images with `elmo containers`
+
+Set `VOID_TOKEN` and `VOID_API_URL` to inspect container status, upload flat rootfs images (`.ext4`, `.img`, `.tar`, `.tar.gz`, `.tgz`, `.tar.zst`), and tail logs:
+
+```sh
+elmo containers status
+elmo containers list <project>
+elmo containers push <project> ./rootfs.ext4 app.ext4
+elmo containers logs <project>
+elmo containers delete <project> app.ext4
+```
+
+## Resource limits and live metrics
+
+Configure VM budgets with environment variables:
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `ELMO_MAX_CONTAINERS` | `4` | Max Firecracker microVMs per project |
-| `ELMO_GLOBAL_MAX_CONTAINERS` | `16` | Global microVM ceiling reported by `/containers/status` & `/containers/metrics` |
+| `ELMO_MAX_CONTAINERS` | `4` | Maximum Firecracker microVMs per project |
+| `ELMO_GLOBAL_MAX_CONTAINERS` | `16` | Global ceiling reported by `/containers/status` and `/containers/metrics` |
 | `ELMO_CONTAINER_MEM_MIB` | `256` | Default guest RAM budget per microVM (MiB) |
 | `ELMO_CONTAINER_VCPUS` | `1` | Default guest vCPU count per microVM |
 
-Authenticated callers can inspect live Firecracker VM count, aggregate RSS, host memory, and 1-minute load average at `GET /containers/metrics`.
+Call the authenticated `GET /containers/metrics` endpoint to inspect active VM count, aggregate RSS, host memory headroom, and 1-minute load average:
 
-## Measured cold starts (`vmlinux-6.6.75-x86_64`, 2 vCPU nested KVM)
+```sh
+curl -H "Authorization: Bearer $VOID_TOKEN" https://api.elmofire.com/containers/metrics
+```
 
-- **HTTP 200 (`n=100/100`, 0 failures):** `252.1 ms` p50 / `281.7 ms` p99 (`fc_instance_start`: `14.2 ms` p50)
-- **`op:exec` exit 0 (`n=50/50`, 0 failures):** `243.4 ms` p50 / `257.1 ms` p99
-- **`@cloudflare/computer` Tier 3 (`computerd 0.11.6` + real `/dev/fuse`):** spawns in `337 ms`, `GET /health` `200 OK` in `1.25 s`
+## Host requirements
 
-## Egress control & secret injection
+- Linux host with `/dev/kvm` (bare metal or nested-virtualization VM)
+- `firecracker` binary (`v1.19+`)
+- `ELMO_CONTAINER_KERNEL` pointing to `vmlinux-6.6.75-x86_64`
 
-Blade `v0.1.0-beta.23` adds host-scoped `op: "egress-secret"` rules (credentials injected only when the destination hostname matches) and `intercepted: true` bypass in `egress-fetch` so `interceptOutboundHttp` routes through the Worker even when `enableInternet: false`. See [examples/computer-agent](../examples/computer-agent/README.md).
+## Next steps
+
+- Run [`@cloudflare/computer` agent computers](agent-computers.md) on top of Firecracker and `/dev/fuse`.
+- Isolate untrusted Git builds with the [Firecracker CI sandbox](ci-builds.md).
+- Review host and VM boundaries in the [Security Model](security.md).
