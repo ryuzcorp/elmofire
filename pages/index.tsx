@@ -195,6 +195,7 @@ const GLOW_PSEUDO = {
 const styles = stylex.create({
   page: {
     position: "relative",
+    isolation: "isolate",
     width: "100%",
     backgroundColor: ef.bg,
     color: ef.fg,
@@ -253,6 +254,7 @@ const styles = stylex.create({
   tickBR: { bottom: -6, right: -6 },
   hero: {
     position: "relative",
+    zIndex: 1,
     minHeight: "clamp(37rem, 74vh, 47rem)",
     display: "flex",
     flexDirection: "column",

@@ -22,9 +22,8 @@ organization = { text = "RyuzCorp", href = "https://github.com/ryuzcorp" }
 links = [
   { text = "Docs", href = "docs/getting-started.md" },
   { text = "Sandboxes", href = "docs/sandboxes.md" },
-  { text = "Containers", href = "docs/containers.md" },
-  { text = "CI Builds", href = "docs/ci-builds.md" },
   { text = "Benchmarks", href = "docs/benchmarks.md" },
+  { text = "Discord", href = "https://discord.gg/WnVTMCTz74" },
 ]
 
 css = "pages/style.css"

@@ -148,7 +148,7 @@ const styles = stylex.create({
     borderTopWidth: 1,
     borderTopStyle: "dashed",
     borderTopColor: ef.lineStrong,
-    color: "#a3be8c",
+    color: "#5eead4",
     whiteSpace: "pre",
   },
 });

@@ -783,6 +783,11 @@ function mountShip3D(container: HTMLElement): () => void {
     const surge = calmGlow + boltAlpha * (1.05 + 0.14 * Math.sin(t * 31.0));
     waterUniforms.uStrike.value = boltAlpha;
 
+    // Drive live ambilight bleed behind/around the hero frame from the 3D scene energy
+    hero.style.setProperty("--ef-ambi-op", (0.42 + 0.48 * boltAlpha + 0.07 * Math.sin(t * 2.1)).toFixed(3));
+    hero.style.setProperty("--ef-ambi-flash", boltAlpha.toFixed(3));
+    hero.style.setProperty("--ef-ambi-x", `${(isNarrow ? 50 : 69) + Math.sin(t * 0.22) * 3.5}%`);
+
     const showBolts = boltAlpha > 0.04;
     const activeIdx = Math.floor(frame / 2) % fieldGroups.length;
     for (let i = 0; i < fieldGroups.length; i++) {
@@ -924,6 +929,29 @@ function scheduleMount() {
 }
 
 const hero3dStyles = stylex.create({
+  ambilight: {
+    position: "absolute",
+    inset: "-2.5rem -4.5rem -5rem -4.5rem",
+    zIndex: -1,
+    pointerEvents: "none",
+    filter: "blur(68px)",
+    opacity: "var(--ef-ambi-op, 0.45)",
+    backgroundImage:
+      "radial-gradient(46% 58% at var(--ef-ambi-x, 69%) 34%, rgba(3, 223, 250, 0.34), rgba(14, 116, 174, 0.16) 45%, transparent 74%), radial-gradient(38% 42% at 24% 68%, rgba(8, 145, 178, 0.2), transparent 72%)",
+    transitionProperty: "opacity",
+    transitionDuration: "90ms",
+    transitionTimingFunction: "linear",
+  },
+  ambilightFlash: {
+    position: "absolute",
+    inset: "-2rem -3.5rem -4rem -3.5rem",
+    zIndex: -1,
+    pointerEvents: "none",
+    filter: "blur(84px)",
+    opacity: "var(--ef-ambi-flash, 0)",
+    backgroundImage:
+      "radial-gradient(42% 52% at var(--ef-ambi-x, 69%) 26%, rgba(165, 243, 255, 0.42), rgba(3, 223, 250, 0.22) 48%, transparent 76%)",
+  },
   wrap: {
     position: "absolute",
     inset: 0,
@@ -972,18 +1000,22 @@ export function HeroShip3D({ posterSrc }: { posterSrc: string }) {
   scheduleMount();
 
   return (
-    <div {...sx(hero3dStyles.wrap)} aria-hidden="true">
-      <img
-        {...sx(hero3dStyles.poster)}
-        data-ef-ship-poster=""
-        src={posterSrc}
-        alt=""
-        width="960"
-        height="720"
-        fetchpriority="high"
-      />
-      <div {...sx(hero3dStyles.canvas)} data-ef-ship-3d="" />
-      <div {...sx(hero3dStyles.scrim)} />
-    </div>
+    <>
+      <div {...sx(hero3dStyles.ambilight)} aria-hidden="true" />
+      <div {...sx(hero3dStyles.ambilightFlash)} aria-hidden="true" />
+      <div {...sx(hero3dStyles.wrap)} aria-hidden="true">
+        <img
+          {...sx(hero3dStyles.poster)}
+          data-ef-ship-poster=""
+          src={posterSrc}
+          alt=""
+          width="960"
+          height="720"
+          fetchpriority="high"
+        />
+        <div {...sx(hero3dStyles.canvas)} data-ef-ship-3d="" />
+        <div {...sx(hero3dStyles.scrim)} />
+      </div>
+    </>
   );
 }
