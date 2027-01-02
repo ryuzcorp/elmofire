@@ -442,16 +442,171 @@ function mountShip3D(container: HTMLElement): () => void {
   ship.add(buildSails(sailMat));
   scene.add(ship);
 
-  // Animated rippling obsidian ocean
-  const oceanGeo = new THREE.PlaneGeometry(46, 46, 72, 72);
+  // Real-time GLSL fluid ocean: layered Gerstner waves, Fresnel reflection,
+  // subsurface cyan scatter, animated micro-ripples, hull wake foam, and live lightning shimmer
+  const oceanGeo = new THREE.PlaneGeometry(54, 54, 140, 140);
   oceanGeo.rotateX(-Math.PI / 2);
-  const oceanPos = oceanGeo.attributes.position as THREE.BufferAttribute;
-  const oceanBaseX = new Float32Array(oceanPos.count);
-  const oceanBaseZ = new Float32Array(oceanPos.count);
-  for (let i = 0; i < oceanPos.count; i++) {
-    oceanBaseX[i] = oceanPos.getX(i);
-    oceanBaseZ[i] = oceanPos.getZ(i);
-  }
+  const waterUniforms = {
+    uTime: { value: 0 },
+    uShipPos: { value: new THREE.Vector2(1.75, -0.35) },
+    uStrike: { value: 0 },
+    uCamPos: { value: new THREE.Vector3(1.9, 2.38, 12.6) },
+    uSkyColor: { value: new THREE.Color(0x132b47) },
+    uDeepColor: { value: new THREE.Color(0x040b16) },
+    uShallowColor: { value: new THREE.Color(0x0b3552) },
+    uFoamColor: { value: new THREE.Color(0x9be9ff) },
+    uMoonDir: { value: new THREE.Vector3(-0.55, 0.42, -0.72).normalize() },
+    uFogColor: { value: new THREE.Color(0x09111d) },
+  };
+  const oceanMat = new THREE.ShaderMaterial({
+    uniforms: waterUniforms,
+    transparent: true,
+    depthWrite: true,
+    vertexShader: /* glsl */ `
+      uniform float uTime;
+      uniform vec2 uShipPos;
+      varying vec3 vWorldPos;
+      varying vec3 vBaseNormal;
+      varying float vWaveHeight;
+      varying float vCrest;
+      varying float vWake;
+
+      vec3 gerstner(vec2 pos, vec2 dir, float steep, float len, float speed, inout vec3 tanX, inout vec3 tanZ) {
+        float k = 6.2831853 / len;
+        float c = sqrt(9.8 / k) * speed;
+        vec2 d = normalize(dir);
+        float f = k * (dot(d, pos) - c * uTime);
+        float a = steep / k;
+        tanX += vec3(-d.x * d.x * steep * sin(f), d.x * steep * cos(f), -d.x * d.y * steep * sin(f));
+        tanZ += vec3(-d.x * d.y * steep * sin(f), d.y * steep * cos(f), -d.y * d.y * steep * sin(f));
+        return vec3(d.x * a * cos(f), a * sin(f), d.y * a * cos(f));
+      }
+
+      void main() {
+        vec3 p = position;
+        vec2 xz = p.xz;
+        vec3 tanX = vec3(1.0, 0.0, 0.0);
+        vec3 tanZ = vec3(0.0, 0.0, 1.0);
+        vec3 disp = vec3(0.0);
+        disp += gerstner(xz, vec2(0.86, 0.50), 0.14, 7.6, 0.58, tanX, tanZ);
+        disp += gerstner(xz, vec2(-0.55, 0.84), 0.11, 4.9, 0.72, tanX, tanZ);
+        disp += gerstner(xz, vec2(0.28, -0.96), 0.08, 2.9, 0.90, tanX, tanZ);
+        disp += gerstner(xz, vec2(-0.92, -0.38), 0.06, 1.9, 1.08, tanX, tanZ);
+
+        // Elongated elliptical wake ring radiating from the moving hull
+        vec2 rel = (xz - uShipPos) * vec2(0.58, 1.35);
+        float r = length(rel);
+        float ring = sin(r * 5.8 - uTime * 3.1) * exp(-max(0.0, r - 0.85) * 0.62) * smoothstep(0.4, 1.25, r);
+        disp.y += ring * 0.065;
+
+        // Keep water slightly calmer immediately inside hull footprint
+        float hullCalm = smoothstep(0.6, 2.2, r);
+        p += disp * (0.42 + 0.58 * hullCalm);
+
+        vWorldPos = (modelMatrix * vec4(p, 1.0)).xyz;
+        vBaseNormal = normalize(cross(tanZ, tanX));
+        vWaveHeight = p.y;
+        vCrest = clamp((p.y + 0.12) * 2.1, 0.0, 1.0);
+        vWake = clamp(smoothstep(1.9, 0.95, r) * smoothstep(0.38, 0.82, r) * (0.55 + 0.45 * sin(r * 9.0 - uTime * 3.6)), 0.0, 1.0);
+        gl_Position = projectionMatrix * viewMatrix * vec4(vWorldPos, 1.0);
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform float uTime;
+      uniform vec2 uShipPos;
+      uniform float uStrike;
+      uniform vec3 uCamPos;
+      uniform vec3 uSkyColor;
+      uniform vec3 uDeepColor;
+      uniform vec3 uShallowColor;
+      uniform vec3 uFoamColor;
+      uniform vec3 uMoonDir;
+      uniform vec3 uFogColor;
+      varying vec3 vWorldPos;
+      varying vec3 vBaseNormal;
+      varying float vWaveHeight;
+      varying float vCrest;
+      varying float vWake;
+
+      float hash2(vec2 p) {
+        return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
+      }
+
+      float noise(vec2 p) {
+        vec2 i = floor(p);
+        vec2 f = fract(p);
+        f = f * f * (3.0 - 2.0 * f);
+        float a = hash2(i);
+        float b = hash2(i + vec2(1.0, 0.0));
+        float c = hash2(i + vec2(0.0, 1.0));
+        float d = hash2(i + vec2(1.0, 1.0));
+        return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+      }
+
+      float fbm(vec2 p) {
+        float v = 0.0;
+        float amp = 0.5;
+        mat2 rot = mat2(0.80, 0.60, -0.60, 0.80);
+        for (int i = 0; i < 4; i++) {
+          v += amp * noise(p);
+          p = rot * p * 2.05;
+          amp *= 0.5;
+        }
+        return v;
+      }
+
+      void main() {
+        vec2 p = vWorldPos.xz;
+        // Layered flowing capillary ripples for liquid micro-normals
+        float e = 0.08;
+        float h0 = fbm(p * 1.15 + vec2(uTime * 0.22, -uTime * 0.14)) + 0.55 * fbm(p * 2.4 - vec2(uTime * 0.31, uTime * 0.19));
+        float hx = fbm((p + vec2(e, 0.0)) * 1.15 + vec2(uTime * 0.22, -uTime * 0.14)) + 0.55 * fbm((p + vec2(e, 0.0)) * 2.4 - vec2(uTime * 0.31, uTime * 0.19));
+        float hz = fbm((p + vec2(0.0, e)) * 1.15 + vec2(uTime * 0.22, -uTime * 0.14)) + 0.55 * fbm((p + vec2(0.0, e)) * 2.4 - vec2(uTime * 0.31, uTime * 0.19));
+
+        vec3 micro = vec3((h0 - hx) * 1.45, 0.0, (h0 - hz) * 1.45);
+        vec3 N = normalize(vBaseNormal + micro);
+        vec3 V = normalize(uCamPos - vWorldPos);
+        vec3 R = reflect(-V, N);
+
+        float fresnel = pow(1.0 - max(dot(N, V), 0.0), 3.6);
+        fresnel = clamp(fresnel * 0.92 + 0.08, 0.0, 1.0);
+
+        // Translucent subsurface scatter on raised wave crests
+        float sss = pow(max(0.0, vCrest), 1.9) * pow(max(0.0, dot(V, -uMoonDir + N * 0.5)), 1.5);
+        vec3 baseCol = mix(uDeepColor, uShallowColor, clamp(vCrest * 0.65 + sss * 0.85, 0.0, 1.0));
+
+        // Sky reflection tint + horizon glow
+        vec3 skyRefl = mix(uSkyColor * 0.85, vec3(0.16, 0.44, 0.64), clamp(R.y * 0.7 + 0.35, 0.0, 1.0));
+        vec3 col = mix(baseCol, skyRefl, fresnel);
+
+        // Crisp moonlight specular sparkle & broad satin sheen
+        float specTight = pow(max(dot(R, uMoonDir), 0.0), 140.0);
+        float specSoft = pow(max(dot(R, uMoonDir), 0.0), 22.0);
+        col += vec3(0.68, 0.88, 1.0) * (specTight * 1.4 + specSoft * 0.28);
+
+        // Shimmering St. Elmo cyan plasma reflection beneath the 3 masts
+        float shipDist = length((p - uShipPos) * vec2(0.75, 1.05));
+        float cyanPool = exp(-shipDist * shipDist * 0.14);
+        float cyanSpec = pow(max(dot(N, normalize(vec3(uShipPos.x - vWorldPos.x, 3.6, uShipPos.y - vWorldPos.z) + V)), 0.0), 24.0);
+        col += vec3(0.05, 0.85, 1.0) * (cyanPool * (0.16 + 0.45 * uStrike) + cyanSpec * (0.28 + 0.75 * uStrike));
+
+        // Delicate broken foam lace along wave crests & hull wake
+        float lace = smoothstep(0.54, 0.82, h0);
+        float crestFoam = smoothstep(0.62, 0.92, vCrest) * lace * 0.52;
+        float wakeFoam = vWake * (0.45 + 0.55 * lace) * 0.78;
+        col = mix(col, uFoamColor, clamp(crestFoam + wakeFoam, 0.0, 0.78));
+
+        // Subtle translucent edge dissolve & atmospheric horizon fog
+        float distCam = length(vWorldPos - uCamPos);
+        float fogAmt = 1.0 - exp(-pow(distCam * 0.036, 1.8));
+        col = mix(col, uFogColor, clamp(fogAmt, 0.0, 1.0));
+        float edgeFade = smoothstep(26.5, 14.0, length(p));
+        float alpha = clamp((0.68 + fresnel * 0.28 + wakeFoam * 0.2) * edgeFade, 0.0, 0.96);
+
+        gl_FragColor = vec4(col, alpha);
+      }
+    `,
+  });
   const ocean = new THREE.Mesh(oceanGeo, oceanMat);
   scene.add(ocean);
 
@@ -607,20 +762,10 @@ function mountShip3D(container: HTMLElement): () => void {
     camera.position.set(camX, camY, camZ);
     camera.lookAt(aimX, 1.9, 0);
 
-    // Rippling midnight ocean surface
-    for (let i = 0; i < oceanPos.count; i++) {
-      const bx = oceanBaseX[i];
-      const bz = oceanBaseZ[i];
-      const zz = bz + t * 0.35;
-      const w1 = 0.055 * Math.sin(bx * 0.78 + zz * 0.46);
-      const w2 = 0.03 * Math.cos(bx * 1.48 - zz * 1.18);
-      const w3 = 0.016 * Math.sin(bx * 2.8 + zz * 2.2);
-      const dist = Math.hypot(bx - ship.position.x, bz);
-      const calm = 0.4 + 0.6 * Math.min(1, dist / 6.5);
-      oceanPos.setY(i, (w1 + w2 + w3) * calm);
-    }
-    oceanPos.needsUpdate = true;
-    oceanGeo.computeVertexNormals();
+    // Update fluid water shader uniforms (Gerstner waves, wake, camera reflection, plasma shimmer)
+    waterUniforms.uTime.value = t;
+    waterUniforms.uShipPos.value.set(ship.position.x, ship.position.z);
+    waterUniforms.uCamPos.value.copy(camera.position);
 
     // St. Elmo's Fire lightning burst: ~1s strike once every 10s (calm glowing finials in between).
     const cycleT = t % 10.0;
@@ -635,6 +780,7 @@ function mountShip3D(container: HTMLElement): () => void {
     }
     const calmGlow = 0.52 + 0.08 * Math.sin(t * 2.1);
     const surge = calmGlow + boltAlpha * (1.05 + 0.14 * Math.sin(t * 31.0));
+    waterUniforms.uStrike.value = boltAlpha;
 
     const showBolts = boltAlpha > 0.04;
     const activeIdx = Math.floor(frame / 2) % fieldGroups.length;
