@@ -427,13 +427,6 @@ function mountShip3D(container: HTMLElement): () => void {
     emissive: new THREE.Color(0x0d3a52),
     emissiveIntensity: 0.72,
   });
-  const oceanMat = new THREE.MeshStandardMaterial({
-    color: 0x102238,
-    metalness: 0.48,
-    roughness: 0.14,
-    emissive: new THREE.Color(0x04101c),
-    emissiveIntensity: 0.45,
-  });
 
   // Ship root
   const ship = new THREE.Group();
