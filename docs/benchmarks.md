@@ -32,4 +32,13 @@ MEDIAN load=6.62ms load+exec=59.03ms
 
 ## Control Plane & Memory Footprint
 
-Run `./scripts/bench-workers.sh` on your deployment host to record your exact `elmo` binary size and live `VmRSS`. We update this section only with numbers captured straight from the running production binary.
+Measured on `elmo-vm-tunnel` (`Linux 7.0.0-56-generic x86_64`) running `elmo v0.1.18`:
+
+| Metric | Value | Notes |
+| --- | ---: | --- |
+| Native `elmo` binary size | **8,215,920 B (7.8 MiB)** | Single self-contained release binary |
+| Live idle `VmRSS` | **4,856 kB (4.7 MiB)** | Active systemd service serving control plane & tenant routing |
+| Firecracker cold boot → `exec` | **242.96 ms** | `bench-workers.sh` (`n=5`) |
+| Firecracker snapshot create | **218.33 ms** | `snap=13,920 B`, `mem=268,435,456 B` |
+| Firecracker snapshot restore (`PUT /snapshot/load`) | **6.11 ms** median | `min=5.50 ms`, `max=10.17 ms` |
+| Firecracker restore → `exec` round-trip | **54.83 ms** median | `min=53.46 ms`, `max=71.80 ms` |
