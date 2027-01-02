@@ -11,7 +11,7 @@ This guide records the exact build configuration and what works out of the box v
 
 ## What works out of the box
 
-Verified live on `elmo 0.1.12` and `blade 0.1.0-beta.26`:
+Verified live on `elmo 0.1.13` and `blade 0.1.0-beta.27`:
 
 - **Frontend SPA & static assets:** `GET /` and immutable hashed JS/CSS bundles served through `env.ASSETS` (`run_worker_first: ["/api/*", "/api", "/blueprint-screenshot/*"]`).
 - **Cap'n Web RPC over HTTP & WebSocket:** Both `POST /api` and `wss://<host>/api` (`101 Switching Protocols` through Elmofire's `/api` WebSocket relay).
@@ -92,7 +92,7 @@ Declare the SQLite Durable Object classes in `migrations[].new_sqlite_classes` (
 }
 ```
 
-> **Note:** Blade `0.1.0-beta.26` exports `RpcStub`, `ServiceStub`, `RpcPromise`, and `RpcProperty` from `cloudflare:workers`, so the `capnweb` bundle requires no runtime patches.
+> **Note:** Blade `0.1.0-beta.26` exports `RpcStub`, `ServiceStub`, `RpcPromise`, and `RpcProperty` from `cloudflare:workers`, and `0.1.0-beta.27` forwards `RpcStub` / dynamic proxy stub methods (such as Cap'n Web's `ready()` subscriber handshake), so the `capnweb` bundle requires no runtime patches.
 
 ## Lock down signups after creating your account
 

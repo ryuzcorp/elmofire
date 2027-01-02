@@ -297,6 +297,12 @@ priv fn run_build_in_firecracker(
     }
     let cache_disk = sandbox.cacheDiskPath.trim()
     let build_log_path = std.path.join(std.path.join(data_dir.clone(), "builds-logs"), "${build_id}.log")
+    let existing_log_lines: u64 = 0
+    if ((try std.sys.Fs.read_text(build_log_path.clone())).ok()) is .Some(prev) {
+        for line in prev.split("\n") {
+            if !line.trim().is_empty() { existing_log_lines += 1 }
+        }
+    }
     let script = r#"
 import base64, fcntl, hashlib, json, os, shutil, socket, subprocess, sys, time
 fc_bin, kernel, rootfs, repo_dir, work_dir, build_cmd, mem_mib, vcpus, guest_cid, cache_disk, build_log_path = sys.argv[1:12]
@@ -378,6 +384,7 @@ try:
         t = line.rstrip("\r\n")
         if t:
             lf.write(f"[{stream}] {t}\n")
+            lf.flush()
     def feed_chunk(stream, data, lf):
         partial[stream] += data
         parts = partial[stream].split("\n")
@@ -445,10 +452,14 @@ finally:
         }
         let streamed_opt: Option<str> = (try std.sys.Fs.read_text(build_log_path)).ok()
         if streamed_opt is .Some(txt) {
+            let idx: u64 = 0
             for line in txt.split("\n") {
                 let t = line.trim()
                 if !t.is_empty() {
-                    let _ = aux.with { mut a => a.append_build_log_line(build_id.clone(), "stdout", t) }
+                    if idx >= existing_log_lines {
+                        let _ = aux.with { mut a => a.append_build_log_line(build_id.clone(), "stdout", t) }
+                    }
+                    idx += 1
                 }
             }
         }

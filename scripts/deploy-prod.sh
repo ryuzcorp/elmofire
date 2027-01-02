@@ -123,4 +123,13 @@ echo "5. Probing live endpoints..."
 curl -fsS -o /dev/null -w "   GET https://api.elmofire.com/health                     -> HTTP %{http_code}\n" https://api.elmofire.com/health
 curl -fsS -o /dev/null -w "   GET https://api.elmofire.com/.well-known/void-platform  -> HTTP %{http_code}\n" https://api.elmofire.com/.well-known/void-platform
 curl -fsS -o /dev/null -w "   GET https://counter.elmofire.com/                       -> HTTP %{http_code}\n" https://counter.elmofire.com/
+curl -fsS -o /dev/null -w "   GET https://cloudflare-os.elmofire.com/                 -> HTTP %{http_code}\n" https://cloudflare-os.elmofire.com/
+CSTATUS="$(curl -fsS https://api.elmofire.com/containers/status)"
+echo "   GET https://api.elmofire.com/containers/status          -> ${CSTATUS}"
+python3 - "$CSTATUS" <<'PY'
+import json, sys
+d = json.loads(sys.argv[1])
+for k in ("enabled", "kvm", "firecracker", "kernel"):
+    assert d.get(k) is True, f"container status check failed: {k}={d.get(k)!r}"
+PY
 echo "ok: deployed to ${HOST}"
