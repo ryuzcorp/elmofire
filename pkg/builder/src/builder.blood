@@ -93,6 +93,45 @@ pub fn parse_push_event(raw: [u8]) -> Option<GithubPushEvent> {
     .Some(GithubPushEvent { repoFullName: repo, branch, commitSha: sha })
 }
 
+/// Pull request delivery distilled from a GitHub `pull_request` webhook payload.
+@derive(Eq, Show)
+pub struct GithubPullRequestEvent {
+    pub action: str,
+    pub number: u64,
+    pub repoFullName: str,
+    pub headRef: str,
+    pub headSha: str,
+}
+
+/// Canonical preview label for a GitHub pull request number.
+pub fn pr_preview_label(number: u64) -> str {
+    "pr-${number}"
+}
+
+/// Parses a GitHub `pull_request` payload (`action`, `number`,
+/// `repository.full_name`, `pull_request.head.ref`, `pull_request.head.sha`).
+pub fn parse_pull_request_event(raw: [u8]) -> Option<GithubPullRequestEvent> {
+    let parsed: Option<std.json.Value> = (try std.json.Value.parse(std.text.from_utf8_lossy(raw))).ok()
+    let .Some(root) = parsed else { return .None }
+    let action = json_str(root, "action")
+    let number = match root.get_view("number") {
+        .Some(v) => v.as_u64() ?? 0,
+        .None => 0,
+    }
+    let repo = match root.get_view("repository") {
+        .Some(r) => json_str(r, "full_name"),
+        .None => "",
+    }
+    let .Some(pr) = root.get_view("pull_request") else { return .None }
+    let .Some(head) = pr.get_view("head") else { return .None }
+    let head_ref = json_str(head, "ref")
+    let head_sha = json_str(head, "sha")
+    if action.is_empty() || number == 0 || repo.is_empty() || head_ref.is_empty() || head_sha.is_empty() {
+        return .None
+    }
+    .Some(GithubPullRequestEvent { action, number, repoFullName: repo, headRef: head_ref, headSha: head_sha })
+}
+
 /// Decides whether a push should trigger a remote build: the branch must be
 /// the linked production branch or one of the preview branch patterns, where
 /// a trailing `*` matches any suffix (`preview/*`).

@@ -914,6 +914,242 @@ print(json.dumps({"dryRun": dry, "keptBlobs": kept, "removedBlobs": removed, "re
     }
 }
 
+priv fn run_sandboxes_cli(args: [str], api_url: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    let sub = if args.len() >= 2 { args[1].clone() } else { "list" }
+    let base = if api_url.ends_with("/") { api_url[0..api_url.len() - 1].clone() } else { api_url.clone() }
+    let token = (std.sys.Env.var("VOID_TOKEN") ?? "").trim()
+    if token.is_empty() {
+        std.sys.Stdio.eprintln("elmo sandboxes: VOID_TOKEN is required")
+        return
+    }
+    let .Some(cfg_path) = make_private_tmp_cfg("elmo-cli") else {
+        std.sys.Stdio.eprintln("elmo sandboxes: failed to prepare auth config")
+        return
+    }
+    let escaped = curl_cfg_escape(token)
+    if (try std.sys.Fs.write(cfg_path.clone(), std.bytes.of_str("header = \"Authorization: Bearer ${escaped}\"\n"))) is .Err(_) {
+        let _ = try std.sys.Fs.remove(cfg_path.clone())
+        std.sys.Stdio.eprintln("elmo sandboxes: failed to write auth config")
+        return
+    }
+    defer { let _ = try std.sys.Fs.remove(cfg_path.clone()) }
+    let curl_argv: Vec<str> = ["curl", "-sfS", "-K", cfg_path.clone()]
+    if sub == "list" {
+        curl_argv.push("--")
+        curl_argv.push("${base}/sandboxes")
+    } else if sub == "create" {
+        let body = "{\"memMib\":256,\"vcpus\":1}"
+        curl_argv.push("-X")
+        curl_argv.push("POST")
+        curl_argv.push("-H")
+        curl_argv.push("Content-Type: application/json")
+        curl_argv.push("-d")
+        curl_argv.push(body)
+        curl_argv.push("--")
+        curl_argv.push("${base}/sandboxes")
+    } else if sub == "exec" && args.len() >= 4 {
+        let sid = args[2].clone()
+        let cmd_items: Vec<str> = []
+        let i: u64 = 3
+        while i < args.len() { cmd_items.push(args[i].clone()); i += 1 }
+        let body = "{\"cmd\":${std.json.encode<Vec<str>>(cmd_items)}}"
+        curl_argv.push("-X")
+        curl_argv.push("POST")
+        curl_argv.push("-H")
+        curl_argv.push("Content-Type: application/json")
+        curl_argv.push("-d")
+        curl_argv.push(body)
+        curl_argv.push("--")
+        curl_argv.push("${base}/sandboxes/${sid}/exec")
+    } else if sub == "snapshot" && args.len() >= 3 {
+        let sid = args[2].clone()
+        let name = if args.len() >= 4 { args[3].clone() } else { "" }
+        let body = "{\"name\":${std.json.encode<str>(name)}}"
+        curl_argv.push("-X")
+        curl_argv.push("POST")
+        curl_argv.push("-H")
+        curl_argv.push("Content-Type: application/json")
+        curl_argv.push("-d")
+        curl_argv.push(body)
+        curl_argv.push("--")
+        curl_argv.push("${base}/sandboxes/${sid}/snapshot")
+    } else if sub == "restore" && args.len() >= 4 {
+        let sid = args[2].clone()
+        let snap_id = args[3].clone()
+        let body = "{\"snapshotId\":${std.json.encode<str>(snap_id)}}"
+        curl_argv.push("-X")
+        curl_argv.push("POST")
+        curl_argv.push("-H")
+        curl_argv.push("Content-Type: application/json")
+        curl_argv.push("-d")
+        curl_argv.push(body)
+        curl_argv.push("--")
+        curl_argv.push("${base}/sandboxes/${sid}/restore")
+    } else if sub == "destroy" && args.len() >= 3 {
+        let sid = args[2].clone()
+        curl_argv.push("-X")
+        curl_argv.push("DELETE")
+        curl_argv.push("--")
+        curl_argv.push("${base}/sandboxes/${sid}")
+    } else {
+        std.sys.Stdio.eprintln("usage: elmo sandboxes <list | create | exec <id> <cmd...> | snapshot <id> [name] | restore <id> <snap-id> | destroy <id>>")
+        return
+    }
+    let cmd = std.sys.argv_command(curl_argv)
+    cmd.stdout = .Capture
+    cmd.stderr = .Capture
+    cmd.timeout_ns = 120_000_000_000
+    try {
+        let out = std.sys.Process.run(cmd)?
+        if out.status == (.Code { code: 0 }) {
+            std.sys.Stdio.write_out("${out.stdout}\n")?
+        } else {
+            std.sys.Stdio.eprintln("elmo sandboxes ${sub}: request failed")
+        }
+    } catch {
+        _ => std.sys.Stdio.eprintln("elmo sandboxes ${sub}: request failed"),
+    }
+}
+
+priv fn run_init_cli(args: [str]) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let dir = if args.len() >= 2 && !args[1].starts_with("-") { args[1].clone() } else { "my-elmo-app" }
+    let tmpl = "blood-api"
+    let i: u64 = 1
+    while i + 1 < args.len() {
+        if args[i] == "--template" || args[i] == "-t" {
+            tmpl = args[i + 1].clone()
+            i += 2
+        } else {
+            i += 1
+        }
+    }
+    if tmpl != "blood-api" && tmpl != "blood-do" && tmpl != "worker-js" {
+        std.sys.Stdio.eprintln("elmo init: unknown template '${tmpl}' (expected blood-api, blood-do, or worker-js)")
+        return
+    }
+    let src_dir = if tmpl == "worker-js" { dir.clone() } else { std.path.join(dir.clone(), "src") }
+    if (try std.sys.Fs.make_dir_all(src_dir)) is .Err(_) {
+        std.sys.Stdio.eprintln("elmo init: failed to create directory '${dir}'")
+        return
+    }
+    if tmpl == "worker-js" {
+        let _ = try std.sys.Fs.write(std.path.join(dir.clone(), "wrangler.json"), std.bytes.of_str("{\n  \"name\": \"my-worker\",\n  \"main\": \"worker.js\",\n  \"compatibility_date\": \"2026-12-01\"\n}\n"))
+        let _ = try std.sys.Fs.write(std.path.join(dir.clone(), "worker.js"), std.bytes.of_str("export default {\n  async fetch(request) {\n    return new Response(JSON.stringify({ ok: true, runtime: \"blade-js\" }), {\n      headers: { \"content-type\": \"application/json\" },\n    });\n  },\n};\n"))
+    } else if tmpl == "blood-api" {
+        let _ = try std.sys.Fs.write(std.path.join(dir.clone(), "workspace.blood"), std.bytes.of_str("Workspace {\n    members: [\".\"]\n    toolchain: \"0.0.30\"\n    grants: []\n}\n"))
+        let _ = try std.sys.Fs.write(std.path.join(dir.clone(), "package.blood"), std.bytes.of_str("Package {\n    name: \"app\"\n    version: \"0.1.0\"\n    src: \"src\"\n    caps: [.Fs, .Net, .Scheduler]\n    deps: [\n        Dep { name: \"worker\", source: .Git { url: \"https://github.com/ryuzcorp/blade.git\", tag: \"v0.1.0-beta.28\", path: \"pkg/worker\" }, caps: [.Fs, .Net, .Scheduler], allow_ffi: true }\n    ]\n    ffi: Ffi { symbols: [\"worker\"] }\n}\n"))
+        let _ = try std.sys.Fs.write(std.path.join(dir.clone(), "wrangler.json"), std.bytes.of_str("{\n  \"name\": \"blood-api\",\n  \"main\": \"src/main.blood\",\n  \"compatibility_date\": \"2026-12-01\"\n}\n"))
+        let _ = try std.sys.Fs.write(std.path.join(dir.clone(), "src/main.blood"), std.bytes.of_str("namespace app\n\n@export(\"worker\")\npub fn main() needs { worker.Host } {\n    provide { worker.Live } {\n        worker.run { mut w =>\n            w.fetch { _req =>\n                let r = worker.Response.new(200).with_header(\"content-type\", \"application/json\")\n                r.body = .Bytes { bytes: std.text.into_bytes(\"{\\\"ok\\\":true,\\\"runtime\\\":\\\"blood-wasm\\\"}\").into_vec() }\n                r\n            }\n        }\n    }\n}\n"))
+    } else {
+        let _ = try std.sys.Fs.write(std.path.join(dir.clone(), "workspace.blood"), std.bytes.of_str("Workspace {\n    members: [\".\"]\n    toolchain: \"0.0.30\"\n    grants: []\n}\n"))
+        let _ = try std.sys.Fs.write(std.path.join(dir.clone(), "package.blood"), std.bytes.of_str("Package {\n    name: \"app\"\n    version: \"0.1.0\"\n    src: \"src\"\n    caps: [.Fs, .Net, .Scheduler]\n    deps: [\n        Dep { name: \"worker\", source: .Git { url: \"https://github.com/ryuzcorp/blade.git\", tag: \"v0.1.0-beta.28\", path: \"pkg/worker\" }, caps: [.Fs, .Net, .Scheduler], allow_ffi: true }\n    ]\n    ffi: Ffi { symbols: [\"worker\"] }\n}\n"))
+        let _ = try std.sys.Fs.write(std.path.join(dir.clone(), "wrangler.json"), std.bytes.of_str("{\n  \"name\": \"blood-do\",\n  \"main\": \"src/main.blood\",\n  \"compatibility_date\": \"2026-12-01\",\n  \"durable_objects\": { \"bindings\": [{ \"name\": \"COUNTER\", \"class_name\": \"Counter\" }] },\n  \"migrations\": [{ \"tag\": \"v1\", \"new_sqlite_classes\": [\"Counter\"] }]\n}\n"))
+        let _ = try std.sys.Fs.write(std.path.join(dir.clone(), "src/main.blood"), std.bytes.of_str(r#"namespace app
+
+struct Counter { state: worker.State }
+fn Counter.new(state: worker.State) -> Counter { Counter { state } }
+
+priv fn Counter.handle(c: Counter, _req: worker.IncomingRequest) -> worker.Response needs { worker.Host } {
+    match try {
+        let _ = c.state.sql("CREATE TABLE IF NOT EXISTS hits (id INTEGER PRIMARY KEY AUTOINCREMENT, v INTEGER)", [])?
+        let _ = c.state.sql("INSERT INTO hits(v) VALUES (1)", [])?
+        let rows = c.state.sql("SELECT count(*) AS n FROM hits", [])?
+        if rows.is_empty() { 0i64 } else { rows[0].int("n") ?? 0i64 }
+    } {
+        .Ok(n) => worker.Response.with_text(200, "hits=${n}\n"),
+        .Err(e) => worker.Response.with_error(e),
+    }
+}
+
+@export("worker")
+pub fn main() needs { worker.Host } {
+    provide { worker.Live } {
+        worker.run { mut w =>
+            w.fetch { _req =>
+                match try { worker.objects("COUNTER")?.named("main")?.fetch(worker.Request.new(.Get, "https://counter/"))?.into_response() } {
+                    .Ok(res) => res,
+                    .Err(e) => worker.Response.with_error(e),
+                }
+            }
+            w.object("Counter", Counter.new, { mut counter, mut on =>
+                on.fetch { req => counter.handle(req) }
+            })
+        }
+    }
+}
+"#))
+    }
+    std.sys.Stdio.write_out("ok: initialized '${dir}' with template '${tmpl}'\n")?
+}
+
+priv fn run_backup_cli(args: [str], data_dir: str, db_path: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    let sub = if args.len() >= 2 { args[1].clone() } else { "create" }
+    let backup_dir = std.path.join(data_dir, "backups")
+    if sub == "create" {
+        let script = if path_exists("scripts/backup-db.sh") { "scripts/backup-db.sh" } else { "/opt/elmo/scripts/backup-db.sh" }
+        let cmd = std.sys.argv_command(["bash", script, db_path.clone(), backup_dir])
+        cmd.stdout = .Capture
+        cmd.stderr = .Capture
+        cmd.timeout_ns = 120_000_000_000
+        try {
+            let out = std.sys.Process.run(cmd)?
+            if out.status == (.Code { code: 0 }) {
+                std.sys.Stdio.write_out("${out.stdout}\n")?
+            } else {
+                std.sys.Stdio.eprintln("elmo backup create failed: ${out.stderr}")
+            }
+        } catch {
+            _ => std.sys.Stdio.eprintln("elmo backup create failed"),
+        }
+    } else if sub == "restore" && args.len() >= 3 {
+        let src = args[2].clone()
+        if !path_exists(src.clone()) {
+            std.sys.Stdio.eprintln("elmo backup restore: file not found '${src}'")
+            return
+        }
+        let target = db_path
+        let cmd = if src.ends_with(".enc") {
+            if (std.sys.Env.var("ELMO_SECRET_KEY") ?? "").is_empty() {
+                std.sys.Stdio.eprintln("elmo backup restore: ELMO_SECRET_KEY is required to decrypt .enc backup")
+                return
+            }
+            std.sys.argv_command(["openssl", "enc", "-d", "-aes-256-cbc", "-pbkdf2", "-iter", "600000", "-pass", "env:ELMO_SECRET_KEY", "-in", src, "-out", "${target}.restored"])
+        } else {
+            std.sys.argv_command(["cp", "-f", "--", src, "${target}.restored"])
+        }
+        cmd.stdout = .Capture
+        cmd.stderr = .Capture
+        cmd.timeout_ns = 60_000_000_000
+        try {
+            let out = std.sys.Process.run(cmd)?
+            if out.status != (.Code { code: 0 }) {
+                std.sys.Stdio.eprintln("elmo backup restore failed: ${out.stderr}")
+                return
+            }
+            let chk = std.sys.argv_command(["python3", "-c", "import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); r=c.execute('PRAGMA integrity_check').fetchone(); c.close(); sys.exit(0 if r and r[0]=='ok' else 1)", "${target}.restored"])
+            chk.stdout = .Capture
+            chk.stderr = .Capture
+            chk.timeout_ns = 15_000_000_000
+            let co = std.sys.Process.run(chk)?
+            if co.status != (.Code { code: 0 }) {
+                let _ = try std.sys.Fs.remove("${target}.restored")
+                std.sys.Stdio.eprintln("elmo backup restore: integrity_check failed; refusing to replace database")
+                return
+            }
+            let mv = std.sys.argv_command(["mv", "-f", "--", "${target}.restored", target.clone()])
+            mv.stdout = .Capture
+            mv.stderr = .Capture
+            mv.timeout_ns = 10_000_000_000
+            let _ = std.sys.Process.run(mv)?
+            std.sys.Stdio.write_out("ok: restored and verified ${target}\n")?
+        } catch {
+            _ => std.sys.Stdio.eprintln("elmo backup restore failed"),
+        }
+    } else {
+        std.sys.Stdio.eprintln("usage: elmo backup <create | restore <file.sqlite|file.sqlite.enc>>")
+    }
+}
+
 priv fn print_usage() needs { std.sys.Stdio } fails { std.sys.IoError } {
     std.sys.Stdio.write_out("Elmofire v${elmo.core.PLATFORM_VERSION} — self-hosted Void-compatible PaaS\n")?
     std.sys.Stdio.write_out("\nUsage:\n")?
@@ -923,6 +1159,9 @@ priv fn print_usage() needs { std.sys.Stdio } fails { std.sys.IoError } {
     std.sys.Stdio.write_out("  elmo gc          Remove unreferenced artifact blobs and stale build dirs (--dry-run)\n")?
     std.sys.Stdio.write_out("  elmo builds      Manage remote CI builds & SSE logs (list|drain|cancel|logs)\n")?
     std.sys.Stdio.write_out("  elmo github      Manage project GitHub repo links (link|status|unlink)\n")?
+    std.sys.Stdio.write_out("  elmo sandboxes   Manage Firecracker sandboxes (create|list|exec|snapshot|restore|destroy)\n")?
+    std.sys.Stdio.write_out("  elmo init        Scaffold a new app (--template blood-api|blood-do|worker-js)\n")?
+    std.sys.Stdio.write_out("  elmo backup      Create or restore SQLite backups (create|restore)\n")?
     std.sys.Stdio.write_out("  elmo containers  Manage Firecracker container images & logs (status|list|push|delete|logs)\n")?
     std.sys.Stdio.write_out("  elmo version     Print the Elmofire version\n")?
     std.sys.Stdio.write_out("  elmo help        Show this help message\n")?
@@ -985,8 +1224,24 @@ pub fn main() needs { bxum.server.Peers, std.sys.Clock } fails { bxum.server.Ser
             return
         }
 
+        if cmd == "sandboxes" {
+            let api = std.sys.Env.var("VOID_API_URL") ?? platform.api_url.clone()
+            run_sandboxes_cli(args, api)?
+            return
+        }
+
+        if cmd == "init" {
+            run_init_cli(args)?
+            return
+        }
+
         let data_dir = std.sys.Env.var("ELMO_DATA_DIR") ?? "data"
         let db_path = std.path.join(data_dir.clone(), "control.sqlite")
+
+        if cmd == "backup" {
+            run_backup_cli(args, data_dir, db_path)?
+            return
+        }
 
         if cmd == "doctor" {
             let has_migrations = path_exists("migrations/0001_init.sql")
@@ -1253,6 +1508,11 @@ pub fn main() needs { bxum.server.Peers, std.sys.Clock } fails { bxum.server.Ser
             githubToken: (std.sys.Env.var("ELMO_GITHUB_TOKEN") ?? "").trim(),
             cacheDir: (std.sys.Env.var("ELMO_BUILD_CACHE_DIR") ?? "").trim(),
             cacheDiskPath: (std.sys.Env.var("ELMO_BUILD_CACHE_DISK") ?? "").trim(),
+            prefetch: elmo.api.parse_env_bool(std.sys.Env.var("ELMO_BUILD_PREFETCH") ?? ""),
+        }
+        let sandbox_rootfs = {
+            let env_sr = (std.sys.Env.var("ELMO_SANDBOX_ROOTFS") ?? "").trim()
+            if !env_sr.is_empty() { env_sr } else { build_sandbox.rootfsPath.clone() }
         }
         provide { elmo.db.PersistSqlite(db_path.clone()), elmo.db.ProjectDbSqlite(data_dir), elmo.artifacts.FsBlobStore(artifacts_dir), AutoBuildTrigger(port, build_internal_secret.clone()), GithubLinkStoreSqlite(db_path.clone()) } {
             std.sys.Stdio.write_out("Elmofire v${elmo.core.PLATFORM_VERSION} listening on http://127.0.0.1:$port (VOID_API_URL=${platform.api_url})\n")?
@@ -1289,6 +1549,7 @@ pub fn main() needs { bxum.server.Peers, std.sys.Clock } fails { bxum.server.Ser
                                 native_verify_domain_routes(mut r, platform.clone(), store, authn, aux)
                                 native_build_routes(mut r, build_data_dir.clone(), build_db_path.clone(), platform.app_domain.clone(), build_internal_secret.clone(), build_sandbox.clone(), store, artifact_idx, authn, aux)
                                 elmo.api.container_routes(mut r, ct_runtime_dir.clone(), ct_status.clone(), store, authn, aux)
+                                native_sandbox_routes(mut r, build_data_dir.clone(), build_sandbox.clone(), sandbox_rootfs.clone(), authn)
                             }
                         }
                     })?
@@ -1326,6 +1587,7 @@ pub fn main() needs { bxum.server.Peers, std.sys.Clock } fails { bxum.server.Ser
                                 native_verify_domain_routes(mut r, platform.clone(), store, authn, aux)
                                 native_build_routes(mut r, build_data_dir.clone(), build_db_path.clone(), platform.app_domain.clone(), build_internal_secret.clone(), build_sandbox.clone(), store, artifact_idx, authn, aux)
                                 elmo.api.container_routes(mut r, ct_runtime_dir.clone(), ct_status.clone(), store, authn, aux)
+                                native_sandbox_routes(mut r, build_data_dir.clone(), build_sandbox.clone(), sandbox_rootfs.clone(), authn)
                             }
                         }
                     })?

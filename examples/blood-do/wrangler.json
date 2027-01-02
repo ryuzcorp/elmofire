@@ -1,0 +1,16 @@
+{
+  "name": "blood-do",
+  "main": "src/main.blood",
+  "compatibility_date": "2026-12-01",
+  "durable_objects": {
+    "bindings": [
+      { "name": "NOTES", "class_name": "Notes" }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["Notes"]
+    }
+  ]
+}

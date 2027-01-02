@@ -1,0 +1,706 @@
+/// One-command Firecracker Sandbox API (`POST /sandboxes`, exec, fs, snapshot,
+/// restore, destroy) for AI agent computers and ephemeral execution.
+///
+/// Reuses `blade-init`'s `op:exec` over `virtio-vsock` and Firecracker's native
+/// `PATCH /vm` + `PUT /snapshot/create` + `PUT /snapshot/load` (~6.6 ms resume).
+/// Every route requires an authenticated session (`enforce_authed`), enforces
+/// per-user ownership, validates sandbox/snapshot/file paths strictly, and
+/// honors `ELMO_GLOBAL_MAX_CONTAINERS`.
+namespace elmo.cli
+
+@derive(std.Json)
+pub struct SandboxCreateRequest {
+    pub memMib: u64 = 256,
+    pub vcpus: u64 = 1,
+    pub rootfs: str = "",
+}
+
+@derive(std.Json)
+pub struct SandboxExecRequest {
+    pub cmd: Vec<str> = [],
+    pub cwd: str = "/workspace",
+    pub timeoutMs: u64 = 30000,
+}
+
+@derive(std.Json)
+pub struct SandboxFsWriteRequest {
+    pub path: str = "",
+    pub content: str = "",
+    pub encoding: str = "utf8",
+}
+
+@derive(std.Json)
+pub struct SandboxSnapshotRequest {
+    pub name: str = "",
+}
+
+@derive(std.Json)
+pub struct SandboxRestoreRequest {
+    pub snapshotId: str = "",
+}
+
+@derive(std.Json)
+pub struct SandboxSummary {
+    pub id: str,
+    pub status: str,
+    pub memMib: u64,
+    pub vcpus: u64,
+    pub createdAt: u64,
+    pub bootMs: u64 = 0,
+    pub snapshots: Vec<str> = [],
+}
+
+@derive(std.Json)
+pub struct SandboxListResponse {
+    pub sandboxes: Vec<SandboxSummary>,
+}
+
+@derive(std.Json)
+pub struct SandboxExecResponse {
+    pub ok: bool,
+    pub exitCode: i64 = 0,
+    pub stdout: str = "",
+    pub stderr: str = "",
+    pub timedOut: bool = false,
+    pub durationMs: u64 = 0,
+}
+
+@derive(std.Json)
+pub struct SandboxFsReadResponse {
+    pub ok: bool,
+    pub path: str,
+    pub content: str,
+    pub encoding: str = "base64",
+}
+
+@derive(std.Json)
+pub struct SandboxFsWriteResponse {
+    pub ok: bool,
+    pub path: str,
+    pub bytes: u64 = 0,
+}
+
+@derive(std.Json)
+pub struct SandboxSnapshotResponse {
+    pub ok: bool,
+    pub id: str,
+    pub snapshotId: str,
+    pub snapBytes: u64 = 0,
+    pub memBytes: u64 = 0,
+    pub durationMs: u64 = 0,
+}
+
+@derive(std.Json)
+pub struct SandboxRestoreResponse {
+    pub ok: bool,
+    pub id: str,
+    pub snapshotId: str,
+    pub status: str,
+    pub restoreMs: u64 = 0,
+}
+
+@derive(bxum.Params)
+pub struct SandboxIdPath {
+    pub id: str,
+}
+
+@derive(bxum.Params)
+pub struct SandboxFsQuery {
+    pub path: str = "",
+}
+
+/// Validates a sandbox or snapshot identifier (`[A-Za-z0-9_-]{1,64}`).
+pub fn is_safe_sandbox_id(raw: str) -> bool {
+    let len = raw.len()
+    if len == 0 || len > 64 { return false }
+    let i: u64 = 0
+    while i < len {
+        let b = raw.byte(i)
+        let ok = (b >= 97 && b <= 122) || (b >= 65 && b <= 90)
+            || (b >= 48 && b <= 57) || b == 95 || b == 45
+        if !ok { return false }
+        i += 1
+    }
+    true
+}
+
+/// Validates an absolute guest filesystem path without control characters.
+pub fn is_safe_guest_path(raw: str) -> bool {
+    let len = raw.len()
+    if len == 0 || len > 512 || !raw.starts_with("/") { return false }
+    let i: u64 = 0
+    while i < len {
+        let b = raw.byte(i)
+        if b < 32 || b == 127 { return false }
+        i += 1
+    }
+    true
+}
+
+priv fn sandbox_rootfs_default(sandbox: BuildSandboxConfig) -> str needs { std.sys.Env } {
+    let env_val = (std.sys.Env.var("ELMO_SANDBOX_ROOTFS") ?? "").trim()
+    if !env_val.is_empty() { return env_val }
+    sandbox.rootfsPath.trim()
+}
+
+priv fn run_sandbox_py(script: str, args: [str], timeout_ns: u64) -> Result<str, elmo.core.ApiError> needs { std.sys.Process } {
+    let argv: Vec<str> = ["python3", "-c", script.clone()]
+    for a in args { argv.push(a.clone()) }
+    let cmd = std.sys.argv_command(argv)
+    cmd.stdout = .Capture
+    cmd.stderr = .Capture
+    cmd.timeout_ns = timeout_ns
+    try {
+        let out = std.sys.Process.run(cmd)?
+        if out.status != (.Code { code: 0 }) {
+            let msg = out.stderr.trim()
+            if msg.is_empty() {
+                return .Err(elmo.core.ApiError.new(.InternalError, "Sandbox operation failed."))
+            }
+            if msg.starts_with("NOT_FOUND:") {
+                return .Err(elmo.core.ApiError.new(.NotFound, msg[10..msg.len()].trim()))
+            }
+            if msg.starts_with("FORBIDDEN:") {
+                return .Err(elmo.core.ApiError.new(.Forbidden, msg[10..msg.len()].trim()))
+            }
+            if msg.starts_with("LIMIT:") {
+                return .Err(elmo.core.ApiError.busy(msg[6..msg.len()].trim(), 5))
+            }
+            if msg.starts_with("BAD:") {
+                return .Err(elmo.core.ApiError.new(.InvalidRequest, msg[4..msg.len()].trim()))
+            }
+            return .Err(elmo.core.ApiError.new(.InternalError, msg))
+        }
+        .Ok(out.stdout.trim())
+    } catch {
+        _ => .Err(elmo.core.ApiError.new(.InternalError, "Sandbox helper failed to execute.")),
+    }
+}
+
+/// Mounts `/sandboxes` REST API routes backed by Firecracker microVMs.
+pub fn native_sandbox_routes(
+    mut r: bxum.Router,
+    data_dir: str,
+    sandbox_cfg: BuildSandboxConfig,
+    default_rootfs: str,
+    authn: view std.sync.Mutex<elmo.auth.AuthStore>,
+) needs { std.sys.Clock, std.sys.Process } {
+    let sandboxes_root = std.path.join(data_dir.clone(), "sandboxes")
+    let fc_bin = sandbox_cfg.firecrackerBin.trim()
+    let fc_kernel = sandbox_cfg.kernelPath.trim()
+    let max_global = sandbox_cfg.globalMaxContainers
+
+    r.get("/sandboxes", { (req: bxum.Request) -> Result<bxum.Json<SandboxListResponse>, elmo.core.ApiError> =>
+        let now = std.num.max(std.sys.Clock.wall().ns, 0).to_u64() / 1_000_000
+        let user = elmo.api.enforce_authed(req.headers.clone(), authn, now)?
+        let py = r#"
+import json, os, sys
+root, owner = sys.argv[1], sys.argv[2]
+out = []
+def alive(pid):
+    try:
+        os.kill(int(pid), 0)
+        with open(f"/proc/{int(pid)}/comm") as f:
+            return f.read().strip() == "firecracker"
+    except Exception:
+        return False
+if os.path.isdir(root):
+    for name in sorted(os.listdir(root)):
+        mp = os.path.join(root, name, "meta.json")
+        if not os.path.isfile(mp): continue
+        try:
+            with open(mp) as f: m = json.load(f)
+        except Exception: continue
+        if m.get("ownerId") != owner: continue
+        pf = os.path.join(root, name, "fc.pid")
+        running = False
+        if os.path.isfile(pf):
+            try: running = alive(open(pf).read().strip())
+            except Exception: pass
+        sd = os.path.join(root, name, "snapshots")
+        snaps = sorted([s for s in os.listdir(sd) if os.path.isfile(os.path.join(sd, s, "vm.snap"))]) if os.path.isdir(sd) else []
+        out.append({
+            "id": m["id"],
+            "status": "running" if running else "stopped",
+            "memMib": int(m.get("memMib", 256)),
+            "vcpus": int(m.get("vcpus", 1)),
+            "createdAt": int(m.get("createdAt", 0)),
+            "bootMs": int(m.get("bootMs", 0)),
+            "snapshots": snaps,
+        })
+print(json.dumps({"sandboxes": out}))
+"#
+        let raw = run_sandbox_py(py, [sandboxes_root.clone(), user.id.clone()], 10_000_000_000)?
+        let parsed: SandboxListResponse = match try std.json.decode<SandboxListResponse>(raw) {
+            .Ok(v) => v,
+            .Err(_) => SandboxListResponse { sandboxes: [] },
+        }
+        .Ok(bxum.Json { value: parsed })
+    })
+
+    r.post2("/sandboxes", { (body: bxum.Json<SandboxCreateRequest>, req: bxum.Request) -> Result<(bxum.StatusCode, bxum.Json<SandboxSummary>), elmo.core.ApiError> =>
+        let now = std.num.max(std.sys.Clock.wall().ns, 0).to_u64() / 1_000_000
+        let user = elmo.api.enforce_authed(req.headers.clone(), authn, now)?
+        if fc_bin.is_empty() || fc_kernel.is_empty() || default_rootfs.is_empty() {
+            return .Err(elmo.core.ApiError.new(.InvalidRequest, "Firecracker sandboxes are not configured (set ELMO_FIRECRACKER_BIN, ELMO_CONTAINER_KERNEL, ELMO_SANDBOX_ROOTFS/ELMO_BUILD_ROOTFS)."))
+        }
+        let mem = std.num.max(128, std.num.min(body.value.memMib, 2048))
+        let vcpus = std.num.max(1, std.num.min(body.value.vcpus, 4))
+        let py = r#"
+import json, os, secrets, shutil, socket, subprocess, sys, time
+root, owner, fc_bin, kernel, rootfs, mem_mib, vcpus, max_global, now_ms = sys.argv[1:10]
+max_global = int(max_global)
+def count_fc():
+    n = 0
+    for ent in os.listdir("/proc"):
+        if ent.isdigit():
+            try:
+                if open(f"/proc/{ent}/comm").read().strip() == "firecracker": n += 1
+            except Exception: pass
+    return n
+active = count_fc()
+if active >= max_global:
+    print(f"LIMIT:global Firecracker container limit reached ({active}/{max_global})", file=sys.stderr); sys.exit(1)
+for p in (fc_bin, kernel, rootfs):
+    if not os.path.exists(p):
+        print(f"BAD:sandbox runtime asset missing: {os.path.basename(p)}", file=sys.stderr); sys.exit(1)
+sid = "sbx_" + secrets.token_hex(8)
+sdir = os.path.join(root, sid)
+os.makedirs(os.path.join(sdir, "snapshots"), exist_ok=True)
+scratch = os.path.join(sdir, "scratch.ext4")
+api_sock = os.path.join(sdir, "api.sock")
+uds_sock = os.path.join(sdir, "vsock.sock")
+pid_file = os.path.join(sdir, "fc.pid")
+mkfs = shutil.which("mkfs.ext4") or ("/usr/sbin/mkfs.ext4" if os.path.exists("/usr/sbin/mkfs.ext4") else "/sbin/mkfs.ext4")
+subprocess.run(["truncate", "-s", "256M", scratch], check=True)
+subprocess.run([mkfs, "-q", "-F", scratch], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+cid = 300 + (int(secrets.token_hex(2), 16) % 60000)
+def put(path, payload):
+    for i in range(100):
+        try:
+            s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); s.settimeout(5.0); s.connect(api_sock); break
+        except OSError:
+            s.close()
+            if i == 99: raise
+            time.sleep(0.002)
+    d = json.dumps(payload).encode()
+    s.sendall(f"PUT {path} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {len(d)}\r\nConnection: close\r\n\r\n".encode() + d)
+    buf = b""
+    while b"\r\n\r\n" not in buf:
+        c = s.recv(4096)
+        if not c: break
+        buf += c
+    s.close()
+    if b" 20" not in buf.split(b"\r\n", 1)[0]:
+        raise RuntimeError(f"firecracker {path} failed: {buf[:200]!r}")
+t0 = time.perf_counter()
+logf = open(os.path.join(sdir, "fc.log"), "wb")
+proc = subprocess.Popen([fc_bin, "--api-sock", api_sock], stdout=logf, stderr=logf, start_new_session=True)
+logf.close()
+with open(pid_file, "w") as f: f.write(str(proc.pid))
+try:
+    while not os.path.exists(api_sock) and time.perf_counter() < t0 + 5.0:
+        time.sleep(0.001)
+    put("/boot-source", {"kernel_image_path": kernel, "boot_args": "console=ttyS0 reboot=k panic=1 pci=off quiet init=/sbin/blade-init"})
+    put("/machine-config", {"vcpu_count": int(vcpus), "mem_size_mib": int(mem_mib), "smt": False})
+    put("/drives/rootfs", {"drive_id": "rootfs", "path_on_host": rootfs, "is_root_device": True, "is_read_only": True})
+    put("/drives/scratch", {"drive_id": "scratch", "path_on_host": scratch, "is_root_device": False, "is_read_only": False})
+    put("/vsock", {"guest_cid": cid, "uds_path": uds_sock})
+    put("/actions", {"action_type": "InstanceStart"})
+    ready = False
+    while time.perf_counter() < t0 + 15.0:
+        if os.path.exists(uds_sock):
+            try:
+                s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); s.settimeout(5.0); s.connect(uds_sock)
+                s.sendall(b"CONNECT 1024\n")
+                if s.recv(128).startswith(b"OK "):
+                    p = (json.dumps({"op": "exec", "cmd": ["/bin/sh", "-c", "mkdir -p /workspace && mount /dev/vdb /workspace 2>/dev/null || true; echo ok"], "cwd": "/tmp", "timeoutMs": 5000}, separators=(",", ":")) + "\n").encode()
+                    s.sendall(p)
+                    buf = b""
+                    while b"\n" not in buf:
+                        c = s.recv(4096)
+                        if not c: break
+                        buf += c
+                    s.close()
+                    if b'"ok":true' in buf:
+                        ready = True; break
+                s.close()
+            except OSError:
+                pass
+        time.sleep(0.005)
+    if not ready:
+        raise RuntimeError("sandbox guest init did not become ready")
+    boot_ms = int((time.perf_counter() - t0) * 1000.0)
+    meta = {"id": sid, "ownerId": owner, "memMib": int(mem_mib), "vcpus": int(vcpus), "guestCid": cid, "createdAt": int(now_ms), "bootMs": boot_ms}
+    with open(os.path.join(sdir, "meta.json"), "w") as f: json.dump(meta, f)
+    print(json.dumps({"id": sid, "status": "running", "memMib": int(mem_mib), "vcpus": int(vcpus), "createdAt": int(now_ms), "bootMs": boot_ms, "snapshots": []}))
+except Exception as exc:
+    try: proc.kill(); proc.wait(timeout=3)
+    except Exception: pass
+    shutil.rmtree(sdir, ignore_errors=True)
+    print(str(exc), file=sys.stderr); sys.exit(1)
+"#
+        let raw = run_sandbox_py(
+            py,
+            [sandboxes_root.clone(), user.id.clone(), fc_bin.clone(), fc_kernel.clone(), default_rootfs.clone(), "${mem}", "${vcpus}", "${max_global}", "${now}"],
+            30_000_000_000,
+        )?
+        let parsed: SandboxSummary = match try std.json.decode<SandboxSummary>(raw) {
+            .Ok(v) => v,
+            .Err(_) => return .Err(elmo.core.ApiError.new(.InternalError, "Invalid sandbox creation response.")),
+        }
+        .Ok((bxum.StatusCode.Created, bxum.Json { value: parsed }))
+    })
+
+    r.get2("/sandboxes/{id}", { (p: bxum.Path<SandboxIdPath>, req: bxum.Request) -> Result<bxum.Json<SandboxSummary>, elmo.core.ApiError> =>
+        let now = std.num.max(std.sys.Clock.wall().ns, 0).to_u64() / 1_000_000
+        let user = elmo.api.enforce_authed(req.headers.clone(), authn, now)?
+        if !is_safe_sandbox_id(p.value.id.clone()) {
+            return .Err(elmo.core.ApiError.new(.InvalidRequest, "Invalid sandbox id."))
+        }
+        let py = r#"
+import json, os, sys
+root, sid, owner = sys.argv[1:4]
+sdir = os.path.join(root, sid)
+mp = os.path.join(sdir, "meta.json")
+if not os.path.isfile(mp):
+    print(f"NOT_FOUND:Sandbox '{sid}' was not found.", file=sys.stderr); sys.exit(1)
+m = json.load(open(mp))
+if m.get("ownerId") != owner:
+    print("FORBIDDEN:Sandbox belongs to another user.", file=sys.stderr); sys.exit(1)
+running = False
+pf = os.path.join(sdir, "fc.pid")
+if os.path.isfile(pf):
+    try:
+        pid = int(open(pf).read().strip()); os.kill(pid, 0)
+        running = open(f"/proc/{pid}/comm").read().strip() == "firecracker"
+    except Exception: pass
+sd = os.path.join(sdir, "snapshots")
+snaps = sorted([s for s in os.listdir(sd) if os.path.isfile(os.path.join(sd, s, "vm.snap"))]) if os.path.isdir(sd) else []
+print(json.dumps({"id": m["id"], "status": "running" if running else "stopped", "memMib": int(m["memMib"]), "vcpus": int(m["vcpus"]), "createdAt": int(m["createdAt"]), "bootMs": int(m.get("bootMs", 0)), "snapshots": snaps}))
+"#
+        let raw = run_sandbox_py(py, [sandboxes_root.clone(), p.value.id.clone(), user.id.clone()], 5_000_000_000)?
+        let parsed: SandboxSummary = match try std.json.decode<SandboxSummary>(raw) {
+            .Ok(v) => v,
+            .Err(_) => return .Err(elmo.core.ApiError.new(.InternalError, "Invalid sandbox state.")),
+        }
+        .Ok(bxum.Json { value: parsed })
+    })
+
+    r.post3("/sandboxes/{id}/exec", { (p: bxum.Path<SandboxIdPath>, body: bxum.Json<SandboxExecRequest>, req: bxum.Request) -> Result<bxum.Json<SandboxExecResponse>, elmo.core.ApiError> =>
+        let now = std.num.max(std.sys.Clock.wall().ns, 0).to_u64() / 1_000_000
+        let user = elmo.api.enforce_authed(req.headers.clone(), authn, now)?
+        if !is_safe_sandbox_id(p.value.id.clone()) {
+            return .Err(elmo.core.ApiError.new(.InvalidRequest, "Invalid sandbox id."))
+        }
+        if body.value.cmd.is_empty() {
+            return .Err(elmo.core.ApiError.new(.InvalidRequest, "exec requires a non-empty cmd array."))
+        }
+        let cwd = if body.value.cwd.trim().is_empty() { "/workspace" } else { body.value.cwd.trim() }
+        if !is_safe_guest_path(cwd.clone()) {
+            return .Err(elmo.core.ApiError.new(.InvalidRequest, "Invalid working directory path."))
+        }
+        let timeout_ms = std.num.max(100, std.num.min(body.value.timeoutMs, 120_000))
+        let cmd_json = std.json.encode<Vec<str>>(body.value.cmd.clone())
+        let py = r#"
+import json, os, socket, sys, time
+root, sid, owner, cmd_json, cwd, timeout_ms = sys.argv[1:7]
+sdir = os.path.join(root, sid)
+mp = os.path.join(sdir, "meta.json")
+if not os.path.isfile(mp):
+    print(f"NOT_FOUND:Sandbox '{sid}' was not found.", file=sys.stderr); sys.exit(1)
+m = json.load(open(mp))
+if m.get("ownerId") != owner:
+    print("FORBIDDEN:Sandbox belongs to another user.", file=sys.stderr); sys.exit(1)
+uds = os.path.join(sdir, "vsock.sock")
+if not os.path.exists(uds):
+    print("BAD:Sandbox is not running.", file=sys.stderr); sys.exit(1)
+cmd_list = json.loads(cmd_json)
+t0 = time.perf_counter()
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+s.settimeout(int(timeout_ms) / 1000.0 + 5.0)
+s.connect(uds)
+s.sendall(b"CONNECT 1024\n")
+if not s.recv(128).startswith(b"OK "):
+    s.close(); print("BAD:vsock handshake failed.", file=sys.stderr); sys.exit(1)
+payload = (json.dumps({"op": "exec", "cmd": cmd_list, "cwd": cwd, "timeoutMs": int(timeout_ms)}, separators=(",", ":")) + "\n").encode()
+s.sendall(payload)
+buf = b""
+while b"\n" not in buf:
+    c = s.recv(65536)
+    if not c: break
+    buf += c
+s.close()
+if not buf:
+    print("BAD:empty response from guest init.", file=sys.stderr); sys.exit(1)
+res = json.loads(buf.split(b"\n", 1)[0].decode(errors="replace"))
+res["durationMs"] = int((time.perf_counter() - t0) * 1000.0)
+print(json.dumps({
+    "ok": bool(res.get("ok")),
+    "exitCode": int(res.get("exitCode", 0 if res.get("ok") else 1)),
+    "stdout": res.get("stdout", ""),
+    "stderr": res.get("stderr", ""),
+    "timedOut": bool(res.get("timedOut", False)),
+    "durationMs": res["durationMs"],
+}))
+"#
+        let raw = run_sandbox_py(py, [sandboxes_root.clone(), p.value.id.clone(), user.id.clone(), cmd_json, cwd, "${timeout_ms}"], (timeout_ms + 10_000) * 1_000_000)?
+        let parsed: SandboxExecResponse = match try std.json.decode<SandboxExecResponse>(raw) {
+            .Ok(v) => v,
+            .Err(_) => return .Err(elmo.core.ApiError.new(.InternalError, "Invalid exec response.")),
+        }
+        .Ok(bxum.Json { value: parsed })
+    })
+
+    r.post3("/sandboxes/{id}/fs", { (p: bxum.Path<SandboxIdPath>, body: bxum.Json<SandboxFsWriteRequest>, req: bxum.Request) -> Result<bxum.Json<SandboxFsWriteResponse>, elmo.core.ApiError> =>
+        let now = std.num.max(std.sys.Clock.wall().ns, 0).to_u64() / 1_000_000
+        let user = elmo.api.enforce_authed(req.headers.clone(), authn, now)?
+        if !is_safe_sandbox_id(p.value.id.clone()) || !is_safe_guest_path(body.value.path.clone()) {
+            return .Err(elmo.core.ApiError.new(.InvalidRequest, "Invalid sandbox id or guest path."))
+        }
+        if body.value.content.len() > 2_097_152 {
+            return .Err(elmo.core.ApiError.new(.InvalidRequest, "File write exceeds 2 MiB limit."))
+        }
+        let py = r#"
+import base64, json, os, socket, sys
+root, sid, owner, gpath, content, enc = sys.argv[1:7]
+sdir = os.path.join(root, sid)
+mp = os.path.join(sdir, "meta.json")
+if not os.path.isfile(mp):
+    print(f"NOT_FOUND:Sandbox '{sid}' was not found.", file=sys.stderr); sys.exit(1)
+m = json.load(open(mp))
+if m.get("ownerId") != owner:
+    print("FORBIDDEN:Sandbox belongs to another user.", file=sys.stderr); sys.exit(1)
+uds = os.path.join(sdir, "vsock.sock")
+if not os.path.exists(uds):
+    print("BAD:Sandbox is not running.", file=sys.stderr); sys.exit(1)
+data = base64.b64decode(content) if enc == "base64" else content.encode("utf-8")
+b64 = base64.b64encode(data).decode("ascii")
+pb64 = base64.b64encode(gpath.encode("utf-8")).decode("ascii")
+sh = f'P=$(printf %s "{pb64}" | base64 -d); mkdir -p "$(dirname "$P")" && printf %s "{b64}" | base64 -d > "$P"'
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); s.settimeout(15.0); s.connect(uds)
+s.sendall(b"CONNECT 1024\n")
+if not s.recv(128).startswith(b"OK "):
+    s.close(); print("BAD:vsock handshake failed.", file=sys.stderr); sys.exit(1)
+s.sendall((json.dumps({"op": "exec", "cmd": ["/bin/sh", "-c", sh], "cwd": "/", "timeoutMs": 10000}, separators=(",", ":")) + "\n").encode())
+buf = b""
+while b"\n" not in buf:
+    c = s.recv(65536)
+    if not c: break
+    buf += c
+s.close()
+res = json.loads(buf.split(b"\n", 1)[0].decode(errors="replace"))
+if not res.get("ok"):
+    print("BAD:" + (res.get("stderr") or res.get("error") or "write failed"), file=sys.stderr); sys.exit(1)
+print(json.dumps({"ok": True, "path": gpath, "bytes": len(data)}))
+"#
+        let raw = run_sandbox_py(py, [sandboxes_root.clone(), p.value.id.clone(), user.id.clone(), body.value.path.clone(), body.value.content.clone(), body.value.encoding.clone()], 20_000_000_000)?
+        let parsed: SandboxFsWriteResponse = match try std.json.decode<SandboxFsWriteResponse>(raw) {
+            .Ok(v) => v,
+            .Err(_) => return .Err(elmo.core.ApiError.new(.InternalError, "Invalid fs write response.")),
+        }
+        .Ok(bxum.Json { value: parsed })
+    })
+
+    r.get3("/sandboxes/{id}/fs", { (p: bxum.Path<SandboxIdPath>, q: bxum.Query<SandboxFsQuery>, req: bxum.Request) -> Result<bxum.Json<SandboxFsReadResponse>, elmo.core.ApiError> =>
+        let now = std.num.max(std.sys.Clock.wall().ns, 0).to_u64() / 1_000_000
+        let user = elmo.api.enforce_authed(req.headers.clone(), authn, now)?
+        if !is_safe_sandbox_id(p.value.id.clone()) || !is_safe_guest_path(q.value.path.clone()) {
+            return .Err(elmo.core.ApiError.new(.InvalidRequest, "Invalid sandbox id or guest path."))
+        }
+        let py = r#"
+import base64, json, os, socket, sys
+root, sid, owner, gpath = sys.argv[1:5]
+sdir = os.path.join(root, sid)
+mp = os.path.join(sdir, "meta.json")
+if not os.path.isfile(mp):
+    print(f"NOT_FOUND:Sandbox '{sid}' was not found.", file=sys.stderr); sys.exit(1)
+m = json.load(open(mp))
+if m.get("ownerId") != owner:
+    print("FORBIDDEN:Sandbox belongs to another user.", file=sys.stderr); sys.exit(1)
+uds = os.path.join(sdir, "vsock.sock")
+if not os.path.exists(uds):
+    print("BAD:Sandbox is not running.", file=sys.stderr); sys.exit(1)
+pb64 = base64.b64encode(gpath.encode("utf-8")).decode("ascii")
+sh = f'P=$(printf %s "{pb64}" | base64 -d); test -f "$P" && base64 -w0 "$P"'
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); s.settimeout(15.0); s.connect(uds)
+s.sendall(b"CONNECT 1024\n")
+if not s.recv(128).startswith(b"OK "):
+    s.close(); print("BAD:vsock handshake failed.", file=sys.stderr); sys.exit(1)
+s.sendall((json.dumps({"op": "exec", "cmd": ["/bin/sh", "-c", sh], "cwd": "/", "timeoutMs": 10000}, separators=(",", ":")) + "\n").encode())
+buf = b""
+while b"\n" not in buf:
+    c = s.recv(65536)
+    if not c: break
+    buf += c
+s.close()
+res = json.loads(buf.split(b"\n", 1)[0].decode(errors="replace"))
+if not res.get("ok") or res.get("exitCode", 1) != 0:
+    print(f"NOT_FOUND:File '{gpath}' not found in sandbox.", file=sys.stderr); sys.exit(1)
+print(json.dumps({"ok": True, "path": gpath, "content": (res.get("stdout") or "").strip(), "encoding": "base64"}))
+"#
+        let raw = run_sandbox_py(py, [sandboxes_root.clone(), p.value.id.clone(), user.id.clone(), q.value.path.clone()], 20_000_000_000)?
+        let parsed: SandboxFsReadResponse = match try std.json.decode<SandboxFsReadResponse>(raw) {
+            .Ok(v) => v,
+            .Err(_) => return .Err(elmo.core.ApiError.new(.InternalError, "Invalid fs read response.")),
+        }
+        .Ok(bxum.Json { value: parsed })
+    })
+
+    r.post3("/sandboxes/{id}/snapshot", { (p: bxum.Path<SandboxIdPath>, body: bxum.Json<SandboxSnapshotRequest>, req: bxum.Request) -> Result<bxum.Json<SandboxSnapshotResponse>, elmo.core.ApiError> =>
+        let now = std.num.max(std.sys.Clock.wall().ns, 0).to_u64() / 1_000_000
+        let user = elmo.api.enforce_authed(req.headers.clone(), authn, now)?
+        if !is_safe_sandbox_id(p.value.id.clone()) {
+            return .Err(elmo.core.ApiError.new(.InvalidRequest, "Invalid sandbox id."))
+        }
+        let req_name = body.value.name.trim()
+        if !req_name.is_empty() && !is_safe_sandbox_id(req_name.clone()) {
+            return .Err(elmo.core.ApiError.new(.InvalidRequest, "Invalid snapshot name."))
+        }
+        let py = r#"
+import json, os, secrets, socket, sys, time
+root, sid, owner, name = sys.argv[1:5]
+sdir = os.path.join(root, sid)
+mp = os.path.join(sdir, "meta.json")
+if not os.path.isfile(mp):
+    print(f"NOT_FOUND:Sandbox '{sid}' was not found.", file=sys.stderr); sys.exit(1)
+m = json.load(open(mp))
+if m.get("ownerId") != owner:
+    print("FORBIDDEN:Sandbox belongs to another user.", file=sys.stderr); sys.exit(1)
+api = os.path.join(sdir, "api.sock")
+if not os.path.exists(api):
+    print("BAD:Sandbox is not running.", file=sys.stderr); sys.exit(1)
+snap_id = name if name else ("snap_" + secrets.token_hex(6))
+snap_dir = os.path.join(sdir, "snapshots", snap_id)
+os.makedirs(snap_dir, exist_ok=True)
+snap_file = os.path.join(snap_dir, "vm.snap")
+mem_file = os.path.join(snap_dir, "vm.mem")
+def call(method, path, payload):
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); s.settimeout(30.0); s.connect(api)
+    d = json.dumps(payload).encode()
+    s.sendall(f"{method} {path} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {len(d)}\r\nConnection: close\r\n\r\n".encode() + d)
+    buf = b""
+    while b"\r\n\r\n" not in buf:
+        c = s.recv(4096)
+        if not c: break
+        buf += c
+    s.close()
+    if b" 20" not in buf.split(b"\r\n", 1)[0]:
+        raise RuntimeError(f"firecracker {method} {path} failed: {buf[:200]!r}")
+t0 = time.perf_counter()
+call("PATCH", "/vm", {"state": "Paused"})
+try:
+    call("PUT", "/snapshot/create", {"snapshot_type": "Full", "snapshot_path": snap_file, "mem_file_path": mem_file})
+finally:
+    try: call("PATCH", "/vm", {"state": "Resumed"})
+    except Exception: pass
+dur_ms = int((time.perf_counter() - t0) * 1000.0)
+print(json.dumps({"ok": True, "id": sid, "snapshotId": snap_id, "snapBytes": os.path.getsize(snap_file), "memBytes": os.path.getsize(mem_file), "durationMs": dur_ms}))
+"#
+        let raw = run_sandbox_py(py, [sandboxes_root.clone(), p.value.id.clone(), user.id.clone(), req_name], 45_000_000_000)?
+        let parsed: SandboxSnapshotResponse = match try std.json.decode<SandboxSnapshotResponse>(raw) {
+            .Ok(v) => v,
+            .Err(_) => return .Err(elmo.core.ApiError.new(.InternalError, "Invalid snapshot response.")),
+        }
+        .Ok(bxum.Json { value: parsed })
+    })
+
+    r.post3("/sandboxes/{id}/restore", { (p: bxum.Path<SandboxIdPath>, body: bxum.Json<SandboxRestoreRequest>, req: bxum.Request) -> Result<bxum.Json<SandboxRestoreResponse>, elmo.core.ApiError> =>
+        let now = std.num.max(std.sys.Clock.wall().ns, 0).to_u64() / 1_000_000
+        let user = elmo.api.enforce_authed(req.headers.clone(), authn, now)?
+        let snap_id = body.value.snapshotId.trim()
+        if !is_safe_sandbox_id(p.value.id.clone()) || !is_safe_sandbox_id(snap_id.clone()) {
+            return .Err(elmo.core.ApiError.new(.InvalidRequest, "Invalid sandbox id or snapshotId."))
+        }
+        let py = r#"
+import json, os, signal, socket, subprocess, sys, time
+root, sid, owner, snap_id, fc_bin = sys.argv[1:6]
+sdir = os.path.join(root, sid)
+mp = os.path.join(sdir, "meta.json")
+if not os.path.isfile(mp):
+    print(f"NOT_FOUND:Sandbox '{sid}' was not found.", file=sys.stderr); sys.exit(1)
+m = json.load(open(mp))
+if m.get("ownerId") != owner:
+    print("FORBIDDEN:Sandbox belongs to another user.", file=sys.stderr); sys.exit(1)
+snap_file = os.path.join(sdir, "snapshots", snap_id, "vm.snap")
+mem_file = os.path.join(sdir, "snapshots", snap_id, "vm.mem")
+if not os.path.isfile(snap_file) or not os.path.isfile(mem_file):
+    print(f"NOT_FOUND:Snapshot '{snap_id}' was not found.", file=sys.stderr); sys.exit(1)
+pf = os.path.join(sdir, "fc.pid")
+if os.path.isfile(pf):
+    try:
+        old = int(open(pf).read().strip())
+        if open(f"/proc/{old}/comm").read().strip() == "firecracker":
+            os.kill(old, signal.SIGKILL)
+            for _ in range(50):
+                try: os.kill(old, 0); time.sleep(0.005)
+                except OSError: break
+    except Exception: pass
+api = os.path.join(sdir, "api.sock")
+uds = os.path.join(sdir, "vsock.sock")
+for f in (api, uds):
+    try: os.unlink(f)
+    except OSError: pass
+t0 = time.perf_counter()
+logf = open(os.path.join(sdir, "fc.log"), "ab")
+proc = subprocess.Popen([fc_bin, "--api-sock", api], stdout=logf, stderr=logf, start_new_session=True)
+logf.close()
+with open(pf, "w") as f: f.write(str(proc.pid))
+while not os.path.exists(api) and time.perf_counter() < t0 + 5.0:
+    time.sleep(0.001)
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); s.settimeout(15.0); s.connect(api)
+d = json.dumps({"snapshot_path": snap_file, "mem_backend": {"backend_type": "File", "backend_path": mem_file}, "resume_vm": True}).encode()
+s.sendall(f"PUT /snapshot/load HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {len(d)}\r\nConnection: close\r\n\r\n".encode() + d)
+buf = b""
+while b"\r\n\r\n" not in buf:
+    c = s.recv(4096)
+    if not c: break
+    buf += c
+s.close()
+if b" 20" not in buf.split(b"\r\n", 1)[0]:
+    proc.kill()
+    print(f"BAD:snapshot load failed: {buf[:200]!r}", file=sys.stderr); sys.exit(1)
+restore_ms = int((time.perf_counter() - t0) * 1000.0)
+print(json.dumps({"ok": True, "id": sid, "snapshotId": snap_id, "status": "running", "restoreMs": restore_ms}))
+"#
+        let raw = run_sandbox_py(py, [sandboxes_root.clone(), p.value.id.clone(), user.id.clone(), snap_id, fc_bin.clone()], 25_000_000_000)?
+        let parsed: SandboxRestoreResponse = match try std.json.decode<SandboxRestoreResponse>(raw) {
+            .Ok(v) => v,
+            .Err(_) => return .Err(elmo.core.ApiError.new(.InternalError, "Invalid restore response.")),
+        }
+        .Ok(bxum.Json { value: parsed })
+    })
+
+    r.delete2("/sandboxes/{id}", { (p: bxum.Path<SandboxIdPath>, req: bxum.Request) -> Result<bxum.StatusCode, elmo.core.ApiError> =>
+        let now = std.num.max(std.sys.Clock.wall().ns, 0).to_u64() / 1_000_000
+        let user = elmo.api.enforce_authed(req.headers.clone(), authn, now)?
+        if !is_safe_sandbox_id(p.value.id.clone()) {
+            return .Err(elmo.core.ApiError.new(.InvalidRequest, "Invalid sandbox id."))
+        }
+        let py = r#"
+import json, os, shutil, signal, sys, time
+root, sid, owner = sys.argv[1:4]
+sdir = os.path.join(root, sid)
+mp = os.path.join(sdir, "meta.json")
+if not os.path.isfile(mp):
+    print(f"NOT_FOUND:Sandbox '{sid}' was not found.", file=sys.stderr); sys.exit(1)
+m = json.load(open(mp))
+if m.get("ownerId") != owner:
+    print("FORBIDDEN:Sandbox belongs to another user.", file=sys.stderr); sys.exit(1)
+pf = os.path.join(sdir, "fc.pid")
+if os.path.isfile(pf):
+    try:
+        pid = int(open(pf).read().strip())
+        if open(f"/proc/{pid}/comm").read().strip() == "firecracker":
+            os.kill(pid, signal.SIGKILL)
+            for _ in range(30):
+                try: os.kill(pid, 0); time.sleep(0.01)
+                except OSError: break
+    except Exception: pass
+shutil.rmtree(sdir, ignore_errors=True)
+print("ok")
+"#
+        let _ = run_sandbox_py(py, [sandboxes_root.clone(), p.value.id.clone(), user.id.clone()], 15_000_000_000)?
+        .Ok(bxum.StatusCode.NoContent)
+    })
+}

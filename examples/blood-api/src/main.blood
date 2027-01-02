@@ -1,0 +1,59 @@
+/// Minimal pure Blood HTTP JSON API Worker for Elmofire / Blade.
+/// Compiles directly to WebAssembly with `blade build`.
+namespace blood_api
+
+@derive(std.Json)
+struct Health {
+    ok: bool,
+    app: str,
+    runtime: str,
+}
+
+@derive(std.Json)
+struct Echo {
+    method: str,
+    path: str,
+    runtime: str,
+}
+
+priv fn path_of(url: str) -> str {
+    let after = match try url.find("://") {
+        .Ok(i) => url[i + 3..url.len()].clone(),
+        .Err(_) => url,
+    }
+    let slash = match try after.find("/") {
+        .Ok(i) => after[i..after.len()].clone(),
+        .Err(_) => "/",
+    }
+    match try slash.find("?") {
+        .Ok(q) => slash[0..q].clone(),
+        .Err(_) => slash,
+    }
+}
+
+priv fn json_response<T: std.Json>(status: u16, payload: T) -> worker.Response {
+    let r = worker.Response.new(status).with_header("content-type", "application/json")
+    r.body = .Bytes { bytes: std.text.into_bytes(std.json.encode(payload)).into_vec() }
+    r
+}
+
+priv fn handle_fetch(req: worker.IncomingRequest) -> worker.Response needs { worker.Host } {
+    let path = path_of(req.url.clone())
+    if path == "/" || path == "/health" {
+        let app = (try worker.text("APP_NAME")).ok() ?? "blood-api"
+        return json_response(200, Health { ok: true, app, runtime: "blood-wasm" })
+    }
+    if path.starts_with("/echo") {
+        return json_response(200, Echo { method: "${req.method}", path, runtime: "blood-wasm" })
+    }
+    worker.Response.with_text(404, "not found\n")
+}
+
+@export("worker")
+pub fn main() needs { worker.Host } {
+    provide { worker.Live } {
+        worker.run { mut w =>
+            w.fetch { req => handle_fetch(req) }
+        }
+    }
+}

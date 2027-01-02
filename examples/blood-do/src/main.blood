@@ -1,0 +1,126 @@
+/// Pure Blood Worker + SQLite-backed Durable Object (`Notes`) example.
+/// Deploy directly to Elmofire with `blade build && npx void deploy`.
+namespace blood_do
+
+@derive(std.Json)
+struct NoteList {
+    room: str,
+    count: i64,
+    notes: Vec<str>,
+    runtime: str,
+}
+
+struct Notes {
+    state: worker.State,
+}
+
+fn Notes.new(state: worker.State) -> Notes {
+    Notes { state }
+}
+
+priv fn path_of(url: str) -> str {
+    let after = match try url.find("://") {
+        .Ok(i) => url[i + 3..url.len()].clone(),
+        .Err(_) => url,
+    }
+    let slash = match try after.find("/") {
+        .Ok(i) => after[i..after.len()].clone(),
+        .Err(_) => "/",
+    }
+    match try slash.find("?") {
+        .Ok(q) => slash[0..q].clone(),
+        .Err(_) => slash,
+    }
+}
+
+priv fn json_response<T: std.Json>(status: u16, payload: T) -> worker.Response {
+    let r = worker.Response.new(status).with_header("content-type", "application/json")
+    r.body = .Bytes { bytes: std.text.into_bytes(std.json.encode(payload)).into_vec() }
+    r
+}
+
+priv fn Notes.ensure_schema(n: Notes) needs { worker.Host } fails { worker.Error } {
+    let _ = n.state.sql("CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY AUTOINCREMENT, body TEXT NOT NULL)", [])?
+}
+
+priv fn Notes.list(n: Notes, room: str) -> NoteList needs { worker.Host } fails { worker.Error } {
+    n.ensure_schema()?
+    let rows = n.state.sql("SELECT body FROM notes ORDER BY id ASC LIMIT 100", [])?
+    let notes: Vec<str> = []
+    for row in rows {
+        if row.text("body") is .Some(b) {
+            notes.push(b)
+        }
+    }
+    NoteList { room: room.clone(), count: notes.len().to_i64(), notes, runtime: "blood-wasm" }
+}
+
+priv fn Notes.handle(n: Notes, req: worker.IncomingRequest) -> worker.Response needs { worker.Host } {
+    let parts = path_of(req.url.clone()).split("/")
+    let action = if parts.len() >= 2 { parts[1].clone() } else { "list" }
+    let room = if parts.len() >= 3 && !parts[2].is_empty() { parts[2].clone() } else { "default" }
+    if action == "add" {
+        let raw_opt = (try req.read_body(16_384)).ok() ?? Option.None<Vec<u8>>
+        let text = match raw_opt {
+            .Some(bytes) => std.text.from_utf8_lossy(bytes.view_of()).trim(),
+            .None => "",
+        }
+        if text.is_empty() {
+            return worker.Response.with_text(400, "empty note body\n")
+        }
+        match try {
+            n.ensure_schema()?
+            let _ = n.state.sql("INSERT INTO notes(body) VALUES (?)", [worker.Value.text(text)])?
+            n.list(room)?
+        } {
+            .Ok(res) => json_response(200, res),
+            .Err(e) => worker.Response.with_error(e),
+        }
+    } else if action == "list" {
+        match try n.list(room) {
+            .Ok(res) => json_response(200, res),
+            .Err(e) => worker.Response.with_error(e),
+        }
+    } else {
+        worker.Response.with_text(404, "not found\n")
+    }
+}
+
+priv fn handle_fetch(req: worker.IncomingRequest) -> worker.Response needs { worker.Host } {
+    let path = path_of(req.url.clone())
+    if path == "/" || path.is_empty() {
+        return worker.Response.with_text(200, "blood-do ready (POST /add/<room>, GET /list/<room>)\n")
+    }
+    let parts = path.split("/")
+    let action = if parts.len() >= 2 { parts[1].clone() } else { "" }
+    let room = if parts.len() >= 3 && !parts[2].is_empty() { parts[2].clone() } else { "default" }
+    if action == "add" || action == "list" {
+        let fwd = worker.Request.new(req.method.clone(), "https://notes/${action}/${room}")
+        if action == "add" {
+            let body_opt = (try req.read_body(16_384)).ok() ?? Option.None<Vec<u8>>
+            if body_opt is .Some(bytes) {
+                fwd.body = bytes
+            }
+        }
+        match try {
+            worker.objects("NOTES")?.named(room)?.fetch(fwd)?.into_response()
+        } {
+            .Ok(res) => res,
+            .Err(e) => worker.Response.with_error(e),
+        }
+    } else {
+        worker.Response.with_text(404, "not found\n")
+    }
+}
+
+@export("worker")
+pub fn main() needs { worker.Host } {
+    provide { worker.Live } {
+        worker.run { mut w =>
+            w.fetch { req => handle_fetch(req) }
+            w.object("Notes", Notes.new, { mut notes, mut on =>
+                on.fetch { req => notes.handle(req) }
+            })
+        }
+    }
+}

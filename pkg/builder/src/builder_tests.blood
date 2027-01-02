@@ -100,3 +100,15 @@ test "plan_publish points at the deployment ref" {
     assert plan.namespaceStore == "artifacts/sys-workers-prj_1"
     assert plan.workerSha256 == "e3b0c44"
 }
+
+test "parse_pull_request_event distills action number repo and head ref" {
+    let raw = std.bytes.of_str("{\"action\":\"opened\",\"number\":42,\"repository\":{\"full_name\":\"ryuzcorp/demo\"},\"pull_request\":{\"head\":{\"ref\":\"feat/sandboxes\",\"sha\":\"deadbeef\"}}}")
+    let .Some(pr) = parse_pull_request_event(raw.view_of()) else { assert false; return }
+    assert pr.action == "opened"
+    assert pr.number == 42
+    assert pr.repoFullName == "ryuzcorp/demo"
+    assert pr.headRef == "feat/sandboxes"
+    assert pr.headSha == "deadbeef"
+    assert pr_preview_label(pr.number) == "pr-42"
+    assert parse_pull_request_event(std.bytes.of_str("{\"action\":\"opened\"}").view_of()) is .None
+}

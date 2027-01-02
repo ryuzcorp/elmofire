@@ -48,7 +48,9 @@ done
 
 # Optional encrypted off-box sync.
 # Set ELMO_BACKUP_REMOTE (e.g. "r2:elmofire-backups" via rclone, or "s3://bucket/prefix" via aws cli).
-# Optionally set ELMO_BACKUP_AGE_RECIPIENT (age public key) to encrypt before upload.
+# Encrypt before upload using either:
+#   - ELMO_BACKUP_AGE_RECIPIENT (age public key), OR
+#   - ELMO_SECRET_KEY (AES-256-CBC + PBKDF2-SHA256 via openssl; zero secret in argv).
 if [[ -n "${ELMO_BACKUP_REMOTE:-}" ]]; then
   UPLOAD_FILE="$OUT"
   CLEANUP_ENC=""
@@ -59,6 +61,15 @@ if [[ -n "${ELMO_BACKUP_REMOTE:-}" ]]; then
     fi
     UPLOAD_FILE="$OUT.age"
     age -r "$ELMO_BACKUP_AGE_RECIPIENT" -o "$UPLOAD_FILE" "$OUT"
+    CLEANUP_ENC="$UPLOAD_FILE"
+  elif [[ -n "${ELMO_SECRET_KEY:-}" ]]; then
+    if ! command -v openssl >/dev/null 2>&1; then
+      echo "error: ELMO_SECRET_KEY is set for encryption but 'openssl' is not installed" >&2
+      exit 1
+    fi
+    UPLOAD_FILE="$OUT.enc"
+    openssl enc -aes-256-cbc -pbkdf2 -iter 600000 -salt -pass env:ELMO_SECRET_KEY -in "$OUT" -out "$UPLOAD_FILE"
+    chmod 600 "$UPLOAD_FILE"
     CLEANUP_ENC="$UPLOAD_FILE"
   fi
   REMOTE_NAME="$(basename "$UPLOAD_FILE")"

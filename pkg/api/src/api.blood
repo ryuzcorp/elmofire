@@ -441,7 +441,7 @@ pub fn caller_user_from_headers(headers: bxum.HeaderMap, authn: view std.sync.Mu
 /// Reads the session token: `Authorization: Bearer ef_...` first, then the
 /// encrypted `elmo_session` cookie. Invalid/expired bearer tokens fail with
 /// `invalid_token` so `void auth login` replaces stale `VOID_TOKEN` values.
-priv fn enforce_authed(headers: bxum.HeaderMap, authn: view std.sync.Mutex<elmo.auth.AuthStore>, now: u64) -> Result<elmo.auth.AuthUser, elmo.core.ApiError> {
+pub fn enforce_authed(headers: bxum.HeaderMap, authn: view std.sync.Mutex<elmo.auth.AuthStore>, now: u64) -> Result<elmo.auth.AuthUser, elmo.core.ApiError> {
     let denied = elmo.core.ApiError.new(.Unauthorized, "Sign in to continue.")
     if bearer_token(headers.clone()) is .Some(t) {
         let found = authn.with { mut a => elmo.auth.AuthStore.check_token(a, t, now) }
@@ -5797,14 +5797,56 @@ pub fn routes(
             .Some(v) => "${v}",
             .None => "",
         }
-        if event != "push" {
-            return .Ok((bxum.StatusCode.Accepted, bxum.Json {
-                value: GithubDelivery { status: "ignored", message: "Only push events trigger builds." },
-            }))
-        }
         let sig = match headers.get("x-hub-signature-256") {
             .Some(v) => "${v}",
             .None => "",
+        }
+        if event == "pull_request" {
+            if sig.is_empty() {
+                return .Err(elmo.core.ApiError.new(.Unauthorized, "Missing X-Hub-Signature-256."))
+            }
+            let .Some(pr) = elmo.builder.parse_pull_request_event(body.view_of()) else {
+                return .Err(elmo.core.ApiError.new(.InvalidRequest, "Request is not a GitHub pull_request payload."))
+            }
+            let link = aux.with { mut a => a.github.find_by_repo(pr.repoFullName) }
+            let .Some(link) = link else {
+                return .Err(elmo.core.ApiError.new(.NotFound, "No linked project for this repository."))
+            }
+            if !elmo.builder.verify_webhook_signature(link.webhookSecret, body.view_of(), sig) {
+                return .Err(elmo.core.ApiError.new(.Unauthorized, "Webhook signature mismatch."))
+            }
+            if pr.action == "closed" {
+                return .Ok((bxum.StatusCode.Accepted, bxum.Json {
+                    value: GithubDelivery { status: "ignored", projectId: link.projectId.clone(), message: "PR #${pr.number} closed." },
+                }))
+            }
+            if pr.action != "opened" && pr.action != "synchronize" && pr.action != "reopened" {
+                return .Ok((bxum.StatusCode.Accepted, bxum.Json {
+                    value: GithubDelivery { status: "ignored", projectId: link.projectId.clone(), message: "PR action '${pr.action}' ignored." },
+                }))
+            }
+            let ts = now_ms()
+            let day = ts / 86_400_000
+            let usage = aux.with { mut a => a.usage.lookup(usage_day_key(link.projectId, day)) } ?? UsageDay { projectId: link.projectId.clone(), day, builds: 0, requests: 0, aiTokens: 0 }
+            if (try check_build_quota(usage, PlanQuota.free())).is_err() {
+                return .Err(elmo.core.ApiError.new(.QuotaExceeded, "Daily remote build quota exceeded for this project."))
+            }
+            let job = aux.with { mut a => a.builds.enqueue_with_command(link.projectId, pr.repoFullName, pr.headRef, pr.headSha, link.buildCommand.clone()) }
+            aux.with { mut a =>
+                let key = usage_day_key(job.projectId, day)
+                let current = a.usage.lookup(key) ?? UsageDay { projectId: job.projectId.clone(), day, builds: 0, requests: 0, aiTokens: 0 }
+                a.usage.insert(key.clone(), UsageDay { builds: current.builds + 1, requests: current.requests, aiTokens: current.aiTokens, ..current.clone() })
+            }
+            sync_project_usage(store, aux, job.projectId.clone())?
+            BuildTrigger.on_queued(job.clone())
+            return .Ok((bxum.StatusCode.Accepted, bxum.Json {
+                value: GithubDelivery { status: "queued", buildId: job.id.clone(), projectId: job.projectId.clone(), message: "Preview build queued for ${elmo.builder.pr_preview_label(pr.number)}." },
+            }))
+        }
+        if event != "push" {
+            return .Ok((bxum.StatusCode.Accepted, bxum.Json {
+                value: GithubDelivery { status: "ignored", message: "Only push and pull_request events trigger builds." },
+            }))
         }
         if sig.is_empty() {
             return .Err(elmo.core.ApiError.new(.Unauthorized, "Missing X-Hub-Signature-256."))

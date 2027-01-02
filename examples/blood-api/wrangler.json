@@ -1,0 +1,8 @@
+{
+  "name": "blood-api",
+  "main": "src/main.blood",
+  "compatibility_date": "2026-12-01",
+  "vars": {
+    "APP_NAME": "blood-api"
+  }
+}

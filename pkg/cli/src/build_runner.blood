@@ -315,6 +315,7 @@ pub struct BuildSandboxConfig {
     pub githubToken: str = "",
     pub cacheDir: str = "",
     pub cacheDiskPath: str = "",
+    pub prefetch: bool = false,
 }
 
 /// Counts currently running `firecracker` processes on the host via `/proc`.
@@ -850,6 +851,52 @@ pub fn execute_github_build(
         return .Err(msg)
     }
 
+    if sandbox_mode == "firecracker" && sandbox.prefetch {
+        let lockfile = std.path.join(repo_dir.clone(), "package-lock.json")
+        let cache_disk = sandbox.cacheDiskPath.trim()
+        if ((try std.sys.Fs.exists(lockfile)).ok() ?? false) && !cache_disk.is_empty() && ((try std.sys.Fs.exists(cache_disk.clone())).ok() ?? false) {
+            append_bounded_log(aux, data_dir.clone(), bid.clone(), "stdout", "ELMO_BUILD_PREFETCH=true: warming offline npm cache (--ignore-scripts)")
+            let pre_py = r#"
+import fcntl, hashlib, os, subprocess, sys
+repo_dir, cache_disk = sys.argv[1], sys.argv[2]
+lock_path = cache_disk + ".lock"
+try:
+    lf = open(lock_path, "a+")
+except PermissionError:
+    digest = hashlib.sha256(cache_disk.encode()).hexdigest()[:16]
+    lf = open(f"/tmp/elmo-cache-{digest}.lock", "a+")
+try:
+    fcntl.flock(lf.fileno(), fcntl.LOCK_EX)
+    mnt = "/tmp/elmo-prefetch-mnt-" + str(os.getpid())
+    os.makedirs(mnt, exist_ok=True)
+    subprocess.run(["mount", "-o", "loop", cache_disk, mnt], check=True)
+    try:
+        subprocess.run(["npm", "ci", "--ignore-scripts", "--prefer-offline", f"--cache={mnt}"], cwd=repo_dir, check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120)
+    finally:
+        subprocess.run(["sync"], check=False)
+        subprocess.run(["umount", mnt], check=False)
+        try: os.rmdir(mnt)
+        except OSError: pass
+finally:
+    try: fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
+    except OSError: pass
+    lf.close()
+"#
+            let pcmd = std.sys.argv_command(["python3", "-c", pre_py, repo_dir.clone(), cache_disk])
+            pcmd.stdout = .Capture
+            pcmd.stderr = .Capture
+            pcmd.timeout_ns = 130_000_000_000
+            try {
+                let po = std.sys.Process.run(pcmd)?
+                if po.status != (.Code { code: 0 }) {
+                    append_bounded_log(aux, data_dir.clone(), bid.clone(), "stderr", "warning: cache prefetch skipped (mount requires privileges or npm missing)")
+                }
+            } catch {
+                _ => append_bounded_log(aux, data_dir.clone(), bid.clone(), "stderr", "warning: cache prefetch failed; continuing air-gapped"),
+            }
+        }
+    }
+
     let built = if sandbox_mode == "firecracker" {
         let cid = compute_build_cid(bid.clone(), started_ms)
         append_bounded_log(aux, data_dir.clone(), bid.clone(), "stdout", "running build inside Firecracker microVM sandbox (cid=${cid})")
@@ -1047,7 +1094,7 @@ pub fn native_build_routes(
     artifact_idx: std.sync.Mutex<elmo.artifacts.ArtifactIndex>,
     authn: view std.sync.Mutex<elmo.auth.AuthStore>,
     aux: std.sync.Mutex<elmo.api.ControlAux>,
-) needs { elmo.artifacts.BlobStore, elmo.db.Persister, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+) needs { elmo.artifacts.BlobStore, elmo.db.Persister, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Stdio } {
     r.post("/internal/builds/drain", { (req: bxum.Request) -> Result<bxum.Json<DrainBuildResponse>, elmo.core.ApiError> =>
         if internal_secret.is_empty() {
             return .Err(elmo.core.ApiError.new(.Forbidden, "Internal build trigger secret is not configured."))
@@ -1107,38 +1154,63 @@ pub fn native_build_routes(
         .Ok(bxum.Json { value: DrainBuildResponse { ran: false, status: "canceled", buildId: bid } })
     })
 
-    r.get2("/projects/{id}/builds/{buildId}/logs/stream", { (p: bxum.Path<BuildStreamPath>, req: bxum.Request) -> Result<bxum.Response, elmo.core.ApiError> =>
-        let _ = elmo.api.require_project_access(req.headers.clone(), authn, aux, store, p.value.id.clone(), "viewer", now_epoch_ms())?
-        let bid = p.value.buildId.clone()
+    bxum.Router.stream(mut r, bxum.MethodFilter.GET, "/projects/{id}/builds/{buildId}/logs/stream", { (req: bxum.Request) -> bxum.Response =>
+        let segs = req.uri.path.split("/")
+        let pid = if segs.len() >= 3 { segs[2].clone() } else { "" }
+        let bid = if segs.len() >= 5 { segs[4].clone() } else { "" }
         if bid.is_empty() || bid.contains("/") || bid.contains("..") {
-            return .Err(elmo.core.ApiError.new(.InvalidRequest, "Invalid build id."))
+            let err = bxum.Response.of(std.bytes.of_str("{\"error\":\"invalid_request\",\"message\":\"Invalid build id.\"}"), "application/json")
+            err.status = .BadRequest
+            return err
         }
-        let since = parse_last_event_id(req.headers)
-        let log_path = std.path.join(std.path.join(data_dir.clone(), "builds-logs"), "${bid}.log")
-        let raw = (try std.sys.Fs.read_text(log_path)).ok() ?? ""
-        let sse = ""
-        let seq: u64 = 1
-        for line in raw.split("\n") {
-            let trimmed = line.trim()
-            if !trimmed.is_empty() {
-                if seq > since {
-                    sse.push("id: ${seq}\ndata: ${std.json.encode<str>(trimmed)}\n\n")
-                }
-                seq += 1
-            }
+        let access = elmo.api.require_project_access(req.headers.clone(), authn, aux, store, pid, "viewer", now_epoch_ms())
+        if access is .Err(e) {
+            let err = bxum.Response.of(std.bytes.of_str("{\"error\":\"unauthorized\",\"message\":${std.json.encode<str>(e.message)}}"), "application/json")
+            err.status = if e.code == .Forbidden { .Forbidden } else if e.code == .NotFound { .NotFound } else { .Unauthorized }
+            return err
         }
-        let status = aux.with { mut a => a.build_status(bid.clone()) }
-        let terminal = status == elmo.builder.STATUS_SUCCEEDED
-            || status == elmo.builder.STATUS_FAILED
-            || status == elmo.builder.STATUS_CANCELED
-        if terminal || status.is_empty() {
-            sse.push("event: done\ndata: {\"status\":${std.json.encode<str>(status)}}\n\n")
-        } else {
-            sse.push("retry: 1000\nevent: pending\ndata: {\"status\":${std.json.encode<str>(status)}}\n\n")
-        }
-        let res = bxum.Response.of(std.bytes.of_str(sse), "text/event-stream; charset=utf-8")
+        let res = bxum.Response {}
+        res.headers.insert("content-type", "text/event-stream; charset=utf-8")
         res.headers.insert("cache-control", "no-store")
         res.headers.insert("x-accel-buffering", "no")
-        .Ok(res)
+        res
+    }, { (req: bxum.Request, mut wire: bxum.Wire) -> () =>
+        let segs = req.uri.path.split("/")
+        let bid = if segs.len() >= 5 { segs[4].clone() } else { "" }
+        let since = parse_last_event_id(req.headers.clone())
+        let log_path = std.path.join(std.path.join(data_dir.clone(), "builds-logs"), "${bid}.log")
+        let emitted: u64 = 0
+        let polls: u64 = 0
+        while polls < 360 {
+            if wire.is_broken() { return }
+            let raw = (try std.sys.Fs.read_text(log_path.clone())).ok() ?? ""
+            let seq: u64 = 1
+            for line in raw.split("\n") {
+                let trimmed = line.trim()
+                if !trimmed.is_empty() {
+                    if seq > since && seq > emitted {
+                        let ev = "id: ${seq}\ndata: ${std.json.encode<str>(trimmed)}\n\n"
+                        if !wire.write(std.bytes.of_str(ev)) { return }
+                        emitted = seq
+                    }
+                    seq += 1
+                }
+            }
+            let status = aux.with { mut a => a.build_status(bid.clone()) }
+            let terminal = status == elmo.builder.STATUS_SUCCEEDED
+                || status == elmo.builder.STATUS_FAILED
+                || status == elmo.builder.STATUS_CANCELED
+            if terminal || status.is_empty() {
+                let _ = wire.write(std.bytes.of_str("event: done\ndata: {\"status\":${std.json.encode<str>(status)}}\n\n"))
+                return
+            }
+            let nap = std.sys.argv_command(["sleep", "0.5"])
+            nap.stdout = .Capture
+            nap.stderr = .Capture
+            nap.timeout_ns = 2_000_000_000
+            try { let _ = std.sys.Process.run(nap)? } catch { _ => return }
+            polls += 1
+        }
+        let _ = wire.write(std.bytes.of_str("retry: 1000\nevent: pending\ndata: {\"status\":\"running\"}\n\n"))
     })
 }
