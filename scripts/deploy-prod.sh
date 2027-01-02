@@ -2,21 +2,27 @@
 # Fast production deploy to elmo-vm-tunnel (~15s vs ~9.5m building on the VM).
 # Usage:
 #   ./scripts/deploy-prod.sh                # pull latest GitHub release binary (amd64)
-#   ./scripts/deploy-prod.sh v0.1.6         # pull specific GitHub release tag
-#   ./scripts/deploy-prod.sh --local        # build locally on this workstation and upload
+#   ./scripts/deploy-prod.sh v0.1.8              # pull specific GitHub release tag
+#   ./scripts/deploy-prod.sh v0.1.8 --with-kernel # also install release vmlinux (SHA-256 verified)
+#   ./scripts/deploy-prod.sh --local             # build locally on this workstation and upload
 set -euo pipefail
 
 HOST="${ELMO_PROD_HOST:-elmo-vm-tunnel}"
 REMOTE_DIR="${ELMO_PROD_DIR:-/home/ryuz/elmo}"
 REPO="${ELMO_GITHUB_REPO:-ryuzcorp/elmofire}"
+KERNEL_ASSET="${ELMO_KERNEL_ASSET:-vmlinux-6.6.75-x86_64}"
+KERNEL_DEST="${ELMO_CONTAINER_KERNEL:-/var/lib/elmo/containers/vmlinux}"
 MODE="release"
+WITH_KERNEL=0
 TAG=""
 
-if [[ "${1:-}" == "--local" ]]; then
-  MODE="local"
-elif [[ -n "${1:-}" ]]; then
-  TAG="$1"
-fi
+for arg in "$@"; do
+  case "$arg" in
+    --local) MODE="local" ;;
+    --with-kernel) WITH_KERNEL=1 ;;
+    *) TAG="$arg" ;;
+  esac
+done
 
 STAGE="$(mktemp -d)"
 trap 'rm -rf "$STAGE"' EXIT
@@ -41,12 +47,34 @@ else
   tar -xzf "$STAGE/$ARCHIVE" -C "$STAGE/extract"
   cp "$STAGE/extract/elmo" "$STAGE/elmo"
   cp -r "$STAGE/extract/ui/dist/client" "$STAGE/client"
+  # Install the published FUSE kernel when requested or missing on the host.
+  if [[ "$WITH_KERNEL" -eq 0 ]]; then
+    if ! ssh "$HOST" "test -s '${KERNEL_DEST}'"; then
+      WITH_KERNEL=1
+    fi
+  fi
+  if [[ "$WITH_KERNEL" -eq 1 ]]; then
+    echo "   Downloading kernel asset ${KERNEL_ASSET} from ${TAG}..."
+    gh release download "$TAG" --repo "$REPO" --dir "$STAGE" --pattern "$KERNEL_ASSET"
+    (cd "$STAGE" && grep " ${KERNEL_ASSET}\$" SHA256SUMS | sha256sum -c -)
+  fi
 fi
 
 echo "3. Uploading binary & UI assets to ${HOST}:${REMOTE_DIR}..."
 scp -q "$STAGE/elmo" "${HOST}:${REMOTE_DIR}/bin/elmo.new"
 tar -czf "$STAGE/ui-client.tar.gz" -C "$STAGE/client" .
 scp -q "$STAGE/ui-client.tar.gz" "${HOST}:/tmp/elmo-ui-client.tar.gz"
+if [[ "$WITH_KERNEL" -eq 1 && -f "$STAGE/$KERNEL_ASSET" ]]; then
+  echo "   Uploading verified ${KERNEL_ASSET} -> ${HOST}:${KERNEL_DEST}..."
+  scp -q "$STAGE/$KERNEL_ASSET" "${HOST}:/tmp/elmo-vmlinux.new"
+  ssh "$HOST" "set -euo pipefail
+    sudo mkdir -p '$(dirname "$KERNEL_DEST")'
+    if [[ -f '${KERNEL_DEST}' && ! -f '${KERNEL_DEST}.stock' ]]; then
+      sudo cp -p '${KERNEL_DEST}' '${KERNEL_DEST}.stock'
+    fi
+    sudo install -m 0644 /tmp/elmo-vmlinux.new '${KERNEL_DEST}'
+    rm -f /tmp/elmo-vmlinux.new"
+fi
 
 echo "4. Atomically swapping & restarting elmo..."
 ssh "$HOST" "set -euo pipefail

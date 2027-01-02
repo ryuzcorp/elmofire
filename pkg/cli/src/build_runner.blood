@@ -327,8 +327,23 @@ pub struct BuildStreamPath {
     pub buildId: str,
 }
 
+priv fn parse_last_event_id(headers: bxum.HeaderMap) -> u64 {
+    let raw = (headers.get("last-event-id") ?? "").trim()
+    if raw.is_empty() { return 0 }
+    let acc: u64 = 0
+    let i: u64 = 0
+    while i < raw.len() {
+        let b = raw.byte(i)
+        if b < 48 || b > 57 { return 0 }
+        acc = acc * 10 + (b - 48).to_u64()
+        i += 1
+    }
+    acc
+}
+
 /// Mounts `POST /projects/{id}/builds/drain` and `GET /projects/{id}/builds/{buildId}/logs/stream`
-/// (SSE event stream backed by persisted `<data_dir>/builds-logs/<buildId>.log`).
+/// (SSE event stream backed by persisted `<data_dir>/builds-logs/<buildId>.log`, with
+/// `Last-Event-ID` resume and `event: pending` vs `event: done`).
 pub fn native_build_routes(
     mut r: bxum.Router,
     data_dir: str,
@@ -360,6 +375,7 @@ pub fn native_build_routes(
         if bid.is_empty() || bid.contains("/") || bid.contains("..") {
             return .Err(elmo.core.ApiError.new(.InvalidRequest, "Invalid build id."))
         }
+        let since = parse_last_event_id(req.headers)
         let log_path = std.path.join(std.path.join(data_dir.clone(), "builds-logs"), "${bid}.log")
         let raw = (try std.sys.Fs.read_text(log_path)).ok() ?? ""
         let sse = ""
@@ -367,11 +383,21 @@ pub fn native_build_routes(
         for line in raw.split("\n") {
             let trimmed = line.trim()
             if !trimmed.is_empty() {
-                sse.push("id: ${seq}\ndata: ${std.json.encode<str>(trimmed)}\n\n")
+                if seq > since {
+                    sse.push("id: ${seq}\ndata: ${std.json.encode<str>(trimmed)}\n\n")
+                }
                 seq += 1
             }
         }
-        sse.push("event: done\ndata: {}\n\n")
+        let status = aux.with { mut a => a.build_status(bid.clone()) }
+        let terminal = status == elmo.builder.STATUS_SUCCEEDED
+            || status == elmo.builder.STATUS_FAILED
+            || status == elmo.builder.STATUS_CANCELED
+        if terminal || status.is_empty() {
+            sse.push("event: done\ndata: {\"status\":${std.json.encode<str>(status)}}\n\n")
+        } else {
+            sse.push("retry: 1000\nevent: pending\ndata: {\"status\":${std.json.encode<str>(status)}}\n\n")
+        }
         let res = bxum.Response.of(std.bytes.of_str(sse), "text/event-stream; charset=utf-8")
         res.headers.insert("cache-control", "no-store")
         res.headers.insert("x-accel-buffering", "no")

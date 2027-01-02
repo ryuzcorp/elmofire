@@ -41,8 +41,34 @@ jobs:
     needs: verify
     uses: ./.github/workflows/release-build.yml
 
+  kernel:
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Install kernel build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends build-essential flex bison bc libelf-dev libssl-dev xz-utils curl
+      - name: Build minimal FUSE Firecracker kernel
+        run: |
+          KVER="${KVER:-6.6.75}"
+          mkdir -p dist
+          OUT="$PWD/dist/vmlinux-${KVER}-x86_64" KVER="$KVER" ./scripts/build-fc-kernel.sh
+          (cd dist && sha256sum "vmlinux-${KVER}-x86_64" > SHA256SUMS-kernel)
+          ls -lh dist/
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-kernel
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
   publish:
-    needs: [test, build]
+    needs: [test, build, kernel]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -58,12 +84,13 @@ jobs:
       - name: Merge and verify checksums
         working-directory: dist
         run: |
-          cat SHA256SUMS-amd64 SHA256SUMS-arm64 >SHA256SUMS
+          cat SHA256SUMS-amd64 SHA256SUMS-arm64 SHA256SUMS-kernel >SHA256SUMS
           sha256sum -c SHA256SUMS
       - uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2.4.0
         with:
           subject-path: |
             dist/*.tar.gz
+            dist/vmlinux-*
             dist/SHA256SUMS
       - name: Create release
         env:
@@ -75,4 +102,4 @@ jobs:
           gh release create "$GITHUB_REF_NAME" --verify-tag \
             --title "Elmofire ${GITHUB_REF_NAME#v}" \
             --generate-notes "${kind[@]}" \
-            dist/*.tar.gz dist/SHA256SUMS
+            dist/*.tar.gz dist/vmlinux-* dist/SHA256SUMS

@@ -2466,6 +2466,13 @@ pub fn ControlAux.next_queued_build(aux: ControlAux) -> Option<elmo.builder.Buil
     aux.builds.next_queued()
 }
 
+pub fn ControlAux.build_status(aux: ControlAux, build_id: str) -> str {
+    match aux.builds.find(build_id) {
+        .Some(j) => j.status.clone(),
+        .None => "",
+    }
+}
+
 pub fn ControlAux.dcv_attempt_ok(mut aux: ControlAux, domain_id: str, now_ms: u64) -> bool {
     let last_attempt = aux.dcvAttempts.lookup(domain_id.clone()) ?? 0
     if now_ms >= last_attempt && now_ms < last_attempt + DCV_ATTEMPT_GAP_MS {
